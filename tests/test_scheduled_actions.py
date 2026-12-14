@@ -446,7 +446,7 @@ async def test_cancel_and_claim_share_the_execution_boundary(
     release.set()
     results = await asyncio.gather(task_one, task_two)
     assert results == (
-        [(True, False), "not_pending"] if claim_first else ["cancelled", (False, False)]
+        ["claimed", "not_pending"] if claim_first else ["cancelled", "finished"]
     )
     assert waiter.cancelling() == int(not claim_first)
     assert (await manager.async_list_scheduled_actions(owner))["actions"] == []
@@ -1263,7 +1263,7 @@ async def test_unknown_cancel_does_not_interrupt_another_executing_waiter(
     waiter = manager._tasks[other.call_id]
     await asyncio.sleep(0)
     monkeypatch.setattr(dt_util, "utcnow", lambda: datetime.fromisoformat(other.due_at))
-    assert await manager._async_claim_due(other.call_id) == (True, False)
+    assert await manager._async_claim_due(other.call_id) == "claimed"
     monkeypatch.setattr(manager._store, "async_save", AsyncMock(side_effect=OSError))
     monkeypatch.setattr(manager._store, "async_load", AsyncMock(side_effect=OSError))
     try:

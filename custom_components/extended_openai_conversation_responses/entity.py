@@ -156,6 +156,7 @@ from .function_execution import (
     prepared_action_timing,
     prepared_native_action,
     split_legacy_execution_delay,
+    supports_function_tool_delay,
 )
 from .function_groups import FunctionToolAdmission, is_function_group_loader
 from .function_tool_policy import (
@@ -3855,7 +3856,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             # is a queue request. Hold the grant from before that first wait.
             guest_policy = (
                 getattr(self, "_effective_guest_policy", None)
-                if delayed or timing is not None or "delay" in tool_input.tool_args
+                if delayed or timing is not None or supports_function_tool_delay(spec)
                 else None
             )
             admitted_policy = guest_policy() if callable(guest_policy) else None
@@ -3880,10 +3881,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     )
                 await llm_context.async_require_active_origin(self.hass)
                 latest_function_tool_for_execution(self, function_tool)
-                if callable(guest_policy) and guest_policy() != admitted_policy:
-                    raise HomeAssistantError(
-                        "Guest Mode permissions changed during Scheduled Action preparation"
-                    )
             from .execution_outcomes import execution_prepared
 
             execution_prepared(arguments)
@@ -3960,11 +3957,16 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     raise HomeAssistantError(
                         "This request requires a positive EOAI Function Tool delay"
                     )
-            if duration is not None or due_at is not None:
-                if callable(guest_policy) and guest_policy() != admitted_policy:
-                    raise HomeAssistantError(
-                        "Guest Mode permissions changed during Scheduled Action preparation"
-                    )
+            scheduling = duration is not None or due_at is not None
+            if (
+                (delayed or scheduling)
+                and callable(guest_policy)
+                and guest_policy() != admitted_policy
+            ):
+                raise HomeAssistantError(
+                    "Guest Mode permissions changed during Scheduled Action preparation"
+                )
+            if scheduling:
                 manager = self.hass.data.get(DOMAIN, {}).get(DATA_DELAYED_TOOL_MANAGER)
                 if not isinstance(manager, DelayedToolManager):
                     raise HomeAssistantError(

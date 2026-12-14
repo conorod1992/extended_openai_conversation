@@ -647,7 +647,7 @@ async def test_visible_claim_with_failed_directory_sync_cannot_dispatch(
     recovered = DelayedToolManager(hass)
     await recovered.async_setup()
     monkeypatch.setattr(dt_util, "utcnow", lambda: utcnow)
-    assert await recovered._async_claim_due(record.call_id) == (True, False)
+    assert await recovered._async_claim_due(record.call_id) == "claimed"
 
 
 @pytest.mark.parametrize(
@@ -2200,11 +2200,11 @@ async def test_waiter_recovers_only_durably_pending_actions(hass, monkeypatch, f
         nonlocal attempts
         attempts += 1
         if fault == "after-claim":
-            assert await manager._async_claim_due(call_id) == (True, False)
+            assert await manager._async_claim_due(call_id) == "claimed"
             raise RuntimeError("interrupted after durable claim")
         if fault in {"persistent", "rejected-cleanup"} or attempts == 1:
             raise RuntimeError("user lookup failed")
-        assert await manager._async_claim_due(call_id) == (True, False)
+        assert await manager._async_claim_due(call_id) == "claimed"
         await manager._async_finalize(call_id)
         return False
 

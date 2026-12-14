@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, cast
+from typing import Any, Final, Literal, TypeIs, cast
 from uuid import uuid4
 
 import voluptuous as vol
@@ -102,8 +102,11 @@ _MAX_UNEXPECTED_DUE_FAILURES = 3
 _STORAGE_RECOVERY_DELAYS = (1, 5, 30)
 _STOP_SETTLEMENT_SECONDS = 5
 _LONG_EXECUTION_SECONDS = 5 * 60
-_PENDING = "pending"
-_EXECUTING = "executing"
+_PENDING: Final = "pending"
+_EXECUTING: Final = "executing"
+type _StoredStatus = Literal["pending", "executing"]
+type _Unclaimed = Literal["retry", "finished"]
+type _ClaimResult = Literal["claimed"] | _Unclaimed
 _DELAYED_EXECUTION_MARKER = "_extended_openai_delayed_execution"
 _ACTION_ID = re.compile(r"(?:[0-9a-f]{32}|legacy_[0-9a-f]{64})")
 _TOOL_LABEL = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -263,13 +266,16 @@ def _scheduled_access_check(
 ) -> Callable[[], None]:
     """Keep authority current through queue admission, claim and backend waits."""
     from .agent_configuration import current_agent_registration, owns_agent_registration
+    from .guest_mode import can_reuse_request_policy
 
     registration = current_agent_registration(agent)
     configuration = current_configuration_data(agent)
     policy = getattr(agent, "_effective_guest_policy", None)
     admitted = policy() if callable(policy) else None
+    guest_revoked = False
 
     def require_current_access() -> None:
+        nonlocal guest_revoked
         if registration is not None or executing_tool is not None:
             entry = hass.config_entries.async_get_entry(entry_id)
             subentry = entry.subentries.get(subentry_id) if entry is not None else None
@@ -298,9 +304,18 @@ def _scheduled_access_check(
         # allow unrelated edits but revalidate the exact Function and its group.
         if current is not configuration and executing_tool is not None:
             latest_function_tool_for_execution(agent, executing_tool)
-        if (current is not configuration and executing_tool is None) or (
-            callable(policy) and policy() != admitted
+        # Avoid rebuilding every tool for each Script step in normal mode.
+        # A later trusted disable must not expand an already refused workflow.
+        if (
+            callable(policy)
+            and not guest_revoked
+            and (
+                registration is None
+                or not can_reuse_request_policy(admitted, agent._guest_mode)
+            )
         ):
+            guest_revoked = policy() != admitted
+        if guest_revoked or (current is not configuration and executing_tool is None):
             raise HomeAssistantError(
                 "Function Tool configuration or access changed before the Scheduled Action "
                 + ("was saved" if executing_tool is None else "finished")
@@ -392,6 +407,10 @@ def tool_definition_fingerprint(tool: dict[str, Any]) -> str:
     return hashlib.sha256(b"eoai-authored-tool-v2\0" + encoded.encode()).hexdigest()
 
 
+def _is_stored_status(value: object) -> TypeIs[_StoredStatus]:
+    return isinstance(value, str) and value in (_PENDING, _EXECUTING)
+
+
 @dataclass(slots=True, frozen=True)
 class DelayedToolCall:
     """Persisted delayed Function Tool invocation."""
@@ -405,7 +424,7 @@ class DelayedToolCall:
     created_at: str
     user_id: str | None = None
     device_id: str | None = None
-    status: str = _PENDING
+    status: _StoredStatus = _PENDING
     retry_count: int = 0
     definition_fingerprint: str | None = None
     satellite_id: str | None = None
@@ -458,7 +477,7 @@ class DelayedToolCall:
         if "native_plan" in raw:
             _validate_argument_budget(raw["native_plan"])
         status = raw.get("status", _PENDING)
-        if not isinstance(status, str) or status not in {_PENDING, _EXECUTING}:
+        if not _is_stored_status(status):
             raise ValueError("stored delayed call has invalid status")
         retry_count = raw.get("retry_count", 0)
         if type(retry_count) is not int or retry_count < 0:
@@ -1101,6 +1120,8 @@ class DelayedToolManager:
                 definition = None
             updated = {**available_records, record.call_id: record}
 
+            owner = asyncio.current_task()
+
             async def async_admit_save() -> None:
                 # The queue lock and even starting the owned writer can yield.
                 # Refuse stale work before opening a persistence receipt.
@@ -1108,6 +1129,10 @@ class DelayedToolManager:
                     raise HomeAssistantError(
                         "Scheduled Action caller is no longer active"
                     )
+                # The writer settles independently once submitted. Cancellation
+                # during authorization must not submit a new action, though.
+                if owner is not None and owner.cancelling():
+                    raise asyncio.CancelledError
                 if contract is not None and due_at <= dt_util.utcnow():
                     raise ActionTimingError(
                         "Scheduled Action due time passed before saving"
@@ -1676,10 +1701,10 @@ class DelayedToolManager:
         call_id: str,
         *,
         claim: DelayedToolCall | None = None,
-        before_confirmation: Callable[[], Awaitable[bool | None]] | None = None,
+        before_confirmation: Callable[[], Awaitable[_Unclaimed | None]] | None = None,
         record_execution: bool = True,
         admission_check: Callable[[], Awaitable[None]] | None = None,
-    ) -> bool | None:
+    ) -> _Unclaimed | None:
         """Settle one logical queue change under the caller's storage lock."""
         from .execution_outcomes import (
             execution_completed,
@@ -1696,7 +1721,7 @@ class DelayedToolManager:
             else None
         )
 
-        async def save() -> bool | None:
+        async def save() -> _Unclaimed | None:
             nonlocal receipt
             if admission_check is not None:
                 await admission_check()
@@ -1716,9 +1741,9 @@ class DelayedToolManager:
                 # Rename visibility can precede directory sync. Confirm the
                 # reconciled generation without resubmitting the logical effect.
                 if before_confirmation is not None:
-                    retry = await before_confirmation()
-                    if retry is not None:
-                        return retry
+                    outcome = await before_confirmation()
+                    if outcome is not None:
+                        return outcome
                 await self._async_save_records_transactionally(
                     dict(self._records), claim=claim, record_execution=False
                 )
@@ -2057,7 +2082,7 @@ class DelayedToolManager:
                 executing_tool=current_tool,
             )
             try:
-                claimed, retry = await self._async_claim_due(call_id)
+                claim = await self._async_claim_due(call_id)
             except OSError as err:
                 log_handled_failure(
                     _LOGGER,
@@ -2069,8 +2094,8 @@ class DelayedToolManager:
                     call_id in self._cleanup
                     or (current is not None and current.status == _PENDING)
                 )
-            if not claimed:
-                return retry
+            if claim != "claimed":
+                return claim == "retry"
 
             started = self._active_executions[call_id] = time.monotonic()
             attempt = error = tool_result = None
@@ -2153,7 +2178,7 @@ class DelayedToolManager:
                     await self._async_finalize(call_id)
             return self.available and call_id in self._cleanup
 
-    async def _async_claim_due(self, call_id: str) -> tuple[bool, bool]:
+    async def _async_claim_due(self, call_id: str) -> _ClaimResult:
         """Check time and cancellation under the storage lock before claiming work.
 
         Authorization and maintenance/storage gate waits can cross either clock
@@ -2169,17 +2194,17 @@ class DelayedToolManager:
                 or record.retry_count >= _MAX_AGENT_RETRIES
                 or call_id in self._cleanup
             ):
-                return False, False
+                return "finished"
             due = _parse_scheduled_utc(record.due_at)
             if due is None:
                 raise ValueError("invalid due timestamp")
-            retry = await self._async_recheck_claim_time_locked(record, due)
-            if retry is not None:
-                return False, retry
+            outcome = await self._async_recheck_claim_time_locked(record, due)
+            if outcome is not None:
+                return outcome
             claim = replace(record, status=_EXECUTING)
             updated = {**self._records, call_id: claim}
             try:
-                retry = await self._async_save_durable_transition(
+                outcome = await self._async_save_durable_transition(
                     updated,
                     call_id,
                     claim=claim,
@@ -2187,12 +2212,16 @@ class DelayedToolManager:
                         record, due, claimed=True
                     ),
                 )
-                if retry is not None:
-                    return False, retry
+                if outcome is not None:
+                    return outcome
                 if not await _async_origin_is_active(self.hass, record.user_id):
                     self._mark_terminal(claim, "originating user is no longer active")
-                    return False, not await self._async_cleanup_locked(call_id)
-                retry = await self._async_recheck_claim_time_locked(
+                    return (
+                        "finished"
+                        if await self._async_cleanup_locked(call_id)
+                        else "retry"
+                    )
+                outcome = await self._async_recheck_claim_time_locked(
                     record, due, claimed=True
                 )
             except BaseException:
@@ -2202,20 +2231,20 @@ class DelayedToolManager:
                 if self._records.get(call_id) == claim:
                     self._cleanup.setdefault(call_id, claim)
                 raise
-            if retry is not None:
-                return False, retry
+            if outcome is not None:
+                return outcome
             if self._stopping:
                 # Shutdown may have begun while a visible executing record was
                 # awaiting durability confirmation. Dispatch has not started.
                 self._cleanup.setdefault(call_id, claim)
                 await self._async_cleanup_locked(call_id)
-                return False, False
-            return True, False
+                return "finished"
+            return "claimed"
 
     async def _async_recheck_claim_time_locked(
         self, record: DelayedToolCall, due: datetime, *, claimed: bool = False
-    ) -> bool | None:
-        """Return whether untimely work should retry, or None while it is due."""
+    ) -> _Unclaimed | None:
+        """Return the waiter outcome for untimely work, or None while due."""
         now = dt_util.utcnow()
         if due > now:
             if claimed:
@@ -2224,10 +2253,14 @@ class DelayedToolManager:
                 await self._async_save_records_transactionally(
                     {**self._records, record.call_id: record}
                 )
-            return True
+            return "retry"
         if _execution_grace_expired(record.expires_at, now):
             self._mark_terminal(record, "execution grace period expired")
-            return not await self._async_cleanup_locked(record.call_id)
+            return (
+                "finished"
+                if await self._async_cleanup_locked(record.call_id)
+                else "retry"
+            )
         return None
 
     async def _async_retry_agent(self, record: DelayedToolCall) -> bool:
