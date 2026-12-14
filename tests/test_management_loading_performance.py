@@ -723,6 +723,18 @@ async def test_guest_mode_details_reuses_one_exposed_entity_projection(monkeypat
         ) == {"sources_unavailable": True}
 
 
+async def test_catalog_after_files_replaced_before_restart(monkeypatch) -> None:
+    """A running 7.0.0 credential handler cannot issue key editor revisions."""
+    hass, _, _ = _hass_with_agent()
+    monkeypatch.delattr(loading.provider_credentials, "provider_revision")
+    message = {"action": "agents"}
+    result = await management_ui.async_management_command(hass, "user", False, message)
+    assert [agent["title"] for agent in result["agents"]] == ["Jarvis"]
+    assert "provider_revision" not in result["agents"][0]
+    with pytest.raises(HomeAssistantError, match="Restart Home Assistant"):
+        await management_ui.async_management_command(hass, "admin", True, message)
+
+
 async def test_agent_catalog_does_not_initialize_per_agent_managers(
     monkeypatch,
 ) -> None:

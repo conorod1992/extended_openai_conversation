@@ -533,21 +533,29 @@ for (const bundled of [false, true]) for (const invalid of [false, true]) for (c
   });
 }
 
-for (const failure of ["rejected", "uncertain"]) test(`repair deletion reconciles a ${failure} response without replay`, async ({page}) => {
+for (const failure of ["rejected", "uncertain", "committed", "refresh failed"]) test(`repair deletion reconciles without replay (${failure})`, async ({page}) => {
   const diagnostics = trackPageErrors(page);
   const panel = await prepareRepair(page, true);
   await panel.evaluate((host, failure) => {
     const original = host.hass.callWS.bind(host.hass), state = repairOwnership;
     state.deletes = [];
     host.hass.callWS = async message => {
+      if (state.deletes.length && message.section === "configuration" && message.action === "get"
+          && !state.releaseRefresh) {
+        await new Promise(resolve => {state.releaseRefresh = resolve;});
+        if (failure === "refresh failed") throw new Error("Temporary read failure");
+      }
       if (message.section !== "function_repair" || message.action !== "delete_one") return original(message);
       state.deletes.push(structuredClone(message));
       await new Promise(resolve => {state.releaseDelete = resolve;});
-      if (failure === "rejected") {
+      if (failure === "rejected" || failure === "refresh failed") {
         throw Object.assign(new Error("Request Rule still references repair_a"), {code:"invalid_request"});
       }
       state.raw.splice(message.index, 1);
       state.revision = "persisted-before-disconnect";
+      if (failure === "committed") {
+        throw Object.assign(new Error("The change was saved, but the reply could not be built."), {code:"eoai_mutation_committed"});
+      }
       throw new Error("Connection lost after saving");
     };
   }, failure);
@@ -558,14 +566,29 @@ for (const failure of ["rejected", "uncertain"]) test(`repair deletion reconcile
   await expect(button).toHaveText("Deleting…");
   await expect.poll(() => page.evaluate(() => repairOwnership.deletes.length)).toBe(1);
   await page.evaluate(() => repairOwnership.releaseDelete());
-  if (failure === "rejected") {
+  await expect.poll(() => page.evaluate(() => Boolean(repairOwnership.releaseRefresh))).toBe(true);
+  const sibling = panel.locator('.delete-invalid-tool[data-repair-index="1"]');
+  await expect(button).toBeDisabled();
+  await expect(sibling).toBeDisabled();
+  await expect(sibling).toHaveText("Delete");
+  await page.evaluate(() => repairOwnership.releaseRefresh());
+  if (failure === "rejected" || failure === "refresh failed") {
     await expect(panel.locator("#toast")).toContainText("Request Rule still references repair_a");
+    if (failure === "refresh failed") {
+      await expect(panel.locator("#toast")).toContainText("Reload Function Tools");
+      await panel.evaluate(host => host._render());
+      await expect(button).toBeDisabled();
+      await expect(sibling).toBeDisabled();
+      await panel.evaluate(host => host._loadSection(true));
+    }
     await expect(button).toHaveText("Delete");
     await expect(button).toBeEnabled();
+    await expect(sibling).toBeEnabled();
     expect(await button.getAttribute("aria-busy")).toBeNull();
   } else {
-    await expect(panel.locator("#toast")).toContainText("Connection lost after saving");
+    await expect(panel.locator("#toast")).toContainText(failure === "committed" ? "The change was saved" : "Connection lost after saving");
     await expect(card).toHaveCount(0);
+    await expect(panel.locator(".delete-invalid-tool")).toBeEnabled();
     expect(await panel.evaluate(host => host._configData.revision)).toBe("persisted-before-disconnect");
   }
   await expect(panel.getByText("repair_b", {exact:true})).toBeVisible();
@@ -573,7 +596,7 @@ for (const failure of ["rejected", "uncertain"]) test(`repair deletion reconcile
   await expectHarnessClean(page, diagnostics);
 });
 
-test("lost repair deletion acknowledgement releases the queue after recovery", async ({page}) => {
+test("lost repair deletion acknowledgement blocks sibling deletes until recovery", async ({page}) => {
   const diagnostics = trackPageErrors(page);
   const panel = await prepareRepair(page, true);
   const initialRevision = await panel.evaluate(host => host._configData.revision);
@@ -615,10 +638,11 @@ test("lost repair deletion acknowledgement releases the queue after recovery", a
   };
   await confirm(first);
   await expect.poll(() => page.evaluate(() => repairOwnership.deletes.length)).toBe(1);
-  await confirm(second);
-  await expect(second).toHaveText("Deleting…");
+  await expect(second).toBeDisabled();
+  await expect(second).toHaveText("Delete");
   await page.evaluate(() => repairOwnership.releaseFirstDelete());
   await expect.poll(() => page.evaluate(() => repairOwnership.recoveryReadStarted)).toBe(true);
+  await expect(second).toBeDisabled();
   await expect.poll(() => panel.evaluate(host => host._eocFunctionMutationTail === null)).toBe(true);
   expect(await page.evaluate(() => repairOwnership.deletes)).toEqual([{index:0, revision:initialRevision}]);
 
@@ -635,6 +659,67 @@ test("lost repair deletion acknowledgement releases the queue after recovery", a
     {index:0, revision:"saved-first-delete"},
   ]);
   expect(await panel.evaluate(host => host._configData.revision)).toBe("saved-next-delete");
+  await expectHarnessClean(page, diagnostics);
+});
+
+for (const bundled of [false, true]) for (const refresh of [false, true]) test(`quarantined deletes wait for refreshed indices, concurrent read=${refresh} (${bundled ? "bundle" : "source"})`, async ({page}) => {
+  const diagnostics = trackPageErrors(page);
+  const panel = await prepareRepair(page, bundled);
+  const initialRevision = await panel.evaluate(host => {
+    const original = host.hass.callWS.bind(host.hass), state = repairOwnership;
+    state.deletes = [];
+    host.hass.callWS = async message => {
+      if (message.section !== "function_repair" || message.action !== "delete_one") return original(message);
+      state.deletes.push({index:message.index, revision:message.revision});
+      if (message.index !== 0 || message.revision !== state.revision) throw new Error("Stale deletion");
+      state.raw.shift();
+      state.revision = `deleted-${state.deletes.length}`;
+      const saved = state.snapshot();
+      if (state.deletes.length === 1) await new Promise(resolve => {state.releaseDelete = resolve;});
+      return {valid:true, ...saved, agent:{...host._selectedAgent()}};
+    };
+    return state.revision;
+  });
+  const card = name => panel.locator(".tool-card-invalid").filter({has:page.getByText(name, {exact:true})});
+  const first = card("repair_a").locator(".delete-invalid-tool");
+  const second = card("repair_b").locator(".delete-invalid-tool");
+  await first.click();
+  await panel.locator("#confirm-accept").click();
+  await expect.poll(() => page.evaluate(() => Boolean(repairOwnership.releaseDelete))).toBe(true);
+  await panel.evaluate(host => host._render());
+  await expect(first).toHaveText("Deleting…");
+  await expect(first).toBeDisabled();
+  await expect(second).toHaveText("Delete");
+  await expect(second).toBeDisabled();
+  expect(await second.getAttribute("aria-busy")).toBeNull();
+  await expect(card("repair_b").locator(".edit-invalid-tool")).toBeEnabled();
+  await expect(panel.locator("#function-add")).toBeEnabled();
+  await second.dispatchEvent("click");
+  await expect(panel.locator("#confirm-dialog")).not.toBeVisible();
+  if (refresh) {
+    // The second row can take the first row's index before the reply arrives.
+    // It still cannot be deleted and must not inherit the progress label.
+    await panel.evaluate(async host => {
+      host._invalidateCleanConfiguration(host._agentId);
+      await host._loadSection(true);
+    });
+    await expect(first).toHaveCount(0);
+    await expect(second).toHaveAttribute("data-repair-index", "0");
+    await expect(second).toBeDisabled();
+    await expect(second).toHaveText("Delete");
+  }
+  await page.evaluate(() => repairOwnership.releaseDelete());
+  await expect(first).toHaveCount(0);
+  await expect(second).toBeEnabled();
+  await expect(second).toHaveAttribute("data-repair-index", "0");
+  await second.click();
+  await panel.locator("#confirm-accept").click();
+  await expect(second).toHaveCount(0);
+  expect(await page.evaluate(() => repairOwnership.deletes)).toEqual([
+    {index:0, revision:initialRevision},
+    {index:0, revision:"deleted-1"},
+  ]);
+  expect(await page.evaluate(() => repairOwnership.raw.map(tool => tool.spec.name))).toEqual(["baseline_tool"]);
   await expectHarnessClean(page, diagnostics);
 });
 

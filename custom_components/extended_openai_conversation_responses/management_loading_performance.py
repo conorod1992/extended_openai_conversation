@@ -10,6 +10,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
+from . import provider_credentials
 from .agent_config import (
     AGENT_CONFIG_FIELDS,
     PERSISTED_AGENT_DEFAULT_OVERRIDES,
@@ -68,7 +69,6 @@ from .management_setup_health import (
 )
 from .memory import async_get_memory, get_memory_mode
 from .operational_errors import log_handled_failure
-from .provider_credentials import provider_revision
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
 from .yaml_serialization import load_authored_config
@@ -277,6 +277,13 @@ async def async_agent_catalog(
 ) -> dict[str, Any]:
     """Return startup navigation metadata without loading memory/archive scopes."""
     del user_id
+    # This module may first load after an update while HA still holds the
+    # previous credential handler. Only the admin catalogue needs its revision.
+    if is_admin and not hasattr(provider_credentials, "provider_revision"):
+        raise HomeAssistantError(
+            "Restart Home Assistant to finish updating Extended OpenAI Conversation, "
+            "then reopen Management."
+        )
     started = perf_counter()
     agents: list[dict[str, Any]] = []
     snapshot_timings: list[dict[str, float]] = []
@@ -317,7 +324,9 @@ async def async_agent_catalog(
             if is_admin:
                 # Only the admin catalogue owns the key editor. Keep these out
                 # of the other views that also use the assistant snapshot.
-                snapshot["provider_revision"] = provider_revision(entry)
+                snapshot["provider_revision"] = provider_credentials.provider_revision(
+                    entry
+                )
                 snapshot["provider_validation_skipped"] = bool(
                     entry.data.get(
                         CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION
