@@ -524,7 +524,7 @@ def _call_access(
     entity: Any, tool: dict[str, Any], arguments: Any, checked: _TimingPreflight | None
 ) -> TimingAccess:
     if checked is not None and checked.native_plan is not None:
-        return TimingAccess(checked.native_plan.effects)
+        return TimingAccess(checked.effects)
     return action_timing_access(entity.hass, tool, arguments)
 
 
@@ -771,7 +771,9 @@ async def _async_preflight_timing_call(
                     )
                     outcome = correctable_validation_failure(err)
     if plan is not None:
-        return _TimingPreflight(outcome, intent, plan.effects, native_plan=plan)
+        plan_effects = plan.effects
+        effects = TimingEffectScope.UNKNOWN if plan_effects is None else plan_effects
+        return _TimingPreflight(outcome, intent, effects, native_plan=plan)
     effects = (
         action_timing_access(entity.hass, tool, arguments).writes
         if intent in FUTURE_TIMING or isinstance(outcome, CorrectableToolFailure)
