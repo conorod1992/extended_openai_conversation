@@ -235,29 +235,34 @@ async def test_unknown_future_and_immediate_write_are_settled_before_dispatch(
         return await preflight(entity, tool, call, *args)
 
     monkeypatch.setattr(tool_exchange, "_async_preflight_timing_call", validate)
+    _, text, _ = _wire_formats(api)
     wire = _install_wire(
         monkeypatch,
         agent,
         [
+            text("Ready."),
             _wire_batch(
                 api,
                 ("unknown-future", _NAME, {"list": "unresolved", "timing": _LATER}),
                 _call("immediate", _NOW, _timing_light_action(_TARGET, brightness=80)),
-            )
+            ),
         ],
     )
+    greeting = await _converse(hass, agent, "Hello")
+    conversation_id = greeting.conversation_id
+    assert greeting.response.error_code is None and conversation_id is not None
     reply = await _converse(
-        hass, agent, "Set the light now and schedule the other change"
+        hass, agent, "Set the light now and schedule the other change", conversation_id
     )
     assert reply.response.error_code
     assert "immediate" in attempted
-    assert len(wire.requests) == 1
+    assert len(wire.requests) == 2
     assert not effects
     assert hass.states.get(_TARGET).state == "off"
     assert not manager._records
     assert not (await manager._store.async_load() or {}).get("calls")
 
-    session = hass.data[DATA_CHAT_SESSION][reply.conversation_id]
+    session = hass.data[DATA_CHAT_SESSION][conversation_id]
     with conversation.async_get_chat_log(hass, session) as log:
         retained = [
             (item.tool_call_id, tool_result_data(item)["result"])
