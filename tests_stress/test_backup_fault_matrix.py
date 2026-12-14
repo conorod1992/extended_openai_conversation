@@ -35,6 +35,9 @@ from custom_components.extended_openai_conversation_responses.memory import (
 from custom_components.extended_openai_conversation_responses.request_rules import (
     async_get_request_rules,
 )
+from custom_components.extended_openai_conversation_responses.simple_request_rules import (
+    SHORTCUT_TOOL_NAME,
+)
 from custom_components.extended_openai_conversation_responses.temporary_memory import (
     async_get_temporary_memory,
 )
@@ -75,7 +78,8 @@ async def test_populated_export_mutate_restore_is_semantically_equal(
     monkeypatch: pytest.MonkeyPatch,
     stress_trace: list[dict],
 ) -> None:
-    maximal = maximal_agent_options()
+    owner = await hass.auth.async_create_user("Backup Memory owner")
+    maximal = maximal_agent_options(shortcut_creator_id=owner.id)
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Round trip",
@@ -107,7 +111,6 @@ async def test_populated_export_mutate_restore_is_semantically_equal(
     )
     guest = await async_get_guest_mode(hass, entry.entry_id, subentry.subentry_id)
     usage = await async_get_durable_usage(hass, entry.entry_id, subentry.subentry_id)
-    owner = await hass.auth.async_create_user("Backup Memory owner")
     owner_scope_id = f"user:{owner.id}"
     private_memory = "The 東京 backup marker is cedar-blue-71."
     query = "What is the 東京 backup marker?"
@@ -143,6 +146,7 @@ async def test_populated_export_mutate_restore_is_semantically_equal(
             tool_calls_requested=0,
         )
     target = await backup.async_collect_backup_snapshot(hass, entry, subentry)
+    assert target["agent"]["config"]["shortcut_creators"] == [owner.id]
     defaults = agent_config.agent_config_defaults()
     nondefault_config_fields = sum(
         value != defaults.get(key) for key, value in target["agent"]["config"].items()
@@ -251,6 +255,9 @@ async def test_populated_export_mutate_restore_is_semantically_equal(
     assert agent._guest_mode.is_active()
     guest_request = wire.requests[0]["body"]
     assert "load_function_groups" not in str(guest_request)
+    assert SHORTCUT_TOOL_NAME not in {
+        tool.get("name") for tool in guest_request.get("tools", [])
+    }
     assert private_memory not in str(guest_request)
     assert not embedding_requests
     await agent._guest_mode.async_disable_trusted()
@@ -264,11 +271,14 @@ async def test_populated_export_mutate_restore_is_semantically_equal(
     )
     assert _speech(owner_result) == "Owner backup restored"
     assert len(wire.requests) == 2
-    assert any(private_memory in str(request["input"]) for request in embedding_requests)
+    assert any(
+        private_memory in str(request["input"]) for request in embedding_requests
+    )
     owner_request = wire.requests[1]["body"]
     assert private_memory in str(owner_request)
     assert "Preserve café 🎯" in str(owner_request)
     assert "load_function_groups" in str(owner_request)
+    assert SHORTCUT_TOOL_NAME in {tool.get("name") for tool in owner_request["tools"]}
     record(
         stress_trace,
         "summary",

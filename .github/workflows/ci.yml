@@ -482,6 +482,9 @@ jobs:
             tests_real_ha/test_populated_feature_assist_journey.py \
             tests_real_ha/test_multilayer_authorization_conflict.py \
             tests_real_ha/test_provider_protocol_outcomes.py \
+            tests_stress/test_backup_inventory.py \
+            tests_stress/test_generated_valid_states.py \
+            tests_stress/test_backup_fault_matrix.py::test_populated_export_mutate_restore_is_semantically_equal \
             tests_stress/test_backup_transfer.py::test_setup_staging_failure_recovers_before_registered_backup_transfer \
             tests_stress/test_os_storage_faults.py::test_usage_explicit_deletion_requires_real_durable_write \
             -n 4 \
