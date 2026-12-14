@@ -400,3 +400,72 @@ def test_last_response_sensor_handles_absent_and_completed_run() -> None:
     assert attributes["input"] == 120
     assert attributes["success"] is False
     assert usage.latest_run.error_type == "e" * 16100
+
+    usage.latest_run.providers = ["p" * 16000]
+    attributes = sensor.extra_state_attributes
+    assert attributes["providers"] == attributes["models"] == []
+    assert attributes["error_type"] is None
+    assert attributes["completed_at"] == usage.latest_run.completed_at
+    assert attributes["input"] == 120
+
+
+async def test_usage_repair_does_not_prevent_sibling_sensor_setup(hass, monkeypatch):
+    broken, healthy = _subentry("broken"), _subentry("healthy")
+    entry = SimpleNamespace(
+        entry_id="sensor-entry", subentries={"broken": broken, "healthy": healthy}
+    )
+    get_usage = AsyncMock(
+        side_effect=[sensor_module.StorageRepairRequired("Usage"), FakeUsage()]
+    )
+    get_guest = AsyncMock(return_value=FakeGuestMode())
+    monkeypatch.setattr(sensor_module, "async_get_usage", get_usage)
+    monkeypatch.setattr(sensor_module, "async_get_guest_mode", get_guest)
+    add = Mock()
+    await async_setup_entry(hass, entry, add)
+    get_guest.assert_awaited_once_with(hass, "sensor-entry", "healthy")
+    add.assert_called_once()
+    assert add.call_args.kwargs["config_subentry_id"] == "healthy"
+    assert len(add.call_args.args[0]) == 5
+
+
+def test_last_response_from_long_valid_timestamp_fits_recorder_without_mutating_usage():
+    import json
+
+    from custom_components.extended_openai_conversation_responses.usage import (
+        _usage_run_from_backup,
+    )
+    from homeassistant.components.recorder.db_schema import StateAttributes
+    from homeassistant.core import State
+    from homeassistant.helpers.json import json_bytes
+
+    completed = "2026-09-13T10:00:01.123456" + "0" * 17000 + "+02:00"
+    usage = FakeUsage()
+    usage.latest_run = _usage_run_from_backup(
+        {
+            "run_id": "restored",
+            "started_at": "2026-09-13T08:00:00Z",
+            "completed_at": completed,
+            "duration_ms": 1123,
+            "home_assistant_conversation_id": None,
+            "source_device_id": None,
+            "total_tokens": 72,
+            "models": ["test-model"],
+        },
+        "agent-1",
+    )
+    sensor = LastResponseUsageSensor(_subentry(), usage)
+    attributes = sensor.extra_state_attributes
+    state = State("sensor.last_response", str(sensor.native_value), attributes)
+    event = SimpleNamespace(data={"new_state": state})
+    stored = json.loads(StateAttributes.shared_attrs_bytes_from_event(event, None))
+    assert stored["duration_ms"] == 1123
+    assert stored["completed_at"] == attributes["completed_at"]
+    assert stored["models"] == ["test-model"]
+    assert len(json_bytes(attributes)) <= sensor_module._USAGE_STATE_ATTRIBUTES_BUDGET
+    assert sensor.native_value == 72
+    assert attributes["duration_ms"] == 1123
+    assert attributes["models"] == ["test-model"]
+    assert datetime.fromisoformat(attributes["completed_at"]) == datetime.fromisoformat(
+        completed
+    )
+    assert usage.latest_run.completed_at == completed

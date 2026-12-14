@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 import logging
+from typing import Any
 
 from homeassistant.components import sensor as sensor_component
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
@@ -144,7 +145,7 @@ class GuestModeSensor(SensorEntity):
         return str(self._guest_mode.status()["state"])
 
     @property
-    def extra_state_attributes(self) -> dict:
+    def extra_state_attributes(self) -> dict[str, object]:
         if not self.available:
             return {}
         status = self._guest_mode.status()
@@ -205,7 +206,7 @@ class UsageSensor(SensorEntity):
         return self.state_class is None or self._usage.lifetime_available
 
     @property
-    def extra_state_attributes(self) -> dict:
+    def extra_state_attributes(self) -> dict[str, object]:
         """Expose the distinct conversation, request, and token counters."""
         attributes = self._usage.as_dict()
         if len(json_bytes(attributes)) > _USAGE_STATE_ATTRIBUTES_BUDGET:
@@ -257,7 +258,7 @@ class _PeriodUsageSensor(UsageSensor):
         super().__init__(subentry, usage)
         self._cancel_period_rollover: Callable[[], None] | None = None
 
-    def _summary(self) -> dict:
+    def _summary(self) -> dict[str, Any]:
         raise NotImplementedError
 
     def _period_start(self, today: date) -> date:
@@ -273,7 +274,7 @@ class _PeriodUsageSensor(UsageSensor):
         return int(self._summary()["total_tokens"])
 
     @property
-    def extra_state_attributes(self) -> dict:
+    def extra_state_attributes(self) -> dict[str, object]:
         summary = self._summary()
         return {
             "period_start": self._period_start(dt_util.now().date()).isoformat(),
@@ -338,7 +339,7 @@ class UsageTodaySensor(_PeriodUsageSensor):
         super().__init__(subentry, usage)
         self._attr_unique_id = f"{subentry.subentry_id}_usage_today"
 
-    def _summary(self) -> dict:
+    def _summary(self) -> dict[str, Any]:
         return self._usage.today_summary()
 
 
@@ -351,7 +352,7 @@ class UsageMonthSensor(_PeriodUsageSensor):
         super().__init__(subentry, usage)
         self._attr_unique_id = f"{subentry.subentry_id}_usage_month"
 
-    def _summary(self) -> dict:
+    def _summary(self) -> dict[str, Any]:
         return self._usage.month_summary()
 
     def _period_start(self, today: date) -> date:
@@ -375,11 +376,11 @@ class LastResponseUsageSensor(UsageSensor):
         return self._usage.latest_run.total_tokens if self._usage.latest_run else None
 
     @property
-    def extra_state_attributes(self) -> dict:
+    def extra_state_attributes(self) -> dict[str, object]:
         run = self._usage.latest_run
         if run is None:
             return {}
-        attributes = {
+        attributes: dict[str, object] = {
             "completed_at": run.completed_at,
             "duration_ms": run.duration_ms,
             "models": run.models,
@@ -394,6 +395,13 @@ class LastResponseUsageSensor(UsageSensor):
             "error_type": run.error_type,
         }
         if len(json_bytes(attributes)) > _USAGE_STATE_ATTRIBUTES_BUDGET:
+            # A restored ISO timestamp may have arbitrarily many fractional
+            # digits. Use the same precision as Usage validation before dropping
+            # metadata. Leave retained records and ordinary timestamps intact.
+            if run.completed_at and len(run.completed_at) > 64:
+                attributes["completed_at"] = datetime.fromisoformat(
+                    run.completed_at
+                ).isoformat()
             # Recorder drops the entire object when it is oversized. Preserve
             # accounting fields and shed the largest optional metadata first.
             for key in sorted(
@@ -401,9 +409,9 @@ class LastResponseUsageSensor(UsageSensor):
                 key=lambda key: len(json_bytes(attributes[key])),
                 reverse=True,
             ):
-                attributes[key] = None if key == "error_type" else []
                 if len(json_bytes(attributes)) <= _USAGE_STATE_ATTRIBUTES_BUDGET:
                     break
+                attributes[key] = None if key == "error_type" else []
         return attributes
 
 
