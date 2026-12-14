@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 import voluptuous as vol
 
+from custom_components.extended_openai_conversation_responses import tool_exchange
 from custom_components.extended_openai_conversation_responses.agent_config import (
     configured_function_tools_from_data,
 )
@@ -27,6 +28,9 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
     DelayedToolManager,
     ScheduledActionOwner,
     tool_definition_fingerprint,
+)
+from custom_components.extended_openai_conversation_responses.exceptions import (
+    FunctionValidationInfrastructureError,
 )
 from custom_components.extended_openai_conversation_responses.ha_schema import (
     schema_for_ha,
@@ -105,7 +109,9 @@ def test_stored_native_plan_round_trip(saved_action, implementation, count):
         pytest.param({"version": True}, "native plan", id="boolean-version"),
         pytest.param({"version": 2}, "native plan", id="unknown-version"),
         pytest.param(
-            {"due_at": "2026-12-03T23:00:00+00:00"}, "native plan", id="due-time-mismatch"
+            {"due_at": "2026-12-03T23:00:00+00:00"},
+            "native plan",
+            id="due-time-mismatch",
         ),
         pytest.param(
             {"implementation": "execute_service_single"},
@@ -131,7 +137,9 @@ def test_stored_native_plan_rejects_malformed_header(saved_action, changes, mess
             id="noncanonical-domain",
         ),
         pytest.param({"scope": [_TARGET]}, "target scope", id="wrong-scope-shape"),
-        pytest.param({"scope": [["invalid", None]]}, "target scope", id="bad-entity-id"),
+        pytest.param(
+            {"scope": [["invalid", None]]}, "target scope", id="bad-entity-id"
+        ),
         pytest.param(
             {"scope": [[_TARGET, None], [_TARGET, "another-registry-id"]]},
             "target scope is not normalized",
@@ -204,6 +212,66 @@ async def test_budget_refusal_settles_future_and_held_action(
         ]
     expected = {"held": 1, "independent": 1, "future": 1}
     assert Counter(retained) == Counter(results) == expected
+
+
+@pytest.mark.parametrize("api", _APIS)
+@pytest.mark.parametrize("validator_fails", [False, True])
+async def test_unknown_future_and_immediate_write_are_settled_before_dispatch(
+    hass, freezer, monkeypatch, real_store_io, api, validator_fails
+):
+    """Retain one error per refused call, including after an admission abort."""
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    agent = await _timed_agent(hass, api, recovery=False)
+    effects = await _install_timing_lights(hass, _TARGET)
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    preflight = tool_exchange._async_preflight_timing_call
+    attempted = []
+
+    async def validate(entity, tool, call, *args):
+        attempted.append(call.id)
+        if validator_fails and call.id == "immediate":
+            raise FunctionValidationInfrastructureError("synthetic validation outage")
+        return await preflight(entity, tool, call, *args)
+
+    monkeypatch.setattr(tool_exchange, "_async_preflight_timing_call", validate)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api,
+                ("unknown-future", _NAME, {"list": "unresolved", "timing": _LATER}),
+                _call("immediate", _NOW, _timing_light_action(_TARGET, brightness=80)),
+            )
+        ],
+    )
+    reply = await _converse(
+        hass, agent, "Set the light now and schedule the other change"
+    )
+    assert reply.response.error_code
+    assert "immediate" in attempted
+    assert len(wire.requests) == 1
+    assert not effects
+    assert hass.states.get(_TARGET).state == "off"
+    assert not manager._records
+    assert not (await manager._store.async_load() or {}).get("calls")
+
+    session = hass.data[DATA_CHAT_SESSION][reply.conversation_id]
+    with conversation.async_get_chat_log(hass, session) as log:
+        retained = [
+            (item.tool_call_id, tool_result_data(item)["result"])
+            for item in log.content
+            if is_tool_result_content(item)
+        ]
+    assert Counter(call_id for call_id, _ in retained) == {
+        "unknown-future": 1,
+        "immediate": 1,
+    }
+    by_call = dict(retained)
+    assert by_call["unknown-future"]["status"] == "error"
+    assert by_call["immediate"]["status"] == ("skipped" if validator_fails else "error")
+    assert all("action_id" not in outcome for outcome in by_call.values())
 
 
 @pytest.mark.parametrize("api", _APIS)

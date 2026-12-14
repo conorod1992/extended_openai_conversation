@@ -199,6 +199,82 @@ async def test_missing_readback_preserves_nonapplied_ownership(
         await manager.async_shutdown()
 
 
+@pytest.mark.usefixtures("real_store_io")
+async def test_cold_quiet_hours_retarget_uses_current_policy_and_releases_manual_volume(
+    hass, freezer
+):
+    freezer.move_to("2026-12-02T23:00:00Z")
+    hass.config.time_zone = "UTC"
+    _, media, _ = _install_satellite_entities(hass, volume=0.8)
+    calls = []
+
+    def report_volume(volume, context):
+        state = hass.states.get(media)
+        hass.states.async_set(
+            media,
+            state.state,
+            {**state.attributes, "volume_level": volume},
+            context=context,
+        )
+
+    async def volume_set(call):
+        assert call.data["entity_id"] == media
+        volume = call.data["volume_level"]
+        calls.append((volume, call.context))
+        if volume == 0.1:
+            # The command reached the device. Its acknowledgement and state
+            # update are independent and the state can still arrive later.
+            raise HomeAssistantError("device acknowledgement lost")
+        report_volume(volume, call.context)
+
+    hass.services.async_register("media_player", "volume_set", volume_set)
+    manager = QuietHoursManager(hass)
+    replacement = QuietHoursManager(hass)
+    config = {
+        "enabled": True,
+        "start": "22:00",
+        "end": "07:00",
+        "max_volume": 0.2,
+        "wake_sound": "unchanged",
+    }
+    try:
+        await manager.async_setup()
+        await manager.async_update_config(config)
+        await manager.async_update_config({**config, "max_volume": 0.1})
+        assert [volume for volume, _ in calls] == [0.2, 0.1]
+        _, outstanding = calls[-1]
+        pending = (await manager._store.async_load())["active"]["controls"][media]
+        assert pending["pending_retarget_state"] == "dispatching"
+        assert pending["pending_application_context_id"] == outstanding.id
+
+        await manager.async_update_config({**config, "max_volume": 0.3})
+        await manager.async_suspend()
+        saved = await replacement._store.async_load()
+        assert saved["config"]["max_volume"] == 0.3
+        assert (
+            outstanding.id
+            in saved["active"]["controls"][media]["prior_retarget_receipts"]
+        )
+
+        report_volume(0.1, outstanding)
+        await replacement.async_setup()
+        assert not replacement.startup_unavailable
+        assert [volume for volume, _ in calls] == [0.2, 0.1, 0.3, 0.3]
+        assert hass.states.get(media).attributes["volume_level"] == 0.3
+        control = replacement.active["controls"][media]
+        assert control["original_value"] == 0.8
+        assert control["quiet_value"] == 0.3
+
+        report_volume(0.6, Context(user_id="manual"))
+        await replacement.async_set_enabled(False)
+        assert [volume for volume, _ in calls] == [0.2, 0.1, 0.3, 0.3]
+        assert hass.states.get(media).attributes["volume_level"] == 0.6
+        assert not (await replacement._store.async_load())["active"]
+    finally:
+        await manager.async_suspend()
+        await replacement.async_shutdown()
+
+
 @pytest.mark.parametrize("committed", [False, True])
 @pytest.mark.parametrize("unavailable", [None, {}, "invalid_active"])
 async def test_public_getter_preserves_unresolved_generation(

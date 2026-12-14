@@ -87,6 +87,7 @@ from .timing_dispatch import (
     FUTURE_TIMING,
     TimingAccess,
     TimingEffects,
+    TimingEffectScope,
     TimingRestriction,
     action_timing_access,
     async_classify_model_timing,
@@ -527,7 +528,9 @@ def _call_access(
     return action_timing_access(entity.hass, tool, arguments)
 
 
-def _unmatched_timing_preflight(effects: TimingEffects = None) -> _TimingPreflight:
+def _unmatched_timing_preflight(
+    effects: TimingEffects = TimingEffectScope.UNKNOWN,
+) -> _TimingPreflight:
     return _TimingPreflight(
         correctable_validation_failure(_UnmatchedTimingAction()),
         TimingIntent.UNCLEAR,
@@ -547,7 +550,8 @@ def _reject_conflicting_future_calls(
         effect
         for restriction in restrictions
         if restriction.intent is TimingIntent.IMMEDIATE
-        for effect in restriction.effects or ()
+        and restriction.effects is not TimingEffectScope.UNKNOWN
+        for effect in restriction.effects
         if effect.operation is not None
     )
     for call_id in tuple(future_calls):
@@ -771,7 +775,7 @@ async def _async_preflight_timing_call(
     effects = (
         action_timing_access(entity.hass, tool, arguments).writes
         if intent in FUTURE_TIMING or isinstance(outcome, CorrectableToolFailure)
-        else None
+        else TimingEffectScope.UNKNOWN
     )
     return _TimingPreflight(outcome, intent, effects, terminal, native_refusal=refusal)
 
