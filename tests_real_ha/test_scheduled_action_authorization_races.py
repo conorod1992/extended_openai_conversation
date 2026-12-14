@@ -27,12 +27,21 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     delayed_tool_manager,
 )
+from custom_components.extended_openai_conversation_responses.function_execution import (
+    validated_function_call,
+)
 from custom_components.extended_openai_conversation_responses.functions import (
     native,
     script,
 )
 from custom_components.extended_openai_conversation_responses.ha_permissions import (
     bind_active_ha_context,
+)
+from custom_components.extended_openai_conversation_responses.ha_schema import (
+    schema_for_ha,
+)
+from custom_components.extended_openai_conversation_responses.native_action_plan import (
+    async_prepare_native_plan,
 )
 from custom_components.extended_openai_conversation_responses.scheduled_action_tools import (
     async_execute_scheduled_action_tool,
@@ -46,7 +55,11 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from homeassistant.helpers.entity_component import EntityComponent
 from homeassistant.util import dt as dt_util
-from tests_real_ha.test_delayed_tool_due_reauthorization import _execute_now
+from tests_real_ha.test_delayed_tool_due_reauthorization import (
+    _ENTITY_ID,
+    _execute_now,
+    _permission_group,
+)
 from tests_real_ha.test_management_backend_acceptance import _management_response
 from tests_real_ha.test_provider_wire_e2e import _agent
 
@@ -161,6 +174,7 @@ async def test_legacy_delay_rechecks_access_before_queue_write(
         tool_args={"delay": {"seconds": 60}},
         external=True,
     )
+
     async def revoke():
         if change == "guest":
             await agent._guest_mode.async_update_trusted(indefinite=True)
@@ -206,10 +220,112 @@ async def test_legacy_delay_rechecks_access_before_queue_write(
             monkeypatch.setattr(hass.auth, "async_get_user", authorizing)
         task = asyncio.create_task(schedule())
 
-    with pytest.raises(HomeAssistantError, match="changed|no longer"):
+    with pytest.raises(HomeAssistantError, match=r"changed|no longer"):
         await task
     assert manager._records == {record.call_id: record}
     assert await manager._store.async_load() == before
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "permission",
+        "unexpose",
+        "unavailable",
+        "removed",
+        "unrelated",
+        "unsigned_unexpose",
+        "unsigned_unrelated",
+    ],
+)
+async def test_native_queue_rechecks_entire_batch_before_write(
+    hass, real_store_io, change, prepared
+):
+    """Change the first member on the loop turn before the owned queue write."""
+    if await hass.auth.async_get_owner() is None:
+        await hass.auth.async_create_user("Fixture owner", group_ids=[GROUP_ID_ADMIN])
+    caller = await hass.auth.async_create_user("Caller", group_ids=[GROUP_ID_USER])
+    agent = await _agent(hass, API_MODE_CHAT_COMPLETIONS)
+    manager = delayed_tool_manager(hass)
+    before = await manager._store.async_load()
+    unsigned = change.startswith("unsigned_")
+    change = change.removeprefix("unsigned_")
+    context = Context(user_id=None if unsigned else caller.id)
+    tool = DEFAULT_CONF_FUNCTION_TOOLS[0]
+    first = "light.first_in_batch"
+    targets = [first, _ENTITY_ID]
+    events = []
+
+    def update():
+        events.append("updated")
+        if change == "permission":
+            # Keep control over the last member, but lose the first.
+            caller.groups = [_permission_group(control=True)]
+        elif change == "unexpose":
+            async_expose_entity(hass, "conversation", first, False)
+        elif change == "unavailable":
+            hass.states.async_set(first, "unavailable")
+        elif change == "removed":
+            hass.services.async_remove("light", "turn_off")
+        else:
+            hass.states.async_set("light.outside_batch", "on")
+
+    def validate(data):
+        events.append(data["entity_id"][0])
+        if len(events) == 2:
+            asyncio.get_running_loop().call_soon(update)
+        return data
+
+    async def turn_off(call):
+        pytest.fail("Scheduling must not run a service")
+
+    hass.services.async_register(
+        "light", "turn_off", turn_off, schema=schema_for_ha(validate)
+    )
+    for key in targets:
+        hass.states.async_set(key, "on")
+        async_expose_entity(hass, "conversation", key, True)
+    actions = [
+        {"domain": "light", "service": "turn_off", "service_data": {"entity_id": [key]}}
+        for key in targets
+    ]
+    request = llm.ToolInput(
+        id="pending-native",
+        tool_name=tool["spec"]["name"],
+        external=True,
+        tool_args={"list": actions, "delay": {"seconds": 30}},
+    )
+    exposed = [{"entity_id": key} for key in targets]
+    with bind_active_ha_context(context):
+        plan = None
+        if prepared:
+            plan = await async_prepare_native_plan(
+                hass,
+                "execute_service",
+                {"list": actions},
+                context,
+                exposed,
+                due_at=dt_util.utcnow() + timedelta(seconds=30),
+            )
+        with validated_function_call(request, tool["spec"], native_preparation=plan):
+            operation = agent._execute_function_tool(
+                tool, request, SimpleNamespace(context=context, device_id=None), exposed
+            )
+            if change == "unrelated":
+                await operation
+            else:
+                with pytest.raises(HomeAssistantError):
+                    await operation
+    assert events == [*targets, "updated"]
+    stored = await manager._store.async_load()
+    if change == "unrelated":
+        (record,) = manager._records.values()
+        assert record.user_id == context.user_id
+        assert (record.native_plan is not None) is prepared
+        assert len(stored["calls"]) == 1
+    else:
+        assert not manager._records and stored == before
 
 
 @pytest.mark.parametrize("action", ["list", "cancel"])
@@ -569,7 +685,9 @@ async def test_due_native_service_rechecks_access_during_dispatch_preparation(
             elif change == "unavailable":
                 hass.states.async_set(light.entity_id, "unavailable")
             elif change == "read_only":
-                await hass.auth.async_update_user(caller, group_ids=[GROUP_ID_READ_ONLY])
+                await hass.auth.async_update_user(
+                    caller, group_ids=[GROUP_ID_READ_ONLY]
+                )
         finally:
             resume.set()
     await hass.async_block_till_done()

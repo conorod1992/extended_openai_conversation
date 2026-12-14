@@ -19,6 +19,7 @@ from .built_in_functions import BUILT_IN_FUNCTION_PRESETS
 from .const import DEFAULT_CONF_FUNCTION_TOOLS
 from .execution_arguments import prepare_service_arguments, prepare_service_target
 from .ha_actions import (
+    ActionTargetCheck,
     action_requires_available_entities,
     async_authorize_ha_action,
     resolve_action_entity_ids,
@@ -365,6 +366,8 @@ async def async_authorize_prepared_action(
     prepared: PreparedNativeAction,
     context: Context | None,
     exposed_entities: list[dict[str, Any]],
+    *,
+    admission_checks: list[ActionTargetCheck] | None = None,
 ) -> None:
     from .functions.native import NativeFunction
 
@@ -383,6 +386,7 @@ async def async_authorize_prepared_action(
         action.service,
         data=prepared.service_data.processed,
         context=context,
+        admission_checks=admission_checks,
     )
     require_current_action(hass, prepared)
 

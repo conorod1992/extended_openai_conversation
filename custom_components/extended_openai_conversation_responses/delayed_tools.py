@@ -46,6 +46,7 @@ from .function_tool_resolution import (
     latest_function_tool_for_execution,
 )
 from .function_yaml import dump_authored_function_configuration
+from .ha_actions import ActionTargetCheck
 from .ha_permissions import (
     bind_active_ha_context,
     filter_entities_for_active_user,
@@ -1071,6 +1072,7 @@ class DelayedToolManager:
                 context = (
                     get_active_ha_context() or context or require_active_ha_context()
                 )
+            admission_checks: list[ActionTargetCheck] = []
             if native_plan is not None:
                 if (
                     function_tool is None
@@ -1090,7 +1092,11 @@ class DelayedToolManager:
                 )
                 for action in native_plan.actions:
                     await async_authorize_prepared_action(
-                        self.hass, action, context, exposed
+                        self.hass,
+                        action,
+                        context,
+                        exposed,
+                        admission_checks=admission_checks,
                     )
             elif native_name in (
                 "execute_service",
@@ -1103,6 +1109,7 @@ class DelayedToolManager:
                     arguments,
                     context,
                     exposed_entities,
+                    admission_checks=admission_checks,
                     single=native_name == "execute_service_single",
                 )
             satellite_id = get_request_satellite()
@@ -1138,7 +1145,16 @@ class DelayedToolManager:
             async def async_admit_save() -> None:
                 # The queue lock and even starting the owned writer can yield.
                 # Refuse stale work before opening a persistence receipt.
-                if not await _async_origin_is_active(self.hass, record.user_id):
+                # Native scheduling requires concrete targets for every action.
+                # Reuse one live caller lookup for the complete batch.
+                targets = (
+                    {key for ids, _ in admission_checks for key in ids}
+                    if admission_checks
+                    else None
+                )
+                if not await _async_origin_is_active(
+                    self.hass, record.user_id, targets
+                ):
                     raise HomeAssistantError(
                         "Scheduled Action caller is no longer active"
                     )
@@ -1146,6 +1162,8 @@ class DelayedToolManager:
                 # during authorization must not submit a new action, though.
                 if owner is not None and owner.cancelling():
                     raise asyncio.CancelledError
+                for _, recheck in admission_checks:
+                    recheck()
                 if contract is not None and due_at <= dt_util.utcnow():
                     raise ActionTimingError(
                         "Scheduled Action due time passed before saving"

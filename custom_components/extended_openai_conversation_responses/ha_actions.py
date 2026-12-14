@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 ActionTargetRevalidator = Callable[[HomeAssistant, set[str]], None]
+type ActionTargetCheck = tuple[set[str], Callable[[], None]]
 _ACTIVE_ACTION_TARGET_REVALIDATOR: ContextVar[ActionTargetRevalidator | None] = (
     ContextVar("extended_openai_action_target_revalidator", default=None)
 )
@@ -105,6 +106,7 @@ async def async_authorize_ha_action(
     data: Mapping[str, Any] | None = None,
     target: Mapping[str, Any] | None = None,
     context: Context | None = None,
+    admission_checks: list[ActionTargetCheck] | None = None,
 ) -> set[str]:
     """Authorize the exact dispatch without replacing native service responses."""
     domain, service = domain.lower(), service.lower()
@@ -112,6 +114,10 @@ async def async_authorize_ha_action(
     entity_ids, recheck = _action_target_guard(hass, domain, service, data, target)
     await async_require_control_permission(hass, entity_ids, context=context)
     recheck()
+    if admission_checks is not None:
+        # A queue writer starts on a later loop turn. Keep the original
+        # identities and scope so it need not run any service schema again.
+        admission_checks.append((entity_ids, recheck))
     return entity_ids
 
 
@@ -121,7 +127,7 @@ def _action_target_guard(
     service: str,
     data: Mapping[str, Any] | None,
     target: Mapping[str, Any] | None,
-) -> tuple[set[str], Callable[[], None]]:
+) -> ActionTargetCheck:
     """Keep the original selectors, participants and owners across an await."""
     entity_ids = resolve_action_entity_ids(hass, domain, service, data, target)
     target_identity = _target_identity(hass, entity_ids)

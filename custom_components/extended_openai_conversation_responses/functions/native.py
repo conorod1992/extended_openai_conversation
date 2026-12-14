@@ -32,6 +32,7 @@ from ..execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import backend_failure
 from ..ha_actions import (
+    ActionTargetCheck,
     _async_call_ha_action_unchecked,
     _service_participants,
     action_requires_available_entities,
@@ -742,6 +743,7 @@ class NativeFunction(Function):
         context: Context | None,
         exposed_entities: list[dict[str, Any]] | None,
         *,
+        admission_checks: list[ActionTargetCheck],
         single: bool = False,
     ) -> None:
         """Check native targets, HA access and schema before accepting a delayed action."""
@@ -759,7 +761,12 @@ class NativeFunction(Function):
                     hass, action, exposed
                 )
                 await async_authorize_ha_action(
-                    hass, domain, service, data=data, context=context
+                    hass,
+                    domain,
+                    service,
+                    data=data,
+                    context=context,
+                    admission_checks=admission_checks,
                 )
                 validate_scheduled_service_data(hass, domain, service, data)
 
