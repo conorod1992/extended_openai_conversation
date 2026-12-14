@@ -4314,6 +4314,7 @@
     "tests_real_ha/test_service_receipt_compatibility.py::test_unknown_execution_ownership_still_retires_fail_closed",
     "tests_real_ha/test_service_receipt_compatibility.py::test_custom_service_target_and_payload_order_remain_significant[probe-apply]",
     "tests_real_ha/test_service_receipt_compatibility.py::test_custom_service_target_and_payload_order_remain_significant[homeassistant-toggle]",
+    "tests_real_ha/test_service_receipt_compatibility.py::test_staged_arguments_cannot_reach_a_replacement_service",
     "tests_real_ha/test_quiet_hours_identity_shutdown.py::test_public_getter_after_shutdown_cannot_reattach_registry_listener[queued]",
     "tests_real_ha/test_quiet_hours_identity_shutdown.py::test_public_getter_after_shutdown_cannot_reattach_registry_listener[after_shutdown]",
     "tests/test_ai_task_replay_lifecycle.py::test_successful_ai_tasks_release_receipts_before_retention_eviction[False-False]",

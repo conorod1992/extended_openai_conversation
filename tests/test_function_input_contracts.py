@@ -94,3 +94,14 @@ def test_missing_legacy_creator_list_grants_no_selected_accounts():
     assert "shortcut_creators" not in normalized
     assert not shortcut_creator_ids(normalized)
     assert not shortcut_creator_ids(normalize_agent_config(normalized))
+
+
+def test_unrepresentable_file_offset_is_rejected_with_decimal_traps_disabled():
+    from decimal import InvalidOperation, localcontext
+
+    # Without the trap the Decimal constructor returns NaN instead of raising.
+    with localcontext() as context:
+        context.traps[InvalidOperation] = False
+        with pytest.raises(ValueError, match="finite integer"):
+            _parse_file_page_offset("1e99999999999999999999999999999999")
+        assert _parse_file_page_offset("1.2e2") == 120

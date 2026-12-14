@@ -694,3 +694,59 @@ async def test_ordering_error_recovery_cannot_delay_cancellation_or_publish_late
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await manager.async_prepare_for_deletion()
+
+
+async def test_recovery_expiry_before_first_read_does_not_consume_a_provider_event(
+    monkeypatch,
+):
+    now = 0.0
+
+    class LateStream(Stream):
+        def __aiter__(self):
+            nonlocal now
+            now += hardening._TRAILING_USAGE_TIMEOUT + 1
+            return self
+
+    monkeypatch.setattr(
+        hardening,
+        "asyncio",
+        SimpleNamespace(
+            **(
+                vars(asyncio)
+                | {"get_running_loop": lambda: SimpleNamespace(time=lambda: now)}
+            )
+        ),
+    )
+    stream = LateStream([usage_event("chat", FULL)])
+    usage = hardening.RequestTokenMeasurements()
+    await hardening.async_recover_trailing_usage(stream, usage)
+    assert stream._index == 0
+    assert usage.reported.total_tokens == 0
+
+
+async def test_wait_failure_still_retires_the_reader_and_preserves_duplicate_call_error(
+    monkeypatch,
+):
+    entered, closed = asyncio.Event(), asyncio.Event()
+
+    async def stalled():
+        try:
+            entered.set()
+            await asyncio.Event().wait()
+            yield usage_event("chat", FULL)
+        finally:
+            closed.set()
+
+    async def failed_wait(_tasks, *, timeout):
+        await entered.wait()
+        raise RuntimeError("wait interrupted")
+
+    monkeypatch.setattr(
+        hardening, "asyncio", SimpleNamespace(**(vars(asyncio) | {"wait": failed_wait}))
+    )
+    calls = [SimpleNamespace(id="same"), SimpleNamespace(id="same")]
+    usage = hardening.RequestTokenMeasurements()
+    with pytest.raises(HomeAssistantError, match="duplicate tool call"):
+        await hardening.async_validate_tool_call_ids_with_usage(calls, stalled(), usage)
+    await asyncio.wait_for(closed.wait(), timeout=2)
+    assert usage.reported.total_tokens == 0

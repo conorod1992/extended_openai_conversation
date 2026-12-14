@@ -1117,6 +1117,17 @@ async def test_native_timer_restriction_preserves_schema_and_authoritative_valid
         await restricted.tools[key].async_call(
             timer_call(seconds=60, conversation_command="later")
         )
+    # Even if the projected schema omits properties, the dispatch check still
+    # applies. Removing a required command must leave ordinary slots intact.
+    sparse = {"parameters": {"required": ["seconds", "conversation_command"]}}
+    sparse_timer = LiveTool(
+        ref, tool, instance, "HA", "", sparse
+    ).restrict_delayed_commands()
+    assert sparse_timer.spec["parameters"]["required"] == ["seconds"]
+    with pytest.raises(HomeAssistantError, match="ordinary timers"):
+        await sparse_timer.async_call(
+            timer_call(seconds=60, conversation_command="later")
+        )
     with pytest.raises(HomeAssistantError, match="requested schema"):
         await restricted.tools[key].async_call(timer_call(seconds="invalid"))
     instance.async_call_tool.assert_not_awaited()

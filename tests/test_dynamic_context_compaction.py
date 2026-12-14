@@ -282,3 +282,25 @@ def test_full_prompt_uses_compact_memory_context_without_disabling_features(hass
     assert "persistent_memory_context" in keys
     assert "temporary_memory_instructions" in keys
     assert "temporary_memory_context" in keys
+
+
+async def test_custom_entity_context_does_not_eagerly_load_default_translations(
+    hass, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from custom_components.extended_openai_conversation_responses import prompt
+
+    prepare = AsyncMock()
+    monkeypatch.setattr(prompt, "async_load_exposed_state_translations", prepare)
+    entities = [{"entity_id": "light.ceiling", "name": "Ceiling"}]
+    options = {
+        prompt.CONF_EXPOSED_ENTITIES_ENABLED: True,
+        prompt.CONF_EXPOSED_ENTITIES_TEMPLATE: "{{ exposed_entities | length }}",
+    }
+    await prompt.async_prepare_exposed_entity_context(hass, options, entities)
+    prepare.assert_not_awaited()
+
+    options[prompt.CONF_EXPOSED_ENTITIES_TEMPLATE] = "   "
+    await prompt.async_prepare_exposed_entity_context(hass, options, entities)
+    prepare.assert_awaited_once_with(hass, entities)

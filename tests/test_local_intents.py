@@ -403,9 +403,15 @@ def test_get_assist_pipelines_returns_snapshot_list(
     assert local_intents._get_assist_pipelines(hass) == [pipeline]
 
 
+@pytest.mark.parametrize("has_pipeline", [False, True])
 def test_pipeline_conflicts_stop_when_agent_entity_is_missing(
-    hass, monkeypatch: pytest.MonkeyPatch
+    hass, monkeypatch: pytest.MonkeyPatch, has_pipeline: bool
 ) -> None:
+    monkeypatch.setattr(
+        local_intents,
+        "_get_assist_pipelines",
+        lambda _hass: [object()] if has_pipeline else [],
+    )
     monkeypatch.setattr(
         local_intents,
         "_conversation_entity_id",
@@ -413,6 +419,8 @@ def test_pipeline_conflicts_stop_when_agent_entity_is_missing(
     )
 
     assert conflicting_assist_pipelines(hass, "entry", "agent") == []
+    result = local_intents.inspect_assist_pipeline_conflicts(hass, "entry", "agent")
+    assert result.complete is (not has_pipeline)
 
 
 @pytest.mark.parametrize("error", [ImportError, KeyError, RuntimeError])
@@ -597,3 +605,31 @@ def test_catalog_hides_broadcast_unless_retaining_saved_opt_out(hass, monkeypatc
         next(row for row in saved if row["intent"] == "HassBroadcast")["available"]
         is False
     )
+
+
+@pytest.mark.parametrize(("enabled", "guest_active"), [(False, False), (True, True)])
+async def test_recognition_only_filter_cannot_accept_an_ordinary_local_action(
+    hass, monkeypatch, enabled, guest_active
+):
+    """Looking for a delayed command must leave all local execution disabled."""
+    seen = []
+
+    async def recognize(_hass, _user_input, _chat_log, *, intent_filter):
+        assert intent_filter(_recognize("HassTurnOn"))
+        assert intent_filter(_recognize("HassStartTimer", {"seconds": 10}))
+        assert seen == []
+        assert intent_filter(
+            _recognize("HassStartTimer", {"conversation_command": "turn on"})
+        )
+
+    monkeypatch.setattr(conversation, "async_handle_intents", recognize)
+    result = await async_try_handle_local_intent(
+        hass,
+        SimpleNamespace(),
+        SimpleNamespace(content=[]),
+        {CONF_LOCAL_INTENTS_ENABLED: enabled},
+        guest_active=guest_active,
+        on_delayed_action=lambda: seen.append("delayed"),
+    )
+    assert result is None
+    assert seen == ["delayed"]

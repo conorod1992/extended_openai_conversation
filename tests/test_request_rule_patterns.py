@@ -639,3 +639,12 @@ def test_sentence_ending_keeps_optional_suffixes_and_real_capture_punctuation():
     assert compile_sentence_pattern("add {item}").match("add .").captures == {
         "item": "."
     }
+
+
+def test_escaped_space_before_optional_punctuation_keeps_capture_boundaries():
+    rule = compile_sentence_pattern(r"send\  {message} [!]")
+    assert rule.match("send dinner is ready !").captures == {
+        "message": "dinner is ready"
+    }
+    assert rule.match("send dinner is ready").captures == {"message": "dinner is ready"}
+    assert rule.match("send") is None

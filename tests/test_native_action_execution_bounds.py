@@ -206,3 +206,19 @@ async def test_native_broadcast_rejects_malformed_input_before_manager(
             hass, {"type": "native", "name": "send_broadcast"}, arguments, None, []
         )
     manager.assert_not_awaited()
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_native_batch_envelope_is_required_for_dispatch_and_replay(replay):
+    from custom_components.extended_openai_conversation_responses.execution_arguments import (
+        prepare_execution_arguments,
+    )
+
+    config = {"type": "native", "name": "execute_service"}
+    actions = [_service_action()]
+    # A list of actions must not be interpreted as the enclosing tool arguments.
+    with pytest.raises(HomeAssistantError, match="input must be an object"):
+        prepare_execution_arguments(config, actions, replay=replay)
+    prepared = prepare_execution_arguments(config, {"list": actions}, replay=replay)
+    assert len(prepared["list"]) == 1
+    assert prepared["list"][0]["domain"] == actions[0]["domain"]

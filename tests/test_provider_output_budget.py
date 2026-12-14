@@ -652,3 +652,36 @@ async def test_aggregate_oracle_detects_counter_reset_between_chunks(hass, monke
         await test_small_fragments_cannot_evade_aggregate_output_ceiling(
             hass, monkeypatch, "chat"
         )
+
+
+async def test_reasoning_content_part_does_not_replace_or_prepend_the_answer(hass):
+    from openai.types.responses import ResponseContentPartDoneEvent
+
+    reasoning = ResponseContentPartDoneEvent.model_validate(
+        {
+            "type": "response.content_part.done",
+            "output_index": 0,
+            "content_index": 0,
+            "item_id": "reasoning",
+            "sequence_number": 2,
+            "part": {"type": "reasoning_text", "text": "not for speech"},
+        }
+    )
+    thought = NS(id="reasoning", type="reasoning", summary=[])
+    answer = NS(id="answer", type="message", role="assistant", content=[])
+    final = NS(
+        **{
+            **vars(answer),
+            "content": [NS(type="output_text", text="All clear.", annotations=[])],
+        }
+    )
+    events = [
+        NS(type="response.output_item.added", output_index=0, item=thought),
+        reasoning,
+        NS(type="response.output_item.done", output_index=0, item=thought),
+        NS(type="response.output_item.added", output_index=1, item=answer),
+        NS(type="response.output_item.done", output_index=1, item=final),
+        NS(type="response.completed", response=NS(usage=None)),
+    ]
+    deltas = await parse(hass, "responses", source(events))
+    assert "".join(item.get("content") or "" for item in deltas) == "All clear."

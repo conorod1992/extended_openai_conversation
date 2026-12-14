@@ -719,3 +719,52 @@ async def test_pause_event_before_recorder_setup_does_not_invent_a_gap(
     history.recorder.get_instance.assert_called_once_with(hass)
     assert not hass.data[history._PAUSES_KEY].markers
     store.async_delay_save.assert_not_called()
+
+
+def test_empty_interrupted_run_retains_both_gaps_only_inside_window():
+    spans = [
+        history.RecordingSpan(_START - 10, _START, "unclean_shutdown"),
+        history.RecordingSpan(_START, _START + 100, "unverified_tail"),
+    ]
+    result = _result("state_occurred_within_range", spans=spans)
+    assert result["occurred"] is None
+    assert result["coverage"] == {
+        "status": "partial",
+        "observed_seconds": 0,
+        "issues": ["missing_baseline", "unverified_tail"],
+    }
+
+
+async def test_history_refuses_unisolated_reads_on_server_database(hass, monkeypatch):
+    """Failure to acquire a repeatable snapshot must not turn into zero matches."""
+    from sqlalchemy.orm import Session
+
+    session = Session()
+    session.connection = Mock(
+        side_effect=OperationalError("isolation", {}, RuntimeError())
+    )
+    session.execute = Mock(wraps=session.execute)
+
+    async def read(fetch, *args):
+        return fetch(*args)
+
+    instance = SimpleNamespace(
+        recording=False,
+        enabled=True,
+        dialect_name="postgresql",
+        get_session=lambda: session,
+        async_add_executor_job=read,
+    )
+    monkeypatch.setattr(history.dt_util, "utcnow", lambda: _at(120))
+    monkeypatch.setattr(history.recorder, "get_instance", lambda _: instance)
+    monkeypatch.setattr(history.recorder, "is_entity_recorded", lambda *_: True)
+    name = "count_state_entries"
+    result = await history.async_state_history(
+        hass, name, state_history_request(name, _ARGS), Mock()
+    )
+    session.connection.assert_called_once_with(
+        execution_options={"isolation_level": "REPEATABLE READ"}
+    )
+    session.execute.assert_not_called()
+    assert result["coverage"]["issues"] == ["read_failed"]
+    assert result["observed_count"] is None

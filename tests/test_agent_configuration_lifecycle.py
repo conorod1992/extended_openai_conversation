@@ -489,3 +489,27 @@ async def test_concurrent_reconciliation_initializes_once_and_retries_after_canc
     assert agent._memory is startup.memory
     await configuration.async_reconcile_runtime_configuration(agent)
     assert getter.await_count == 2
+
+
+async def test_live_archive_settings_do_not_clear_a_persistent_repair_status(startup):
+    agent = startup.agent
+    agent.subentry.data = {
+        "memory_mode": "off",
+        "temporary_memory": "off",
+        "archive_enabled": True,
+        "knowledge_enabled": False,
+    }
+    archive = agent._archive = SimpleNamespace(
+        initialized=True, read_available=True, needs_storage_repair=True
+    )
+    await configuration.async_reconcile_runtime_configuration(agent, force=True)
+    key = ("entry", "agent")
+    status = agent.hass.data[SUBSYSTEM_STATUS_KEY][key]["archive"]
+    assert status["status"] == "failed"
+    assert status["error_type"] == "StorageRepairRequired"
+    assert agent._archive is archive
+
+    archive.needs_storage_repair = False
+    await configuration.async_reconcile_runtime_configuration(agent, force=True)
+    assert agent.hass.data[SUBSYSTEM_STATUS_KEY][key]["archive"]["status"] == "healthy"
+    startup.getters["archive"].assert_not_awaited()

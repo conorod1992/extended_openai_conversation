@@ -83,3 +83,46 @@ def test_noncallable_hybrid_binding_keeps_lexical_fallback_available(caplog):
     assert config.sync_memory_embedding_provider(agent) is False
     setter.assert_not_called()
     assert "Using lexical retrieval" in caplog.text
+
+
+async def test_ready_optional_load_can_be_collected_before_starting_caller_resumes(
+    monkeypatch,
+):
+    """Both callers get the same completed manager, even before HA registration."""
+
+    class Agent:
+        entry = SimpleNamespace(entry_id="entry")
+        subentry = SimpleNamespace(subentry_id="agent")
+        hass = object()
+
+    agent = Agent()
+    manager = object()
+    loader = AsyncMock(return_value=manager)
+    completed, resume = asyncio.Event(), asyncio.Event()
+
+    async def hold_waiter(*args, **kwargs):
+        result = await asyncio.wait(*args, **kwargs)
+        completed.set()
+        await resume.wait()
+        return result
+
+    monkeypatch.setattr(
+        config, "asyncio", SimpleNamespace(**(vars(asyncio) | {"wait": hold_waiter}))
+    )
+    with config.agent_registration_scope(agent, None):
+        first = asyncio.create_task(
+            config.async_ensure_knowledge_manager(agent, loader)
+        )
+        try:
+            await asyncio.wait_for(completed.wait(), 2)
+            owner = agent._agent_registration
+            assert await config.async_ensure_knowledge_manager(agent, loader)
+            assert agent._knowledge is manager
+            assert owner.optional_loads == {}
+        finally:
+            resume.set()
+            result = await first
+        assert result
+    assert agent._agent_registration is owner
+    assert agent._knowledge is manager
+    loader.assert_awaited_once_with(agent.hass, "entry", "agent")

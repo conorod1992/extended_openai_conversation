@@ -317,3 +317,20 @@ def test_provider_payload_metrics_combines_classification_cache_and_tool_fallbac
         "demo",
         "web_search_preview",
     }
+
+
+def test_whitespace_only_stable_section_does_not_inflate_the_cache_prefix():
+    from custom_components.extended_openai_conversation_responses.prompt import (
+        _append_section,
+    )
+
+    first = PromptSection("first", "First", "stable  \n", "stable")
+    blank = PromptSection("blank", "Blank", " \t", "stable")
+    last = PromptSection("last", "Last", "final", "stable")
+    prefix = _append_section(_append_section(first.text, blank), last)
+    live = PromptSection("live", "Live", "private-state", "volatile")
+    metrics = prompt_metrics(
+        EffectivePrompt(_append_section(prefix, live), (first, blank, last, live))
+    )
+    assert metrics["integration_stable_prefix"]["characters"] == len("stable\nfinal")
+    assert "private-state" not in repr(metrics)

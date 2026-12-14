@@ -111,6 +111,7 @@ def test_grouped_default_keeps_area_with_missing_floor(hass, monkeypatch) -> Non
 @pytest.mark.parametrize(
     ("entity_id", "name", "expected"),
     [
+        ("light.", "Ceiling", "Ceiling"),
         ("light.kitchen_light", "Kitchen Light", ""),
         ("light.bedroom_lamp_2", "Bedroom Lamp 2", ""),
         ("light.kitchen_light", "kitchen_light", ""),

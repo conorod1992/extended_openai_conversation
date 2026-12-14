@@ -1648,3 +1648,63 @@ async def test_chat_probe_cannot_accept_content_alongside_a_provider_error(monke
     assert "billing" in result.as_text() and "private provider text" not in result.as_text()
     assert usage.async_record_request.await_args.kwargs["successful"] is False
     entry.async_start_reauth.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({CONF_FUNCTION_TOOLS: "["}, "Function Tool configuration is invalid"),
+        (
+            {"max_function_calls_per_conversation": {}},
+            "Function call budget is invalid",
+        ),
+    ],
+)
+async def test_selected_skills_report_invalid_prerequisites(
+    monkeypatch, settings, expected
+):
+    load = AsyncMock()
+    monkeypatch.setattr(agent_test.SkillManager, "async_get_instance", load)
+    result, client, _ = await _run({"skills": ["weather"], **settings})
+    checks = _coverage_checks(result)
+    assert checks["Skills"].status == "Failed"
+    assert checks["Skills"].message == expected
+    assert checks["Authentication"].status == "Passed"
+    load.assert_not_awaited()
+    client.chat.completions.create.assert_not_awaited()
+
+
+async def test_skill_discovery_failure_does_not_hide_unrelated_diagnostics(monkeypatch):
+    monkeypatch.setattr(
+        agent_test,
+        "skill_loader_status",
+        lambda *_a, **_kw: SimpleNamespace(available=True),
+    )
+    load = AsyncMock(side_effect=OSError("skill directory unavailable"))
+    monkeypatch.setattr(agent_test.SkillManager, "async_get_instance", load)
+    result, _, _ = await _run({"skills": ["weather"]})
+    checks = _coverage_checks(result)
+    load.assert_awaited_once()
+    assert checks["Skills"].status == "Failed"
+    assert checks["Skills"].message == "skill directory unavailable"
+    assert checks["Request Rules"].status == "Passed"
+
+
+async def test_provider_change_while_loading_usage_aborts_probe_before_sending(
+    monkeypatch,
+):
+    hass, entry, subentry, client, usage = _objects()
+
+    async def reconfigured(*_args):
+        entry.data = {"api_key": "synthetic-rotated-key"}
+        return usage
+
+    monkeypatch.setattr(agent_test, "async_get_usage", reconfigured)
+    monkeypatch.setattr(agent_test, "get_exposed_entities", lambda _: [])
+    result = await async_test_agent(hass, entry, subentry)
+    checks = _coverage_checks(result)
+    assert set(checks) == {"Model access"}
+    assert checks["Model access"].status == "Failed"
+    assert "connection changed" in checks["Model access"].message
+    client.chat.completions.create.assert_not_awaited()
+    usage.async_record_request.assert_not_awaited()

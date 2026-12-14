@@ -50,16 +50,16 @@ async def test_unknown_ha_user_cannot_establish_a_service_effect_identity(
     hass.auth.async_get_user.assert_awaited_once_with("missing")
 
 
-async def test_batched_core_dispatch_strips_exclusions_from_exact_target_identity(
-    hass, monkeypatch
+@pytest.mark.parametrize("supports_exclusions", [True, False])
+async def test_batched_dispatch_only_strips_exclusions_consumed_by_core(
+    hass, monkeypatch, supports_exclusions
 ):
     handler = _handler(partial(dispatch.service_helpers.batched_entity_service_call))
-    monkeypatch.setattr(
-        dispatch.target_helpers,
-        "async_extract_excluded_entity_ids",
-        object(),
-        raising=False,
-    )
+    helper = "async_extract_excluded_entity_ids"
+    if supports_exclusions:
+        monkeypatch.setattr(dispatch.target_helpers, helper, object(), raising=False)
+    else:
+        monkeypatch.delattr(dispatch.target_helpers, helper, raising=False)
     monkeypatch.setattr(
         ha_actions,
         "_resolve_action_targets",
@@ -71,15 +71,20 @@ async def test_batched_core_dispatch_strips_exclusions_from_exact_target_identit
     monkeypatch.setattr(
         ha_actions, "explicit_service_refusal_entity_ids", lambda *_: set()
     )
+    parameters = {CONF_EXCLUDE: {"entity_id": ["light.skip"]}, "mode": "fixture"}
     identity, power = await dispatch._entity_target_identity(
-        hass,
-        handler,
-        {CONF_EXCLUDE: {"entity_id": ["light.skip"]}, "mode": "fixture"},
-        "light",
-        "turn_on",
-        Context(),
+        hass, handler, parameters, "light", "turn_on", Context()
     )
-    assert identity == {"entity_id": ["light.test"], "mode": "fixture"}
+    expected = {"entity_id": ["light.test"], "mode": "fixture"}
+    if not supports_exclusions:
+        expected[CONF_EXCLUDE] = {"entity_id": ["light.skip"]}
+    assert identity == expected
+    # Timing conflict checks and execution receipts must agree about arguments
+    # still visible to the handler on older Home Assistant versions.
+    operation = dispatch._timing_operation
+    plain = operation("light", "turn_on", {"mode": "fixture"})
+    assert plain is not None
+    assert (operation("light", "turn_on", parameters) == plain) is supports_exclusions
     assert power == {}
 
 

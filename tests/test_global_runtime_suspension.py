@@ -556,7 +556,10 @@ async def test_startup_restoration_never_interrupts_an_operating_manager(
     factory.assert_not_called()
 
 
-async def test_failed_setup_preserves_runtime_until_remaining_platform_unloads(monkeypatch):
+@pytest.mark.parametrize("first_rollback", [False, OSError("unload interrupted")])
+async def test_failed_setup_preserves_runtime_until_remaining_platform_unloads(
+    monkeypatch, first_rollback
+):
     from homeassistant.exceptions import ConfigEntryNotReady
 
     _stub_setup(monkeypatch)
@@ -565,7 +568,9 @@ async def test_failed_setup_preserves_runtime_until_remaining_platform_unloads(m
     forward = hass.config_entries.async_forward_entry_setups = AsyncMock()
     failure = HomeAssistantError("platform failed to initialize")
     forward.side_effect = failure
-    hass.config_entries.async_unload_platforms = AsyncMock(side_effect=[False, False, True])
+    hass.config_entries.async_unload_platforms = AsyncMock(
+        side_effect=[first_rollback, False, True]
+    )
     retire = AsyncMock()
     monkeypatch.setattr(integration, "_async_retire_runtime_owners", retire)
 
@@ -583,3 +588,74 @@ async def test_failed_setup_preserves_runtime_until_remaining_platform_unloads(m
     assert await integration.async_setup_entry(hass, entry)
     assert forward.await_count == 2
     retire.assert_awaited_once_with(hass, entry)
+
+
+async def test_retiring_quiet_hours_cannot_discard_the_replacement(hass):
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def suspend():
+        entered.set()
+        await finish.wait()
+
+    domain = hass.data.setdefault(DOMAIN, {})
+    domain["quiet_hours_manager"] = SimpleNamespace(async_suspend=suspend)
+    task = asyncio.create_task(integration._async_suspend_quiet_hours(hass))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        replacement = domain["quiet_hours_manager"] = object()
+    finally:
+        finish.set()
+        await task
+    assert domain["quiet_hours_manager"] is replacement
+
+
+async def test_invalid_saved_endpoint_stops_setup_before_platforms_or_reauth(
+    monkeypatch,
+):
+    from custom_components.extended_openai_conversation_responses.helpers import (
+        get_authenticated_client,
+    )
+    from homeassistant.exceptions import ConfigEntryError
+
+    _stub_setup(monkeypatch)
+    monkeypatch.setattr(
+        integration, "get_authenticated_client", get_authenticated_client
+    )
+    entry = _Entry("entry", 1)
+    entry.data["base_url"] = "https://example.test/v1?token=private&token=secret"
+    hass = _hass(entry)
+    with pytest.raises(ConfigEntryError, match="unique names") as caught:
+        await integration.async_setup_entry(hass, entry)
+    assert type(caught.value) is ConfigEntryError
+    assert caught.value.__context__ is None
+    assert "private" not in str(caught.value)
+    hass.config_entries.async_forward_entry_setups.assert_not_awaited()
+
+
+async def test_failed_restore_defers_only_its_own_inferred_provider_migration(
+    monkeypatch, caplog
+):
+    blocked, sibling = _Entry("blocked", 0), _Entry("healthy", 0)
+    for entry in (blocked, sibling):
+        entry.version = integration.CONFIG_ENTRY_VERSION
+        entry.disabled_by = None
+        entry.data["base_url"] = f"https://{entry.entry_id}.openai.azure.com"
+    hass = _hass(blocked, sibling)
+
+    def update(entry, *, data):
+        entry.data = data
+
+    hass.config_entries.async_update_entry = update
+    recover = AsyncMock(side_effect=[OSError("private provider details"), None, None])
+    monkeypatch.setattr(integration, "async_recover_pending_provider_restore", recover)
+    await integration.async_migrate_integration(hass, settle_provider_restores=True)
+    assert "api_provider" not in blocked.data
+    assert sibling.data["api_provider"] == "azure"
+    assert "private provider details" not in caplog.text
+    await integration.async_migrate_integration(hass, settle_provider_restores=True)
+    assert blocked.data["api_provider"] == "azure"
+    assert [call.args[1] for call in recover.await_args_list] == [
+        blocked,
+        sibling,
+        blocked,
+    ]

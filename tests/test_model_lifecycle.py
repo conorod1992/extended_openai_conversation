@@ -41,6 +41,15 @@ def test_catalogue_reconciles_legacy_and_enabled_rule_warnings(monkeypatch, capl
         assert "disabled-rule" not in caplog.text
         assert "reset-rule" not in caplog.text
 
+        # A temporary inability to inspect rules must neither retire nor repeat
+        # an existing warning. Only a committed change should reset it.
+        manager = hass.data[request_rules._MANAGERS][("entry", "agent")]
+        manager.routing_available = False
+        model_lifecycle.sync_entry_model_lifecycle(hass, entry)
+        manager.routing_available = True
+        model_lifecycle.sync_entry_model_lifecycle(hass, entry)
+        assert caplog.text.count("Request Rule enabled-rule") == 1
+
         candidate = deepcopy(model_catalog.BUNDLED_CATALOG)
         row = next(item for item in candidate["models"] if item["id"] == "gpt-4.1")
         row["status"] = "current"
@@ -267,7 +276,8 @@ def test_retirement_failure_is_not_inferred_before_shutdown(monkeypatch) -> None
     create.assert_not_called()
 
 
-def test_clearing_failure_resolves_repair(monkeypatch) -> None:
+@pytest.mark.parametrize("model", ["gpt-5.1", None])
+def test_clearing_failure_resolves_repair(monkeypatch, model) -> None:
     hass = _hass()
     hass.data[model_lifecycle._DATA_FAILURES] = {
         ("entry", "agent"): {"model": "gpt-5.1", "shutdown_at": "2027-04-01"}
@@ -276,11 +286,18 @@ def test_clearing_failure_resolves_repair(monkeypatch) -> None:
     monkeypatch.setattr(model_lifecycle.ir, "async_delete_issue", delete)
 
     model_lifecycle.clear_retirement_failure(
-        hass, entry_id="entry", subentry_id="agent", model="gpt-5.1"
+        hass, entry_id="entry", subentry_id="agent", model=model
     )
 
     assert hass.data[model_lifecycle._DATA_FAILURES] == {}
     delete.assert_called_once()
+
+    # Reconciliation can run again before the next request.
+    model_lifecycle.clear_retirement_failure(
+        hass, entry_id="entry", subentry_id="agent"
+    )
+    delete.assert_called_once()
+
 
 def test_independent_endpoints_clear_persisted_openai_retirement_repairs(monkeypatch):
     hass = _hass()
@@ -380,6 +397,7 @@ def test_retirement_reconciles_each_effective_model(monkeypatch):
         {"failures": list(records.values())}
     ) == records
     assert model_lifecycle._failure_records({"failures": "{invalid"}) == {}
+    assert model_lifecycle._failure_records({"failures": '{"model":"untrusted"}'}) == {}
     model_lifecycle.clear_retirement_failure(
         hass,
         entry_id="entry",

@@ -216,6 +216,27 @@ async def test_inherited_model_startup_migration_preserves_saved_rule(
         }
     )
     saved = rules.snapshot()["rules"]
+    # Diagnose the committed rules before startup pins a compatible replacement.
+    # An unreadable generation is not evidence that the rule blocks migration.
+    from custom_components.extended_openai_conversation_responses.agent_maintenance import (
+        get_agent_maintenance_gate,
+    )
+    from custom_components.extended_openai_conversation_responses.model_lifecycle import (
+        async_inherited_openai_model_notice,
+    )
+
+    gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
+    gate.recovery_required = True
+    try:
+        assert await async_inherited_openai_model_notice(hass, entry, subentry) is None
+    finally:
+        gate.recovery_required = False
+    notice = await async_inherited_openai_model_notice(hass, entry, subentry)
+    if effort == "minimal":
+        assert "Request Rule" in notice
+    else:
+        assert notice is None
+    assert CONF_CHAT_MODEL not in subentry.data
     await _setup_entry(hass, entry)
     agent = conversation.async_get_agent(hass, entry.entry_id)
     model = "gpt-5-mini" if effort == "minimal" else "gpt-6.1-terra"

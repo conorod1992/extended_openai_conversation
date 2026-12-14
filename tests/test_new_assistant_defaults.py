@@ -169,6 +169,7 @@ async def test_migration_only_replaces_an_omitted_direct_model(
         expected = options
         hass.config_entries.async_update_subentry.assert_not_called()
     else:
+        assert inherited_openai_model_notice(options, provider_data, kind) is None
         expected = {**options, "chat_model": replacement}
         hass.config_entries.async_update_subentry.assert_called_once_with(
             entry, subentry, data=expected
@@ -237,3 +238,21 @@ def test_turbo_shutdown_is_recorded():
     snapshot = lifecycle_snapshot("gpt-4-turbo", today=date(2026, 11, 12))
     assert snapshot["shutdown_at"] == "2026-10-23"
     assert snapshot["shutdown_reached"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "field"),
+    [("responses", "max_output_tokens"), ("chat_completions", "max_completion_tokens")],
+)
+@pytest.mark.parametrize("blank", [None, ""])
+def test_explicit_blank_output_limit_is_distinct_from_an_omitted_setting(
+    mode, field, blank
+):
+    options = {"chat_model": "gpt-5-mini", "api_mode": mode}
+    inherited = build_provider_request_snapshot(options, {})
+    assert inherited.api_kwargs[field] == 500
+    options["max_tokens"] = blank
+    explicit = build_provider_request_snapshot(options, {})
+    limit_keys = {"max_tokens", "max_completion_tokens", "max_output_tokens"}
+    assert limit_keys.isdisjoint(explicit.api_kwargs)
+    assert options["max_tokens"] == blank

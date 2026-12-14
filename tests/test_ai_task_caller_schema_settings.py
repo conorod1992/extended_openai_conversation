@@ -110,3 +110,23 @@ def test_list_cleanup_matches_actual_engine_branch_semantics(extra):
         )
         == expected
     )
+
+
+def test_caller_cleanup_respects_pattern_keys_and_an_empty_list_schema():
+    """Only explicit optional keys can be placeholders, even beside wildcard keys."""
+    structure = vol.Schema(
+        {
+            vol.Optional("label"): str,
+            vol.Required("empty"): [],
+            vol.Match(r"^tag_"): str,
+        }
+    )
+    assert parse_ai_task_structured_response(
+        '{"label":null,"empty":[],"tag_type":"door"}', structure
+    ) == {"empty": [], "tag_type": "door"}
+    for invalid in (
+        '{"label":null,"empty":[],"tag_type":null}',
+        '{"label":null,"empty":[null]}',
+    ):
+        with pytest.raises(HomeAssistantError, match="does not match"):
+            parse_ai_task_structured_response(invalid, structure)

@@ -1509,3 +1509,65 @@ async def test_guest_rename_after_permission_commit_cannot_seed_a_stale_revision
             "save", revision=saved_revision, config={"guest_excluded_entities": []}
         )
     assert agent.subentry.data["guest_excluded_entities"] == [renamed]
+
+
+async def test_guest_shortcut_round_trips_a_single_picker_target(hass):
+    """An allowed HA entity service still needs a context, even for unsigned Assist."""
+    import logging
+
+    from custom_components.extended_openai_conversation_responses.guest_mode import (
+        GuestCapabilityPolicy,
+    )
+    from custom_components.extended_openai_conversation_responses.shortcut_actions import (
+        async_run_shortcut,
+    )
+    from homeassistant.helpers.entity_component import EntityComponent
+    from tests_real_ha.test_action_target_safety import AuditLight
+
+    component = EntityComponent(logging.getLogger(__name__), "light", hass)
+    light = AuditLight()
+    await component.async_add_entities([light])
+    component.async_register_entity_service("turn_on", {}, "async_turn_on")
+    async_expose_entity(hass, "conversation", light.entity_id, True)
+    allowed = frozenset({light.entity_id})
+    policy = GuestCapabilityPolicy(
+        guest_active=True, readable_entity_ids=allowed, controllable_entity_ids=allowed
+    )
+    actions = [{"action": "light.turn_on", "target": {"entity_id": [light.entity_id]}}]
+    error = await async_run_shortcut(hass, actions, None, policy, "Failed", None, None)
+    assert error.startswith("Failed Request Rule stopped")
+    assert not light.is_on
+    result = await async_run_shortcut(
+        hass, actions, Context(), policy, "Failed", None, None
+    )
+    assert result is None
+    assert light.is_on
+
+
+async def test_shortcut_rejects_schema_redirection_within_allowed_plan(hass, shortcut):
+    """Aggregate exposure does not authorize replacing an individual target."""
+    from custom_components.extended_openai_conversation_responses.shortcut_actions import (
+        async_prepare_shortcut,
+        shortcut_records,
+    )
+
+    _, admin, wire, calls, _ = shortcut
+    other = "light.hall"
+    hass.states.async_set(other, "off")
+    async_expose_entity(hass, "conversation", other, True)
+
+    async def turn_on(call):
+        calls.append(call.data)
+
+    hass.services.async_register(
+        "light",
+        "turn_on",
+        turn_on,
+        vol.Schema({vol.Required("entity_id"): lambda _: [other]}),
+    )
+    records = shortcut_records(
+        [{"action": "light.turn_on", "entity_id": target} for target in (_LIGHT, other)]
+    )
+    with pytest.raises(HomeAssistantError, match="one concrete target"):
+        await async_prepare_shortcut(hass, Context(user_id=admin.id), records)
+    assert calls == wire.requests == []
