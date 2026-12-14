@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 
 import pytest
-from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.extended_openai_conversation_responses import ha_permissions
 
@@ -126,8 +125,11 @@ async def test_direct_control_permission_allows_permitted_entities() -> None:
 
 
 @pytest.mark.asyncio
-async def test_direct_control_permission_rejects_any_denied_entity() -> None:
-    """The simple resolved-target route fails when any entity lacks CONTROL permission."""
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_direct_control_permission_rejects_any_denied_entity(
+    explicit: bool,
+) -> None:
+    """Explicit and inherited callers both receive a distinct authorization refusal."""
     context = SimpleNamespace(user_id="user-1")
     user = SimpleNamespace(
         is_active=True,
@@ -136,12 +138,20 @@ async def test_direct_control_permission_rejects_any_denied_entity() -> None:
     )
     hass = SimpleNamespace(auth=_Auth({"user-1": user}))
 
-    with pytest.raises(HomeAssistantError, match="light.denied"):
+    with (
+        ha_permissions.bind_active_ha_context(None if explicit else context),
+        pytest.raises(ha_permissions.ActionAuthorizationError) as refused,
+    ):
         await ha_permissions.async_require_control_permission(
             hass,
-            ["light.allowed", "light.denied"],
-            context=context,
+            ["light.allowed", "switch.other", "light.denied", "switch.other"],
+            context=context if explicit else None,
         )
+    message = str(refused.value)
+    assert "light.denied, switch.other" in message
+    assert message.count("switch.other") == 1
+    assert "light.allowed" not in message
+    assert "administrator" in message.lower()
 
 
 @pytest.mark.asyncio
@@ -152,7 +162,7 @@ async def test_direct_control_permission_rejects_unavailable_or_inactive_user(us
     users = {} if user is None else {"user-1": user}
     hass = SimpleNamespace(auth=_Auth(users))
 
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises(ha_permissions.ActionAuthorizationError, match="inactive"):
         await ha_permissions.async_require_control_permission(
             hass,
             ["light.kitchen"],
@@ -211,7 +221,9 @@ async def test_empty_direct_target_is_rejected_without_global_control_permission
     )
     hass = SimpleNamespace(auth=_Auth({"user-1": user}))
 
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises(
+        ha_permissions.ActionAuthorizationError, match="resolvable entity target"
+    ):
         await ha_permissions.async_require_control_permission(
             hass,
             [],
