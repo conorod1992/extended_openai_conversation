@@ -38,6 +38,7 @@ from .const import (
     DEFAULT_CHAT_MODEL as DEFAULT_CHAT_MODEL,
     DOMAIN,
 )
+from .global_runtime import core_shutting_down
 from .ha_schema import websocket_command as ha_websocket_command
 from .helpers import api_provider_from_data
 from .model_capabilities import frontend_capabilities
@@ -1727,7 +1728,7 @@ async def async_setup_model_catalog(hass: HomeAssistant) -> None:
 def async_start_model_catalog_refresh(hass: HomeAssistant) -> None:
     """Resume the existing catalogue's hourly refresh after provider re-addition."""
     manager = hass.data.get(DATA_MANAGER)
-    if manager is None or _DATA_REFRESH in hass.data:
+    if manager is None or _DATA_REFRESH in hass.data or core_shutting_down(hass):
         return
     token = object()
 

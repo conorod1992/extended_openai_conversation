@@ -32,6 +32,7 @@ from homeassistant.util import dt as dt_util
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import CONF_ARCHIVE_RETENTION_DAYS, DEFAULT_ARCHIVE_RETENTION_DAYS, DOMAIN
 from .function_tool_policy import runtime_function_tool_name
+from .global_runtime import core_shutting_down
 from .operation_settlement import async_settle_owned_operation
 from .persistence_hardening import (
     StorageRepairRequired,
@@ -235,7 +236,7 @@ def archive_session_inactive(
 @callback
 def async_start_archive_retention(hass: HomeAssistant) -> None:
     """Own one expiry timer for the configured assistants, including disabled entities."""
-    if _ARCHIVE_RETENTION in hass.data:
+    if _ARCHIVE_RETENTION in hass.data or core_shutting_down(hass):
         return
     token = object()
 

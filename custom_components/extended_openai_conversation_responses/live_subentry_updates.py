@@ -184,11 +184,18 @@ async def async_update_shortcut_configuration(
             hass, entry, subentry, data=data, title=title
         )
 
-    return await async_verify_subentry_write(hass, entry, subentry, write)
+    return await async_verify_subentry_write(
+        hass, entry, subentry, write, requested_title=title
+    )
 
 
 async def async_verify_subentry_write[T](
-    hass: Any, entry: Any, subentry: Any, write: Callable[[], Awaitable[T]]
+    hass: Any,
+    entry: Any,
+    subentry: Any,
+    write: Callable[[], Awaitable[T]],
+    *,
+    requested_title: str | None = None,
 ) -> T:
     """Settle an exclusive config update through Core's verified storage path."""
     from homeassistant.exceptions import HomeAssistantError
@@ -215,15 +222,25 @@ async def async_verify_subentry_write[T](
         )
 
     async def settle() -> T:
+        # Core's native rename can run while the owned task waits to start.
+        if subentry.data is not previous or subentry.title != previous_title:
+            raise HomeAssistantError(
+                "The assistant changed before saving. Reload the latest settings."
+            )
         try:
             result = await write()
             await verify(subentry.data, subentry.title)
         except Exception:
-            if subentry.data is not previous or subentry.title != previous_title:
+            # The exclusive lease serializes EOAI configuration writes, but
+            # Home Assistant's own rename does not take it. Undo only our title.
+            rollback_title = (
+                previous_title if subentry.title == requested_title else subentry.title
+            )
+            if subentry.data is not previous or subentry.title != rollback_title:
                 update_configuration_subentry(
-                    hass, entry, subentry, data=previous, title=previous_title
+                    hass, entry, subentry, data=previous, title=rollback_title
                 )
-                await verify(previous, previous_title)
+                await verify(previous, rollback_title)
             raise
         return result
 

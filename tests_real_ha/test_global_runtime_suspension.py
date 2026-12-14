@@ -101,6 +101,35 @@ async def test_last_loaded_entry_unload_and_reload_preserve_global_policy(
     assert await hass.config_entries.async_unload(first.entry_id)
 
 
+@pytest.mark.parametrize(
+    "state", [CoreState.stopping, CoreState.final_write, CoreState.stopped]
+)
+async def test_late_setup_cannot_rearm_maintenance_after_shutdown(hass, state):
+    """A reload can reach setup after Core already ran the one-shot stop hooks."""
+    from custom_components.extended_openai_conversation_responses import (
+        conversation_archive as archive,
+        model_catalog_manager as catalog,
+    )
+
+    entry = _make_entry("Late reload", include_ai_task=False)
+    await _setup_entry(hass, entry)
+    assert archive._ARCHIVE_RETENTION in hass.data
+    assert catalog._DATA_REFRESH in hass.data
+    original_state = hass.state
+    try:
+        hass.set_state(state)
+        archive.async_stop_archive_retention(hass)
+        catalog.async_stop_model_catalog_refresh(hass)
+        archive.async_start_archive_retention(hass)
+        catalog.async_start_model_catalog_refresh(hass)
+        assert catalog._DATA_REFRESH not in hass.data
+        assert archive._ARCHIVE_RETENTION not in hass.data
+    finally:
+        hass.set_state(original_state)
+        archive.async_stop_archive_retention(hass)
+        catalog.async_stop_model_catalog_refresh(hass)
+
+
 async def test_last_entry_unload_does_not_restore_after_core_has_stopped(
     hass, monkeypatch
 ):

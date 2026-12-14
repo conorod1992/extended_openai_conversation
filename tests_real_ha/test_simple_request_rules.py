@@ -602,14 +602,19 @@ async def test_selected_user_policy_uses_committed_assistant_config(
 @pytest.mark.parametrize(
     "shortcut_options", [{"shortcut_creation": "off"}], indirect=True
 )
+@pytest.mark.parametrize(
+    ("requested_title", "native_title"),
+    [(None, None), ("Proposed", None), (None, "New name"), ("Proposed", "New name")],
+)
 async def test_failed_configuration_write_does_not_grant_unsigned_creation(
-    real_store_io, hass, monkeypatch, shortcut
+    real_store_io, hass, monkeypatch, shortcut, requested_title, native_title
 ):
     from custom_components.extended_openai_conversation_responses import (
         restore_recovery,
     )
 
     agent, admin, _, calls, create = shortcut
+    original_title = agent.subentry.title
     entered, finish = asyncio.Event(), asyncio.Event()
     persist = restore_recovery.async_persist_config_entries
     attempts = 0
@@ -636,10 +641,16 @@ async def test_failed_configuration_write_does_not_grant_unsigned_creation(
                 "subentry_id": agent.subentry.subentry_id,
                 "revision": persisted_config_projection(agent.subentry).revision,
                 "config": {"shortcut_creation": "anyone"},
+                **({"title": requested_title} if requested_title else {}),
             },
         )
     )
     await asyncio.wait_for(entered.wait(), 5)
+    if native_title is not None:
+        # HA's native rename does not take the EOAI management lease.
+        assert hass.config_entries.async_update_subentry(
+            agent.entry, agent.subentry, title=native_title
+        )
     creating = asyncio.create_task(create(context=Context()))
     await asyncio.sleep(0)
     assert not creating.done()
@@ -649,7 +660,10 @@ async def test_failed_configuration_write_does_not_grant_unsigned_creation(
         await saving
     with pytest.raises(HomeAssistantError, match="does not allow"):
         await creating
+    await hass.async_block_till_done()
     assert agent.subentry.data["shortcut_creation"] == "off"
+    assert agent.subentry.title == (native_title or original_title)
+    assert attempts == 2
     assert agent._request_rules.match(_PHRASE) is None
     assert calls == []
 
