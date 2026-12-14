@@ -120,13 +120,13 @@ async def test_unresolved_expression_cannot_certify_a_pure_data_operation(hass, 
     access = timing.action_timing_access(
         hass, {"function": _template(source), "spec": {}}, {"text": "abc", "keys": [0]}
     )
-    assert access.writes is None
+    assert access.writes is timing.TimingEffectScope.UNKNOWN
 
 
 async def test_forwarding_known_model_data_neither_reads_nor_writes_ha(hass):
     tool = {"function": _template("{{ payload }}"), "spec": {}}
     access = timing.action_timing_access(hass, tool, {"payload": [1, 2]})
-    assert access.writes == () and not access.reads
+    assert access.writes == timing.NO_TIMING_WRITES and not access.reads
 
 
 @pytest.mark.parametrize(

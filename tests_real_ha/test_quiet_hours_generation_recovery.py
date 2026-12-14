@@ -204,8 +204,8 @@ async def test_cold_quiet_hours_retarget_uses_current_policy_and_releases_manual
     hass, freezer
 ):
     freezer.move_to("2026-12-02T23:00:00Z")
-    hass.config.time_zone = "UTC"
-    _, media, _ = _install_satellite_entities(hass, volume=0.8)
+    await hass.config.async_set_time_zone("UTC")
+    satellite, media, _ = _install_satellite_entities(hass, volume=0.8)
     calls = []
 
     def report_volume(volume, context):
@@ -232,10 +232,11 @@ async def test_cold_quiet_hours_retarget_uses_current_policy_and_releases_manual
     replacement = QuietHoursManager(hass)
     config = {
         "enabled": True,
-        "start": "22:00",
-        "end": "07:00",
+        "start": (dt_util.now() - timedelta(hours=1)).strftime("%H:%M"),
+        "end": (dt_util.now() + timedelta(hours=1)).strftime("%H:%M"),
         "max_volume": 0.2,
         "wake_sound": "unchanged",
+        "overrides": {satellite: {"media_player_entity_id": media}},
     }
     try:
         await manager.async_setup()
