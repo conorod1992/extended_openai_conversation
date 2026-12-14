@@ -915,6 +915,7 @@ async def test_native_completed_responses_keep_indexed_item_text(hass):
     ],
 )
 async def test_guest_permissions_follow_real_child_device_area(hass, selection):
+    from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
     from homeassistant.helpers import (
         area_registry as ar,
         device_registry as dr,
@@ -942,21 +943,34 @@ async def test_guest_permissions_follow_real_child_device_area(hass, selection):
         identifiers={(DOMAIN, "guest-area-parent")},
         name="Parent",
     )
-    devices.async_update_device(parent.id, area_id=bedroom.id)
-    child = devices.async_get_or_create_child(
-        config_entry_id=agent.entry.entry_id,
-        identifiers={(DOMAIN, "guest-area-child")},
-        name="Child",
-        parent_device_id=parent.id,
-    )
-    child = devices.async_update_child_device(
-        child.id, area_id=hall.id if selection == "child_override" else None
-    )
+    parent = devices.async_update_device(parent.id, area_id=bedroom.id)
+    expected_area = hall.id if selection == "child_override" else bedroom.id
+    supports_children = hasattr(devices, "async_get_or_create_child")
+    if supports_children:
+        child = devices.async_get_or_create_child(
+            config_entry_id=agent.entry.entry_id,
+            identifiers={(DOMAIN, "guest-area-child")},
+            name="Child",
+            parent_device_id=parent.id,
+        )
+        device = devices.async_update_child_device(
+            child.id, area_id=hall.id if selection == "child_override" else None
+        )
+        assert device.area_id == (hall.id if selection == "child_override" else None)
+    else:
+        # HA 2026.7 has only direct device areas. Exercise a real reassignment
+        # for the device override, keeping the entity override independent.
+        assert (MAJOR_VERSION, MINOR_VERSION) < (2026, 12), (
+            "Keep testing native child-device inheritance if Core changes its API"
+        )
+        device = parent
+        if selection == "child_override":
+            device = devices.async_update_device(parent.id, area_id=hall.id)
     entity = er.async_get(hass).async_get_or_create(
         "light",
         DOMAIN,
         "guest-area-light",
-        device_id=child.id,
+        device_id=device.id,
         config_entry=agent.entry,
         original_name="Inherited light",
         suggested_object_id="inherited_guest_light",
@@ -965,9 +979,10 @@ async def test_guest_permissions_follow_real_child_device_area(hass, selection):
         er.async_get(hass).async_update_entity(entity.entity_id, area_id=hall.id)
     hass.states.async_set(entity.entity_id, "on", {"friendly_name": "Inherited light"})
     async_expose_entity(hass, "conversation", entity.entity_id, True)
-    assert dr.async_get_effective_area_id(hass, child) == (
-        hall.id if selection == "child_override" else bedroom.id
-    )
+    if supports_children:
+        assert dr.async_get_effective_area_id(hass, device) == expected_area
+    else:
+        assert device.area_id == expected_area
     if selection.startswith("legacy"):
         control = selection == "legacy_control"
         key = "guest_controllable_areas" if control else "guest_readable_areas"
@@ -1089,9 +1104,16 @@ async def test_repair_save_applies_real_runtime_updates_without_conversation(
         assert stored["requests"] == stored["runs"] == []
     if change == "title":
         assert device_info_field(current.device_info, "name") == changes["title"]
-        device = dr.async_get(hass).async_get_device_by_identifier(
-            next(iter(device_info_field(current.device_info, "identifiers"))), current.entry.entry_id
-        )
+        devices = dr.async_get(hass)
+        identifier = next(iter(device_info_field(current.device_info, "identifiers")))
+        if hasattr(devices, "async_get_device_by_identifier"):
+            device = devices.async_get_device_by_identifier(
+                identifier, current.entry.entry_id
+            )
+        else:
+            device = devices.async_get_device(identifiers={identifier})
+            # The older lookup is global, so verify ownership separately.
+            assert device is not None and current.entry.entry_id in device.config_entries
         assert device is not None and device.name == changes["title"]
 from tests_stress.test_os_storage_faults import real_store_io  # noqa: E402, F401
 
