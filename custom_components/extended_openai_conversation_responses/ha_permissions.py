@@ -23,6 +23,10 @@ from .const import DOMAIN
 from .exceptions import EntityNotExposed
 
 
+class ActionAuthorizationError(HomeAssistantError):
+    """Authority was refused before submitting a service action."""
+
+
 class _AuthorityState(Enum):
     UNBOUND = "unbound"
 
@@ -227,7 +231,7 @@ def require_user_control_permission(
 ) -> None:
     """Apply the same control check at lookup and at synchronous submission."""
     if user is None or not getattr(user, "is_active", True):
-        raise HomeAssistantError("Home Assistant user is unavailable or inactive")
+        raise ActionAuthorizationError("Home Assistant user is unavailable or inactive")
 
     targets = sorted(set(entity_ids))
     if not targets:
@@ -236,7 +240,7 @@ def require_user_control_permission(
         # authorize an action that cannot be resolved to concrete entity IDs.
         if user.is_admin or user.permissions.access_all_entities(POLICY_CONTROL):
             return
-        raise HomeAssistantError(
+        raise ActionAuthorizationError(
             "Home Assistant user cannot authorize an action without a resolvable "
             "entity target"
         )
@@ -246,7 +250,7 @@ def require_user_control_permission(
         if not user.permissions.check_entity(entity_id, POLICY_CONTROL)
     ]
     if denied:
-        raise HomeAssistantError(
+        raise ActionAuthorizationError(
             "Home Assistant user does not have permission to control: "
             + ", ".join(denied)
             + ". Ask a Home Assistant administrator to review user permissions."

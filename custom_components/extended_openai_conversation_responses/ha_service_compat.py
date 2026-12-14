@@ -32,6 +32,7 @@ from homeassistant.helpers import (
 from .delayed_authorization import async_recheck_dispatch_access
 from .execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from .execution_outcomes import execution_refused
+from .ha_permissions import ActionAuthorizationError
 from .ha_schema import schema_for_ha
 from .schema_errors import SCHEMA_ERRORS
 
@@ -377,12 +378,14 @@ async def _entity_target_identity(
         user = await hass.auth.async_get_user(user_id)
         if user is None:
             if require_active:
-                raise HomeAssistantError(
+                raise ActionAuthorizationError(
                     "Home Assistant user is unavailable or inactive"
                 )
             return object(), {}  # Unknown ownership cannot establish a distinct effect.
         if not user.is_active:
-            raise HomeAssistantError("Home Assistant user is unavailable or inactive")
+            raise ActionAuthorizationError(
+                "Home Assistant user is unavailable or inactive"
+            )
         if not user.is_admin:
             from homeassistant.auth.permissions.const import POLICY_CONTROL
 
@@ -392,7 +395,7 @@ async def _entity_target_identity(
                 if user.permissions.check_entity(item, POLICY_CONTROL)
             }
             if require_active and authorized != selected:
-                raise HomeAssistantError(
+                raise ActionAuthorizationError(
                     "Home Assistant target permission changed after preparation"
                 )
             selected = authorized

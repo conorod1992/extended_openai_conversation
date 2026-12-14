@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from homeassistant.components.script import config as script_config
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import llm, trace
 from homeassistant.helpers.script import Script, async_validate_actions_config
 
@@ -19,6 +19,7 @@ from .. import ha_actions
 from ..const import DOMAIN
 from ..exceptions import EffectOutcomeUnknown
 from ..execution_outcomes import execution_refused
+from ..ha_permissions import ActionAuthorizationError
 from ..script_lifecycle import async_cleanup_script, async_run_script
 from ..script_structure import iter_unvalidated_script_actions
 from ..template_diagnostics import private_template_diagnostics
@@ -99,20 +100,28 @@ class _AuthorizedScriptServices:
                         domain, service
                     ),
                 )
-        except HomeAssistantError:
+        except HomeAssistantError as err:
             if self._delayed:
                 execution_refused()
+            if self._function is None and isinstance(err, ActionAuthorizationError):
+                # Like a Guest denial, a Request Rule authorization refusal
+                # must abort even inside a continue_on_error sequence.
+                raise TemplateError(err) from err
             raise
-        if self._authorize_action is not None:
-            # HA has already rendered the native action. Authorize those exact
-            # execution inputs after permission lookup, immediately before dispatch.
-            self._authorize_action(
-                {
-                    "action": f"{domain}.{service}",
-                    "data": service_data or {},
-                    "target": target or {},
-                }
-            )
+
+        def recheck_rule() -> None:
+            if self._authorize_action is not None:
+                self._authorize_action(
+                    {
+                        "action": f"{domain}.{service}",
+                        "data": service_data or {},
+                        "target": target or {},
+                    }
+                )
+
+        # Check rendered inputs before HA schema preparation and again at
+        # submission. Internal services perform their own final authorization.
+        recheck_rule()
         # Preserve HA's response variables, blocking and cancellation semantics.
         kwargs = {
             "service_data": service_data or {},
@@ -126,8 +135,16 @@ class _AuthorizedScriptServices:
             return await self._hass.services.async_call(domain, service, **kwargs)
         try:
             return await ha_actions.async_dispatch_ha_service(
-                self._hass, domain, service, kwargs
+                self._hass,
+                domain,
+                service,
+                kwargs,
+                recheck_rule=recheck_rule if self._function is None else None,
             )
+        except ActionAuthorizationError as err:
+            if self._function is None:
+                raise TemplateError(err) from err
+            raise
         except EffectOutcomeUnknown:
             self.effect_outcome_unknown = True
             raise

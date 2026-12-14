@@ -31,7 +31,11 @@ from homeassistant.helpers import (
 from .const import DOMAIN, SERVICE_PROCESS
 from .exceptions import EffectOutcomeUnknown, NestedConversationRejected
 from .function_tool_recovery import should_report_uncertain_effects
-from .ha_permissions import async_require_control_permission, get_active_ha_context
+from .ha_permissions import (
+    ActionAuthorizationError,
+    async_require_control_permission,
+    get_active_ha_context,
+)
 from .ha_service_compat import (
     _entity_dispatcher,
     _generic_power,
@@ -144,7 +148,7 @@ def _action_target_guard(
             )
             or _service_identity(hass, domain, service) is not service_identity
         ):
-            raise HomeAssistantError(
+            raise ActionAuthorizationError(
                 "Home Assistant target changed while authorization was in progress; "
                 "please retry"
             )
@@ -161,6 +165,7 @@ async def async_dispatch_ha_service(
     kwargs: dict[str, Any],
     *,
     native_action: PreparedNativeAction | None = None,
+    recheck_rule: Callable[[], None] | None = None,
 ) -> Any:
     """Dispatch an already authorized call with a shared, prepared effect receipt.
 
@@ -185,7 +190,7 @@ async def async_dispatch_ha_service(
             # preparation can wait again after the original authorization.
             recheck = None
             targets = None
-            if revalidator is not None:
+            if revalidator is not None or recheck_rule is not None:
                 targets, recheck = _action_target_guard(
                     hass, domain, service, kwargs["service_data"], kwargs.get("target")
                 )
@@ -195,6 +200,8 @@ async def async_dispatch_ha_service(
             if recheck is not None:
                 try:
                     recheck()
+                    if recheck_rule is not None:
+                        recheck_rule()
                 except HomeAssistantError:
                     # A Script can continue after a denied service call.
                     execution_refused()
@@ -305,11 +312,7 @@ async def _async_call_ha_action_unchecked(
     if request_response:
         kwargs.update(return_response=True, blocking=True)
     response = await async_dispatch_ha_service(
-        hass,
-        domain,
-        service,
-        kwargs,
-        **({"native_action": native_action} if native_action else {}),
+        hass, domain, service, kwargs, native_action=native_action
     )
     if include_response:
         result: dict[str, Any] = {}
