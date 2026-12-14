@@ -137,7 +137,9 @@ from .delayed_tools import (
     DATA_DELAYED_TOOL_MANAGER,
     DelayedExecutionContext,
     DelayedToolManager,
+    FunctionExecutionContext,
     _delay_as_timedelta,
+    require_live_tool_context,
     scheduled_action_local_time,
 )
 from .exceptions import (
@@ -3831,7 +3833,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         self,
         function_tool: dict[str, Any],
         tool_input: llm.ToolInput,
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> conversation.ToolResultContent:
         """Execute a configured Function Tool."""
@@ -3985,7 +3987,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     self,
                     str(spec.get("name", tool_input.tool_name)),
                     arguments,
-                    llm_context,
+                    require_live_tool_context(llm_context),
                     function_tool=function_tool,
                     execution_delay=duration,
                     exposed_entities=exposed_entities,
@@ -4017,6 +4019,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         execution_error = False
         try:
             if is_ha_tool(function_tool):
+                llm_context = require_live_tool_context(llm_context)
                 if llm_context is None:
                     raise HomeAssistantError("HA tool request context unavailable")
                 reference = function_tool["function"]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import MAXYEAR, MINYEAR, date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.auth.models import User
 from homeassistant.core import Context, HomeAssistant
@@ -14,6 +14,9 @@ import homeassistant.util.dt as dt_util
 from .ha_permissions import get_active_ha_context
 from .record_timestamps import parse_datetime
 from .resource_limits import MAX_NATIVE_SERVICE_ACTIONS
+
+if TYPE_CHECKING:
+    from .delayed_tools import FunctionExecutionContext
 
 MAX_HISTORY_ENTITY_IDS = 50
 MAX_HISTORY_SPAN = timedelta(days=31)
@@ -34,7 +37,9 @@ _LATEST_STATISTICS_LOCAL_END = {
 }
 
 
-async def _async_require_admin(hass: HomeAssistant, llm_context: Any) -> None:
+async def _async_require_admin(
+    hass: HomeAssistant, llm_context: FunctionExecutionContext | None
+) -> None:
     """Require an active authenticated HA administrator for durable HA mutation."""
     context = getattr(llm_context, "context", None) or get_active_ha_context()
     await async_require_authenticated_admin(hass, context, "add_automation")

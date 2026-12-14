@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import sqlite3
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib import parse
 
 import orjson
@@ -22,7 +22,7 @@ import voluptuous as vol
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv, llm, recorder
+from homeassistant.helpers import config_validation as cv, recorder
 from homeassistant.helpers.template import Template
 
 from ..exceptions import (
@@ -33,6 +33,9 @@ from ..exceptions import (
 from ..execution_outcomes import owns_read_only_execution_receipts
 from .base import Function
 from .exact_text import ExactTextTemplate, render_exact_text
+
+if TYPE_CHECKING:
+    from ..delayed_tools import FunctionExecutionContext
 
 _LOGGER = logging.getLogger(__name__)
 _DEFAULT_MAX_ROWS = 1000
@@ -426,7 +429,7 @@ class SqliteFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any] | list[dict[str, Any]]:
         # This implementation enforces read-only I/O and has no effect to receipt.
@@ -459,8 +462,9 @@ class SqliteFunction(Function):
             raise HomeAssistantError(
                 "SQLite string_parameters must name configured parameters"
             )
-        parameters = {}
+        parameters: dict[str, str | int | float | None] = {}
         for name, raw in function_config.get("parameters", {}).items():
+            rendered: object
             if name in string_parameters:
                 source = (
                     raw.source

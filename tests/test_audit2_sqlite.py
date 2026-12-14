@@ -362,3 +362,28 @@ async def test_bound_integer_overflow_is_a_handled_error_before_executor(
             {"value": value},
         )
     executor.assert_not_awaited()
+
+
+async def test_same_input_keeps_distinct_number_and_exact_text_bindings(hass, history):
+    """HA template parsing applies only to the non-text parameter."""
+    result = await run(
+        hass,
+        history,
+        {
+            "query": (
+                "SELECT typeof(:numeric) AS kind, :numeric AS amount, "
+                "typeof(:literal) AS representation, :literal AS original"
+            ),
+            "parameters": {"numeric": "{{ amount }}", "literal": "{{ amount }}"},
+            "string_parameters": ["literal"],
+        },
+        {"amount": " 12.50 "},
+    )
+    assert result == [
+        {
+            "kind": "real",
+            "amount": 12.5,
+            "representation": "text",
+            "original": " 12.50 ",
+        }
+    ]

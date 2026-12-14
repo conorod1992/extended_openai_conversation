@@ -206,3 +206,32 @@ async def test_scrape_reports_missing_remote_data(monkeypatch):
             SimpleNamespace(), {"sensor": []}, {}, None, []
         )
     coordinator.async_refresh.assert_awaited_once()
+
+
+async def test_scrape_uses_one_document_for_all_sensors(hass, monkeypatch):
+    """Replacing the document during extraction cannot combine two readings."""
+    coordinator = SimpleNamespace(
+        data=BeautifulSoup("<b>North</b><i>12</i>", "html.parser"),
+        async_refresh=AsyncMock(),
+    )
+    monkeypatch.setattr(web, "get_rest_data", lambda *_: None)
+    monkeypatch.setattr(
+        web.scrape.coordinator, "ScrapeCoordinator", lambda *_: coordinator
+    )
+    function = web.ScrapeFunction()
+    original = function._async_update_from_rest_data
+
+    async def extract(*args):
+        value = await original(*args)
+        coordinator.data = BeautifulSoup("<b>South</b><i>28</i>", "html.parser")
+        return value
+
+    monkeypatch.setattr(function, "_async_update_from_rest_data", extract)
+    config = {
+        "sensor": [
+            {web.CONF_NAME: "site", web.scrape.const.CONF_SELECT: "b"},
+            {web.CONF_NAME: "reading", web.scrape.const.CONF_SELECT: "i"},
+        ],
+        CONF_VALUE_TEMPLATE: web.Template("{{ site }} {{ reading }}", hass),
+    }
+    assert await execute_backend(function, hass, config, {}, None, []) == "North 12"

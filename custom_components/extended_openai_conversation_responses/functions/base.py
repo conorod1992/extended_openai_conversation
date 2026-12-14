@@ -4,19 +4,21 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from copy import deepcopy
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import llm
 
 from ..exceptions import EntityNotFound, InvalidFunction
 from ..ha_permissions import entity_access_error
 from ..ha_schema import ExtendableSchema
 from ..schema_errors import SCHEMA_ERRORS
+
+if TYPE_CHECKING:
+    from ..delayed_tools import FunctionExecutionContext
 
 _FUNCTION_SCHEMA_ERRORS: tuple[type[Exception], ...] = (vol.error.Error, *SCHEMA_ERRORS)
 
@@ -148,7 +150,7 @@ class Function(ABC):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         """Execute function."""

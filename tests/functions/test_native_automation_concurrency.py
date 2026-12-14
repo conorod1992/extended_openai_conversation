@@ -534,3 +534,96 @@ async def test_cancellation_waits_for_cancelled_reload_to_settle():
     with pytest.raises(asyncio.CancelledError):
         await owner
     assert finished.is_set()
+
+
+@pytest.mark.parametrize(
+    ("origin", "change", "failure"),
+    [
+        ("native", "none", None),
+        ("native", "admin", "active Home Assistant administrator"),
+        ("composite", "access", "Function Tool grant revoked"),
+        ("native", "expiry", "outside its execution window"),
+        ("composite", "expiry", None),
+    ],
+    ids=[
+        "native-within-window",
+        "admin-revoked",
+        "workflow-access-revoked",
+        "expired-at-write",
+        "workflow-already-started",
+    ],
+)
+async def test_scheduled_automation_rechecks_after_write_lock(
+    hass, monkeypatch, origin, change, failure
+):
+    """The start deadline applies to a whole workflow, access to each write."""
+    from datetime import timedelta
+
+    from custom_components.extended_openai_conversation_responses import delayed_tools
+    from homeassistant.core import Context
+    from homeassistant.util import dt as dt_util
+
+    await _disable_automation_validation(monkeypatch)
+    path = Path(hass.config.config_dir, "automations.yaml")
+    original = b"# existing file\n[]\n"
+    path.write_bytes(original)
+    probe = LockProbe(asyncio.Lock())
+    hass.data[native._AUTOMATION_WRITE_LOCK_KEY] = probe
+    now = dt_util.utcnow()
+    expires = now + timedelta(minutes=1)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    allowed = True
+
+    def require_access():
+        if not allowed:
+            raise HomeAssistantError("Function Tool grant revoked")
+
+    async def reload(*args, **kwargs):
+        [record] = yaml.safe_load(path.read_text())
+        hass.data[native.automation.DOMAIN] = SimpleNamespace(
+            entities=[SimpleNamespace(unique_id=record["id"])]
+        )
+
+    hass.services.async_call = AsyncMock(side_effect=reload)
+    claimed = delayed_tools.DelayedExecutionContext(
+        Context(user_id="owner"),
+        None,
+        origin,
+        now,
+        expires.isoformat(),
+        require_current_access=require_access,
+    )
+    async with probe.lock:
+        pending = asyncio.create_task(
+            NativeFunction().execute(
+                hass,
+                {"name": "add_automation"},
+                {"automation_config": "alias: New\ntriggers: []\nactions: []\n"},
+                claimed,
+                [],
+            )
+        )
+        assert await probe.next_attempt() is pending
+        hass.auth.async_get_user.assert_awaited_once_with("owner")
+        if change == "admin":
+            hass.auth.async_get_user.return_value = SimpleNamespace(
+                is_active=True, is_admin=False
+            )
+        elif change == "access":
+            allowed = False
+        elif change == "expiry":
+            now = expires
+
+    if failure:
+        with pytest.raises(HomeAssistantError, match=failure):
+            await pending
+        assert path.read_bytes() == original
+        hass.services.async_call.assert_not_awaited()
+        hass.bus.async_fire.assert_not_called()
+    else:
+        assert await pending == "Success"
+        assert yaml.safe_load(path.read_text())[0]["alias"] == "New"
+        hass.services.async_call.assert_awaited_once()
+        hass.bus.async_fire.assert_called_once()
+    assert hass.auth.async_get_user.await_count == 2
+    hass.auth.async_get_user.assert_awaited_with("owner")

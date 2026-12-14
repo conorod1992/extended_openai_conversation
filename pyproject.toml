@@ -136,6 +136,18 @@ enable_error_code = [
 files = ["custom_components/extended_openai_conversation_responses/**/*.py"]
 exclude = ["tests/"]
 
+# Check both live and scheduled execution branches. Mypy otherwise skips
+# bodies it considers unreachable when an input type is too narrow.
+[[tool.mypy.overrides]]
+module = [
+    "extended_openai_conversation_responses.conversation",
+    "extended_openai_conversation_responses.entity",
+    "extended_openai_conversation_responses.execution_outcomes",
+    "extended_openai_conversation_responses.functions.*",
+    "extended_openai_conversation_responses.safety_hardening",
+]
+warn_unreachable = true
+
 # These modules lack stubs, are absent from the lean type-check image,
 # or are imported conditionally across supported Home Assistant versions.
 # A missing integration module or a new dependency should still fail the check.

@@ -12,14 +12,14 @@ from pathlib import Path
 import re
 import stat
 import tempfile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv, llm
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.template import Template
 
 from ..const import (
@@ -47,6 +47,9 @@ from ..skills import SkillManager
 from .base import Function
 from .exact_text import exact_text_template, render_exact_text
 from .workspace import async_ensure_workspace
+
+if TYPE_CHECKING:
+    from ..delayed_tools import FunctionExecutionContext
 
 _LOGGER = logging.getLogger(__name__)
 _FILE_EDIT_LOCKS = f"{DOMAIN}.file_edit_locks"
@@ -390,7 +393,7 @@ class ReadFileFunction(FileFunction):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Read file contents."""
@@ -498,7 +501,7 @@ class WriteFileFunction(FileFunction):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Write content to file."""
@@ -576,7 +579,7 @@ class EditFileFunction(FileFunction):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Edit file with find-and-replace."""

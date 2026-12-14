@@ -11,12 +11,12 @@ from pathlib import Path
 import re
 import shlex
 import signal
-from typing import Any, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv, llm
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.template import Template
 
 from ..const import (
@@ -40,6 +40,9 @@ from ..operation_settlement import async_wait_owned_cleanup
 from ..operational_errors import log_handled_failure
 from ..regex_execution import async_search_configured_patterns
 from .base import Function
+
+if TYPE_CHECKING:
+    from ..delayed_tools import FunctionExecutionContext
 
 _LOGGER = logging.getLogger(__name__)
 _STREAM_CHUNK_SIZE = 4096
@@ -718,7 +721,7 @@ class BashFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> _CommandResult | BackendExecutionFailure:
         """Execute an explicitly enabled shell command."""

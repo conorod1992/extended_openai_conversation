@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 from homeassistant.components.script import config as script_config
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, TemplateError
-from homeassistant.helpers import llm, trace
+from homeassistant.helpers import trace
 from homeassistant.helpers.script import Script, async_validate_actions_config
 
 from .. import ha_actions
@@ -26,7 +26,7 @@ from ..template_diagnostics import private_template_diagnostics
 from .base import Function, copy_runtime_function_config
 
 if TYPE_CHECKING:
-    from ..delayed_tools import DelayedExecutionContext
+    from ..delayed_tools import DelayedExecutionContext, FunctionExecutionContext
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -248,7 +248,7 @@ class ScriptFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         # SCRIPT_ENTITY_SCHEMA performs the static validation and template hydration

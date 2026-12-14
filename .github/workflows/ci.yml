@@ -559,6 +559,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/functions/base.py \
             custom_components/extended_openai_conversation_responses/functions/composite.py \
             custom_components/extended_openai_conversation_responses/functions/file.py \
+            custom_components/extended_openai_conversation_responses/functions/script.py \
             custom_components/extended_openai_conversation_responses/functions/security.py \
             custom_components/extended_openai_conversation_responses/functions/template.py \
             custom_components/extended_openai_conversation_responses/functions/workspace.py \

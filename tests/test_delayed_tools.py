@@ -2376,3 +2376,42 @@ async def test_due_executor_rechecks_saved_plan_and_guest_authority(
             agent, tool, call, context, []
         )
     hass.services.async_call.assert_not_called()
+
+
+async def test_claimed_job_cannot_be_used_as_a_live_memory_request(hass):
+    """A dispatch mismatch must not silently fall back to another memory owner."""
+    context = Context(user_id="owner")
+    live = llm.LLMContext(
+        platform="conversation",
+        context=context,
+        language="en",
+        assistant="conversation",
+        device_id="device-1",
+    )
+    claimed = delayed_tools.DelayedExecutionContext(
+        context,
+        "device-1",
+        "native",
+        dt_util.utcnow(),
+        None,
+        require_current_access=lambda: None,
+    )
+    agent = SimpleNamespace(
+        hass=hass,
+        _effective_guest_policy=lambda: GuestCapabilityPolicy(guest_active=False),
+        _async_execute_memory_tool=AsyncMock(return_value={"status": "ok"}),
+        _tool_result=lambda _call, result: result,
+    )
+    tool = {"function": {"type": "memory", "operation": "add"}}
+    call = llm.ToolInput(
+        id="memory", tool_name="remember", tool_args={"content": "test"}, external=True
+    )
+    dispatch = ExtendedOpenAIAgentEntity._async_dispatch_function_tool
+    with pytest.raises(HomeAssistantError, match="live tool request"):
+        await dispatch(agent, tool, call, claimed, [])
+    agent._async_execute_memory_tool.assert_not_awaited()
+
+    assert await dispatch(agent, tool, call, live, []) == {"status": "ok"}
+    agent._async_execute_memory_tool.assert_awaited_once_with(
+        "add", call.tool_args, live
+    )

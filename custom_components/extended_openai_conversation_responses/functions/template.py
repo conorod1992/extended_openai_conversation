@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv, llm
+from homeassistant.helpers import config_validation as cv
 
 from ..execution_outcomes import owns_read_only_execution_receipts
 from ..template_diagnostics import private_template_diagnostics
 from .base import Function
+
+if TYPE_CHECKING:
+    from ..delayed_tools import FunctionExecutionContext
 
 
 class TemplateFunction(Function):
@@ -33,7 +36,7 @@ class TemplateFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         # Template tools historically bypassed the native entity authorization path.

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 import logging
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from xml.parsers.expat import ExpatError
 import zlib
 
@@ -33,7 +33,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, TemplateError
-from homeassistant.helpers import config_validation as cv, llm
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.json import json_dumps
 from homeassistant.helpers.template import Template, render_complex
@@ -61,6 +61,9 @@ from ..resource_limits import MAX_REMOTE_RESPONSE_BYTES
 from ..template_diagnostics import private_template_diagnostics
 from .base import Function
 from .exact_text import exact_text_template, render_exact_text
+
+if TYPE_CHECKING:
+    from ..delayed_tools import FunctionExecutionContext
 
 _ZSTD_COMPAT: Any = None
 try:
@@ -672,7 +675,7 @@ class RestFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         """Execute REST API call."""
@@ -756,7 +759,7 @@ class ScrapeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         """Execute web scraping."""
@@ -793,7 +796,9 @@ class ScrapeFunction(Function):
         )
         try:
             await coordinator.async_refresh()
-            if coordinator.data is None:
+            # A failed first refresh can leave the coordinator without a document.
+            data: BeautifulSoup | None = coordinator.data
+            if data is None:
                 # The coordinator absorbs refresh errors. Recover only known safe
                 # errors; transport details are used for classification below.
                 if isinstance(
@@ -812,7 +817,7 @@ class ScrapeFunction(Function):
                 zip(sensors, names, strict=True)
             ):
                 value = await self._async_update_from_rest_data(
-                    hass, coordinator.data, sensor_config, arguments, extraction_index
+                    hass, data, sensor_config, arguments, extraction_index
                 )
                 new_arguments["value"] = value
                 if name:

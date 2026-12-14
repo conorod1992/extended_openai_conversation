@@ -156,6 +156,7 @@ from .debug import (
     record_memory_retrieval,
     record_system_prompt,
 )
+from .delayed_tools import FunctionExecutionContext, require_live_tool_context
 from .entity import ExtendedOpenAIBaseLLMEntity
 from .exceptions import (
     EffectOutcomeUnknown,
@@ -3070,7 +3071,7 @@ class ExtendedOpenAIAgentEntity(
         self,
         function_tool: dict[str, Any],
         tool_input: llm.ToolInput,
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> conversation.ToolResultContent:
         """Own tool dispatch, bounded model projection, and attempt diagnostics."""
@@ -3168,7 +3169,7 @@ class ExtendedOpenAIAgentEntity(
         self,
         function_tool: dict[str, Any],
         tool_input: llm.ToolInput,
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> conversation.ToolResultContent:
         """Execute an integration-owned tool or a configured tool."""
@@ -3372,6 +3373,8 @@ class ExtendedOpenAIAgentEntity(
                     )
                 raise
 
+        # A claimed job must have gone through configured Function dispatch above.
+        live_context = require_live_tool_context(llm_context)
         try:
             if policy.guest_active and not self._guest_integration_allowed(
                 function_type, function_tool.get("function", {}).get("operation", "")
@@ -3393,7 +3396,7 @@ class ExtendedOpenAIAgentEntity(
                 result = await self._async_execute_memory_tool(
                     function_tool["function"]["operation"],
                     tool_input.tool_args,
-                    llm_context,
+                    live_context,
                 )
             else:
                 result = await self._async_execute_temporary_memory_tool(

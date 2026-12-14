@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv, llm
+from homeassistant.helpers import config_validation as cv
 
 from ..composite_scheduling import (
     DEFERRED,
@@ -23,6 +23,9 @@ from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import propagate_function_execution_errors
 from ..native_action_plan import PreparedNativePlan, prepared_dispatch_plan
 from .base import Function, _RuntimeFunctionConfig
+
+if TYPE_CHECKING:
+    from ..delayed_tools import FunctionExecutionContext
 
 MAX_COMPOSITE_DEPTH = 32
 MAX_COMPOSITE_FUNCTIONS = 256
@@ -134,7 +137,7 @@ class CompositeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         mode = (
@@ -171,7 +174,7 @@ class CompositeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         new_arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         from . import get_function

@@ -9,12 +9,18 @@ from dataclasses import dataclass, field
 from functools import wraps
 import hashlib
 import logging
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
 
 from .template_diagnostics import private_template_diagnostics
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+    from .delayed_tools import FunctionExecutionContext
+    from .functions.base import Function
 
 _MAX_EFFECT_RECEIPTS = 4096
 _MAX_RETAINED_EFFECT_RECEIPTS = 4096
@@ -411,12 +417,12 @@ def owns_read_only_execution_receipts[**P, ResultT](
 
 @private_template_diagnostics
 async def execute_backend(
-    function: Any,
-    hass: Any,
+    function: Function,
+    hass: HomeAssistant,
     config: dict[str, Any],
     arguments: dict[str, Any],
-    context: Any,
-    exposed: list[Any],
+    context: FunctionExecutionContext | None,
+    exposed: list[dict[str, Any]],
 ) -> Any:
     """Native effects/composite children own precise boundaries; opaque backends are conservative."""
     with execution_operation("backend", {"function": config, "arguments": arguments}):

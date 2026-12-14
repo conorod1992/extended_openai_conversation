@@ -375,6 +375,20 @@ class DelayedExecutionContext:
         self.require_current_access()
 
 
+type FunctionExecutionContext = llm.LLMContext | DelayedExecutionContext
+
+
+def require_live_tool_context(
+    context: FunctionExecutionContext | None,
+) -> llm.LLMContext | None:
+    """Never turn a claimed job into an anonymous or new conversation request."""
+    if isinstance(context, DelayedExecutionContext):
+        raise HomeAssistantError(
+            "Scheduled Actions cannot initiate a live tool request"
+        )
+    return context
+
+
 def _validate_argument_budget(arguments: dict[str, Any]) -> None:
     size = 0
     try:

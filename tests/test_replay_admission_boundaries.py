@@ -212,3 +212,32 @@ def test_dispatch_record_limit_never_forgets_unresolved_authority(hass, earlier)
         else:
             with pytest.raises(HomeAssistantError, match="not acknowledged"):
                 replay.check_effect_replay(agent, "new")
+
+
+@pytest.mark.parametrize("refused", [True, False])
+async def test_dispatch_cannot_rebind_preparation_to_another_implementation(
+    hass, refused
+):
+    """A changed implementation cannot consume either a prior plan or a denial."""
+    from custom_components.extended_openai_conversation_responses.functions.native import (
+        NativeFunction,
+    )
+
+    arguments = {"service": "turn_off", "domain": "light"}
+    preparation = (
+        native.NativePreparationRefusal(
+            "execute_service_single", HomeAssistantError("denied")
+        )
+        if refused
+        else native.PreparedNativePlan(
+            native.NativeActionPlan("execute_service_single", None, ()), (), None, None
+        )
+    )
+    with (
+        native.native_dispatch_plan(arguments, preparation),
+        pytest.raises(HomeAssistantError, match="implementation changed"),
+    ):
+        await NativeFunction().execute(
+            hass, {"name": "execute_service"}, arguments, None, []
+        )
+    hass.services.async_call.assert_not_called()
