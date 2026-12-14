@@ -560,6 +560,21 @@ def test_target_identity_comparison_uses_object_generation() -> None:
     changed_state = (("light.kitchen", entry, device, replacement_state),)
     assert not ha_actions._same_target_identity(changed_state, identity)
 
+    refreshed = State(
+        "light.kitchen", "on", {"brightness": 128}, last_changed=state.last_changed
+    )
+    updated = (("light.kitchen", entry, device, refreshed),)
+    assert not ha_actions._same_target_identity(updated, identity)
+    assert ha_actions._same_target_identity(updated, identity, queue_admission=True)
+    for replacement in (
+        ("light.kitchen", entry, object(), refreshed),
+        ("light.kitchen", entry, device, None),
+        ("light.kitchen", SimpleNamespace(device_id="device-1"), device, refreshed),
+    ):
+        assert not ha_actions._same_target_identity(
+            (replacement,), identity, queue_admission=True
+        )
+
     replacement_entry = SimpleNamespace(device_id="device-1")
     changed_entry = (("light.kitchen", replacement_entry, device, state),)
     assert not ha_actions._same_target_identity(changed_entry, identity)

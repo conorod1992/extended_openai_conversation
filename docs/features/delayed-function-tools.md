@@ -199,7 +199,14 @@ expired work eligible for processing within the bounded polling interval.
 
 Scheduling a delayed call does not permanently reserve permission to perform it. When the action becomes due, Extended OpenAI checks the current Home Assistant user and current control permissions again, together with the current relevant Extended OpenAI restrictions.
 
-If that action is no longer allowed, it is completed without executing. Restoring permission later does not replay the old rejected item; a new request can schedule a fresh action.
+If the due-time check denies access, EOAI discards the action before it starts.
+Restoring access does not replay that rejected action.
+
+Some workflows check access again between steps. A later refusal can leave
+earlier steps in effect. Changing permissions or starting Guest Mode does not
+reliably stop work already underway, including work passed to Home Assistant
+or an external service. Check the affected devices or service before scheduling
+a replacement.
 
 Guest Mode and other current restrictions can therefore make a previously scheduled action unavailable by the time it is due.
 

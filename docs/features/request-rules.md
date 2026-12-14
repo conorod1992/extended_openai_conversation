@@ -2,6 +2,8 @@
 
 Request Rules examine text received by Extended OpenAI Conversation before its normal provider request. They match requests locally and can run actions or route a request to AI.
 
+Before enabling a rule, review who can trigger it, how captured text is used and what its actions can do. A rule can start a script that affects other devices. [Permission checks](home-assistant-access.md#limits-of-permission-checks) cannot guarantee that every effect is safe.
+
 Open **Extended OpenAI > Capabilities > Request Rules**. Rules, groups, matching defaults, and equivalent phrases are stored locally per conversation agent and included in that agent's backup.
 
 Request Rules only see text that Home Assistant routes to this conversation agent. If a native intent or sentence-trigger automation handles a sentence first, the rule is not involved.

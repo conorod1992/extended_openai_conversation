@@ -52,7 +52,7 @@ A permissive Guest policy therefore cannot give a restricted Home Assistant user
 
 ## Delayed actions
 
-A delayed Function Tool is checked again when it becomes due. If the relevant user no longer has permission, the delayed action is completed without executing rather than relying on permission that existed when it was scheduled.
+EOAI checks a [delayed Function Tool](delayed-function-tools.md) again when it becomes due. If that check denies access, EOAI discards the action before it starts. A later refusal during a multi-step workflow can leave earlier steps in effect. Check the result before trying again.
 
 Pending delayed calls that survive a process restart keep the Home Assistant user context that originally scheduled them. If Home Assistant stopped at a point where an action may already have begun, Extended OpenAI will not automatically perform that uncertain action a second time after restart.
 
@@ -67,6 +67,12 @@ For shared voice devices:
 
 Prompt instructions such as "do not control the alarm" can guide a model, but they are not a substitute for enforced access controls.
 
-Administrator-authored prompts, templates and custom Function Tools are trusted configuration. A template can read Home Assistant state, and an allowed script or automation can have indirect effects beyond its immediate target. Entity exposure and Guest Mode do not recursively inspect every effect of that custom code. Review these definitions before making them available on shared or Guest assistants.
+## Limits of permission checks
+
+Passing a permission check does not guarantee that a Function Tool or Request Rule is safe. EOAI checks supported actions and the targets it can identify. An allowed script can trigger an automation that controls other devices. Templates can read Home Assistant state, and a custom tool can send data to an external service using its configured credentials. EOAI does not inspect every downstream effect or apply the caller’s entity permissions to everything that code can do.
+
+Treat prompts, templates, tools and rules as trusted configuration. Before enabling them, review what they can read, change or send, including any scripts and automations they invoke. On a shared assistant, consider what someone without a signed-in account could trigger.
+
+Access is checked at specific points. Changing permissions, exposure or Guest Mode may block a later step, but it does not reliably stop an existing request or recall work already submitted to Home Assistant or another service.
 
 Home Assistant action targets must resolve to explicit entities or supported area, device, floor or label selectors. `entity_id: all` is rejected because Home Assistant expands it after the integration's authorization check. Use an explicit target or selector instead.

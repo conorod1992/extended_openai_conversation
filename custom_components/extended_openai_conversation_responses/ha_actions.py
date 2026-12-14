@@ -115,7 +115,9 @@ async def async_authorize_ha_action(
     """Authorize the exact dispatch without replacing native service responses."""
     domain, service = domain.lower(), service.lower()
     context = context or get_active_ha_context()
-    entity_ids, recheck = _action_target_guard(hass, domain, service, data, target)
+    entity_ids, recheck = _action_target_guard(
+        hass, domain, service, data, target, queue_admission=admission_checks is not None
+    )
     await async_require_control_permission(hass, entity_ids, context=context)
     recheck()
     if admission_checks is not None:
@@ -131,6 +133,8 @@ def _action_target_guard(
     service: str,
     data: Mapping[str, Any] | None,
     target: Mapping[str, Any] | None,
+    *,
+    queue_admission: bool = False,
 ) -> ActionTargetCheck:
     """Keep the original selectors, participants and owners across an await."""
     entity_ids = resolve_action_entity_ids(hass, domain, service, data, target)
@@ -144,7 +148,9 @@ def _action_target_guard(
         if (
             resolve_action_entity_ids(hass, domain, service, data, target) != entity_ids
             or not _same_target_identity(
-                _target_identity(hass, entity_ids), target_identity
+                _target_identity(hass, entity_ids),
+                target_identity,
+                queue_admission=queue_admission,
             )
             or _service_identity(hass, domain, service) is not service_identity
         ):
@@ -639,13 +645,31 @@ def _target_identity(
 def _same_target_identity(
     current: tuple[tuple[str, Any, Any, Any], ...],
     previous: tuple[tuple[str, Any, Any, Any], ...],
+    *,
+    queue_admission: bool = False,
 ) -> bool:
-    """Compare ownership by object generation rather than entry field equality."""
-    return len(current) == len(previous) and all(
-        left[0] == right[0]
-        and all(now is then for now, then in zip(left[1:], right[1:], strict=True))
-        for left, right in zip(current, previous, strict=True)
-    )
+    """Keep the original owners and state generation through authorization."""
+    if len(current) != len(previous):
+        return False
+    for now, then in zip(current, previous, strict=True):
+        if now[0] != then[0] or now[1] is not then[1] or now[2] is not then[2]:
+            return False
+        state, old = now[3], then[3]
+        if state is old:
+            continue
+        # The queue writer can run after a brightness or other attribute update.
+        # HA carries the same last_changed object across those updates. Equal
+        # timestamps alone would also match a removed and recreated entity.
+        if (
+            not queue_admission
+            or not isinstance(state, State)
+            or not isinstance(old, State)
+            or state.state != old.state
+            or state.last_changed is not old.last_changed
+            or state.attributes.get(ATTR_ENTITY_ID) != old.attributes.get(ATTR_ENTITY_ID)
+        ):
+            return False
+    return True
 
 
 def _service_identity(hass: HomeAssistant, domain: str, service: str) -> Any:

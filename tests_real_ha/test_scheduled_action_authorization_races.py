@@ -231,6 +231,11 @@ async def test_legacy_delay_rechecks_access_before_queue_write(
 @pytest.mark.parametrize(
     "change",
     [
+        "attribute",
+        "recreated",
+        "members",
+        "unsigned_attribute",
+        "unsigned_recreated",
         "permission",
         "read_only",
         "unexpose",
@@ -242,7 +247,7 @@ async def test_legacy_delay_rechecks_access_before_queue_write(
     ],
 )
 async def test_native_queue_rechecks_entire_batch_before_write(
-    hass, real_store_io, change, prepared
+    hass, real_store_io, change, prepared, freezer
 ):
     """Change the first member on the loop turn before the owned queue write."""
     if await hass.auth.async_get_owner() is None:
@@ -272,6 +277,13 @@ async def test_native_queue_rechecks_entire_batch_before_write(
             caller.groups = groups
         elif change == "unexpose":
             async_expose_entity(hass, "conversation", first, False)
+        elif change == "attribute":
+            hass.states.async_set(first, "on", {"brightness": 128})
+        elif change == "members":
+            hass.states.async_set(first, "on", {"entity_id": ["light.other"]})
+        elif change == "recreated":
+            hass.states.async_remove(first)
+            hass.states.async_set(first, "on")
         elif change == "unavailable":
             hass.states.async_set(first, "unavailable")
         elif change == "removed":
@@ -294,6 +306,7 @@ async def test_native_queue_rechecks_entire_batch_before_write(
     for key in targets:
         hass.states.async_set(key, "on")
         async_expose_entity(hass, "conversation", key, True)
+    original = hass.states.get(first)
     actions = [
         {"domain": "light", "service": "turn_off", "service_data": {"entity_id": [key]}}
         for key in targets
@@ -320,18 +333,20 @@ async def test_native_queue_rechecks_entire_batch_before_write(
             operation = agent._execute_function_tool(
                 tool, request, SimpleNamespace(context=context, device_id=None), exposed
             )
-            if change == "unrelated":
+            if change in {"unrelated", "attribute"}:
                 await operation
             else:
                 with pytest.raises(HomeAssistantError):
                     await operation
     assert events == [*targets, "updated"]
+    if change == "recreated":
+        assert hass.states.get(first).last_changed == original.last_changed
     if change == "read_only":
         assert caller.permissions.check_entity(first, POLICY_READ)
         assert not caller.permissions.check_entity(first, POLICY_CONTROL)
         assert caller.permissions.check_entity(_ENTITY_ID, POLICY_CONTROL)
     stored = await manager._store.async_load()
-    if change == "unrelated":
+    if change in {"unrelated", "attribute"}:
         (record,) = manager._records.values()
         assert record.user_id == context.user_id
         assert (record.native_plan is not None) is prepared
