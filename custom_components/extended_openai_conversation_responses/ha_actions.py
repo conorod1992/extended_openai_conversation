@@ -660,7 +660,7 @@ def _is_entity_service_dispatcher(handler: Any) -> bool:
 
 def _registered_entity_service(
     hass: HomeAssistant, domain: str, service: str
-) -> tuple[partial, Mapping[str, Any]] | None:
+) -> tuple[partial[object], Mapping[str, Any]] | None:
     """Read known HA entity-service registrations across Core versions."""
     domain, service = domain.lower(), service.lower()
     target = _registered_service_target(hass, domain, service)

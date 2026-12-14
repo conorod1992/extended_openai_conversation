@@ -197,7 +197,7 @@ def scheduled_action_local_time(
 
 def _execution_outcome(
     attempt: ExecutionAttempt | None, result: Any, error: BaseException | None
-) -> str:
+) -> Literal["successful", "partial", "rejected", "indeterminate"]:
     """Classify the detached invocation using owned receipts and failure markers."""
     if isinstance(error, (EffectOutcomeUnknown, asyncio.CancelledError)):
         return "indeterminate"
