@@ -141,6 +141,7 @@ exclude = ["tests/"]
 [[tool.mypy.overrides]]
 module = [
     "extended_openai_conversation_responses.conversation",
+    "extended_openai_conversation_responses.delayed_tools",
     "extended_openai_conversation_responses.entity",
     "extended_openai_conversation_responses.execution_outcomes",
     "extended_openai_conversation_responses.functions.*",

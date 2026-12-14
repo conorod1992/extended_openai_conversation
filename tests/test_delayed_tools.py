@@ -2415,3 +2415,135 @@ async def test_claimed_job_cannot_be_used_as_a_live_memory_request(hass):
     agent._async_execute_memory_tool.assert_awaited_once_with(
         "add", call.tool_args, live
     )
+
+
+async def test_stopped_setup_waiter_cannot_register_new_lifecycle_listeners(
+    hass, monkeypatch
+):
+    """Check shutdown again when a competing setup releases the lock."""
+    from tests.lock_probe import LockProbe
+
+    manager = DelayedToolManager(hass)
+    probe = LockProbe(asyncio.Lock())
+    monkeypatch.setattr(manager, "_setup_lock", probe)
+    load = AsyncMock(wraps=manager._store.async_load)
+    monkeypatch.setattr(manager._store, "async_load", load)
+    async with probe.lock:
+        pending = asyncio.create_task(manager.async_setup())
+        assert await probe.next_attempt() is pending
+        manager._handle_stop()
+    await pending
+    hass.bus.async_listen_once.assert_not_called()
+    load.assert_not_awaited()
+    assert not manager.available
+    assert not manager._tasks
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_shutdown_during_claim_authorization_never_rearms_work(
+    hass, monkeypatch, cleanup_fails
+):
+    """A claim visible on disk at shutdown may only be cleaned up on restart."""
+    manager = DelayedToolManager(hass)
+    await manager.async_setup()
+    record = _record()
+    await manager._async_save_records_transactionally({record.call_id: record})
+    path = Path(manager._store.path)
+
+    async def lookup(user_id):
+        assert user_id == record.user_id
+        [saved] = json.loads(path.read_bytes())["data"]["calls"]
+        assert saved["status"] == "executing"
+        manager._handle_stop()
+        return SimpleNamespace(is_active=True)
+
+    hass.auth.async_get_user = AsyncMock(side_effect=lookup)
+    if cleanup_fails:
+        save = manager._store.async_save
+
+        async def fail_removal(data):
+            if not data["calls"]:
+                raise OSError("cleanup write failed")
+            await save(data)
+
+        monkeypatch.setattr(manager._store, "async_save", fail_removal)
+
+    assert await manager._async_claim_due(record.call_id) == "finished"
+    hass.auth.async_get_user.assert_awaited_once()
+    calls = json.loads(path.read_bytes())["data"]["calls"]
+    assert [c["status"] for c in calls] == (["executing"] if cleanup_fails else [])
+
+    restarted = DelayedToolManager(hass)
+    await restarted.async_setup()
+    assert restarted.available and not restarted._records
+    assert not (await restarted._store.async_load())["calls"]
+    assert not restarted._tasks
+
+
+@pytest.mark.parametrize("composite", [False, True])
+async def test_incomplete_preparation_is_rejected_before_scheduling(hass, composite):
+    """Do not enqueue an unplanned prepared workflow or a plan missing its deadline."""
+    from custom_components.extended_openai_conversation_responses.native_action_plan import (
+        NativeActionPlan,
+        PreparedNativePlan,
+    )
+
+    manager = DelayedToolManager(hass)
+    await manager.async_setup()
+    tool = _valid_tool()
+    plan = None
+    if composite:
+        tool["function"] = {"type": "composite", "scheduling": {"mode": "prepared"}}
+        reason = "no validated native plan"
+    else:
+        plan = PreparedNativePlan(
+            NativeActionPlan("execute_service_single", None, ()), (), None, None
+        )
+        reason = "must have a due time"
+    with pytest.raises(HomeAssistantError, match=reason):
+        await manager.async_schedule(
+            _entity(hass),
+            tool["spec"]["name"],
+            {},
+            None,
+            execution_delay=timedelta(minutes=1),
+            function_tool=tool,
+            native_plan=plan,
+        )
+    assert not manager._records and not manager._tasks
+    assert not (await manager._store.async_load() or {}).get("calls")
+
+
+@pytest.mark.parametrize("data", [None, {"calls": []}], ids=["null", "empty-queue"])
+async def test_v1_migration_distinguishes_null_from_an_empty_queue(hass, data):
+    """The V1 upgrade must not replace an unreadable payload with a new queue."""
+    manager = DelayedToolManager(hass)
+    path = Path(manager._store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    envelope = {
+        "key": manager._store.key,
+        "version": 1,
+        "minor_version": 1,
+        "data": data,
+    }
+    original = json.dumps(envelope).encode()
+    path.write_bytes(original)
+
+    await manager.async_setup()
+
+    assert not manager._tasks
+    if data is None:
+        assert not manager.available
+        with pytest.raises(HomeAssistantError, match="scheduler is disabled"):
+            await manager.async_schedule(
+                _entity(hass),
+                "control_light",
+                {},
+                None,
+                execution_delay=timedelta(minutes=1),
+                function_tool=_valid_tool(),
+            )
+        assert path.read_bytes() == original
+    else:
+        assert manager.available and not manager._records
+        assert await manager._store.async_load() == data

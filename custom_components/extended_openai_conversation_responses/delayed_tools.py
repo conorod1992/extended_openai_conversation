@@ -813,12 +813,16 @@ class DelayedToolManager:
         self._quarantined = False
         self._quarantine_reason: str | None = None
 
+    def _needs_setup(self) -> bool:
+        """Check current lifecycle flags each time a setup or recovery wait ends."""
+        return not self._setup_complete and not self._stopping
+
     async def async_setup(self) -> None:
         """Load persisted calls and arm recovery once Home Assistant is running."""
-        if self._setup_complete or self._stopping:
+        if not self._needs_setup():
             return
         async with self._setup_lock:
-            if self._setup_complete or self._stopping:
+            if not self._needs_setup():
                 return
             self._register_lifecycle()
 
@@ -1677,7 +1681,7 @@ class DelayedToolManager:
         await self._async_wait_for_invalidated_workers()
         for delay in _STORAGE_RECOVERY_DELAYS:
             await asyncio.sleep(delay)
-            if self._setup_complete or self._stopping:
+            if not self._needs_setup():
                 return
             try:
                 await self.async_setup()
@@ -2232,8 +2236,10 @@ class DelayedToolManager:
         """
         async with self._lock:
             record = self._records.get(call_id)
+            # Admission is a snapshot. Re-read the flag after the durable claim.
+            stopping_at_admission = self._stopping
             if (
-                self._stopping
+                stopping_at_admission
                 or record is None
                 or record.status != _PENDING
                 or record.retry_count >= _MAX_AGENT_RETRIES
