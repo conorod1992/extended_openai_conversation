@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -259,6 +260,9 @@ def _normal_entrypoint(image: str, root: Path, evidence: Path) -> None:
                         break
             except HTTPError as error:
                 last_response = f"HTTP {error.code}"
+                # Release this probe's response before retrying or exiting.
+                with suppress(OSError):
+                    error.close()
                 # HA can legitimately answer an unauthenticated readiness request
                 # with 401/403 once its HTTP stack is fully serving.
                 if error.code in {401, 403}:

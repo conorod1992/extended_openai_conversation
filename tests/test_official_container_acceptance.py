@@ -9,8 +9,12 @@ from ci import official_container_acceptance as container
 from ci.official_container_acceptance import _validate
 
 
-def test_normal_entrypoint_accepts_authenticated_api_readiness(monkeypatch, tmp_path):
-    commands = []
+@pytest.mark.parametrize("statuses", [(401,), (503, 403)])
+def test_normal_entrypoint_accepts_authenticated_api_readiness(
+    monkeypatch, tmp_path, statuses
+):
+    commands, delays = [], []
+    responses: list[HTTPError] = []
 
     def docker(*args, **kwargs):
         commands.append(args)
@@ -20,11 +24,18 @@ def test_normal_entrypoint_accepts_authenticated_api_readiness(monkeypatch, tmp_
         # The minimal config has no frontend root page. Its explicitly enabled
         # API must be serving, even though this probe has no access token.
         assert url == "http://127.0.0.1:8123/api/"
-        raise HTTPError(url, 401, "Unauthorized", {}, None)
+        assert all(response.closed for response in responses)
+        error = HTTPError(url, statuses[len(responses)], "fixture", {}, None)
+        responses.append(error)
+        raise error
 
     monkeypatch.setattr(container, "_docker", docker)
     monkeypatch.setattr(container, "urlopen", api_request)
+    monkeypatch.setattr(container.time, "sleep", delays.append)
     container._normal_entrypoint("official-image", tmp_path, tmp_path)
+    assert tuple(response.code for response in responses) == statuses
+    assert all(response.closed for response in responses)
+    assert delays == [1] * (len(statuses) - 1)
     assert (tmp_path / "entrypoint.log").exists()
     assert commands[-2][0] == "stop"
     assert commands[-1][0] == "rm"

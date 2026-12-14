@@ -1,6 +1,7 @@
 """Verify the latest published release before preparing upgrade acceptance."""
 
 import argparse
+from contextlib import suppress
 import os
 import sys
 from urllib.error import HTTPError
@@ -48,6 +49,10 @@ def main() -> int:
     try:
         tag = latest_published_release(GitHubActions(args.repository, token))
     except (OSError, RuntimeError, ValueError) as error:
+        if isinstance(error, HTTPError):
+            # The CLI consumes the final error. Preserve the original failure.
+            with suppress(OSError):
+                error.close()
         print(
             f"Could not verify the previous published release: {error}", file=sys.stderr
         )
