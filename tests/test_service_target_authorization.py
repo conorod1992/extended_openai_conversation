@@ -138,7 +138,7 @@ async def test_unrelated_hidden_sensor_does_not_block_light(
         else:
             result = await run_rule(hass, target, context)
             assert result.successful
-    assert checked == [{"light.kitchen"}]
+    assert checked == [{"light.kitchen"}, {"light.kitchen"}]
     hass.services.async_call.assert_awaited_once()
 
 
@@ -157,7 +157,7 @@ async def test_participating_light_still_requires_authorization(
     monkeypatch.setattr(
         conversation,
         "get_exposed_entities",
-        lambda _hass: [{"entity_id": "light.kitchen"}],
+        lambda _hass, _targets: [{"entity_id": "light.kitchen"}],
     )
     agent = SimpleNamespace(
         hass=hass,

@@ -7,6 +7,7 @@ from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockUser
 
 from custom_components.extended_openai_conversation_responses.agent_config import (
@@ -27,10 +28,14 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
     DelayedToolManager,
     scheduled_action_local_time,
 )
-from custom_components.extended_openai_conversation_responses.ha_schema import schema_for_ha
+from custom_components.extended_openai_conversation_responses.ha_actions import (
+    action_target_revalidation,
+    async_call_ha_action,
+)
 from custom_components.extended_openai_conversation_responses.ha_permissions import (
     bind_active_ha_context,
 )
+from custom_components.extended_openai_conversation_responses.ha_schema import schema_for_ha
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
 )
@@ -47,6 +52,7 @@ from homeassistant.auth.permissions.entities import ENTITY_ENTITY_IDS
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from homeassistant.util import dt as dt_util
 from tests_real_ha.test_provider_wire_e2e import _agent
@@ -176,6 +182,51 @@ async def _execute_now(
 
     assert retry is False
     assert call_id not in manager._records
+
+
+@pytest.mark.parametrize("change", ["read_only", "unexpose", "unchanged"])
+async def test_immediate_action_checks_access_after_a_stateful_service_schema(
+    hass, change
+):
+    """Run the actual registry path with no artificial pause at the last lookup."""
+    user = _restricted_user()
+    user.add_to_hass(hass)
+    agent = await _agent(hass, API_MODE_CHAT_COMPLETIONS)
+    validations, calls = [], []
+
+    def schema(data):
+        validations.append(dict(data))
+        if change == "read_only":
+            _set_control_permission(user, allowed=False)
+            assert user.permissions.check_entity(_ENTITY_ID, POLICY_READ)
+            assert not user.permissions.check_entity(_ENTITY_ID, POLICY_CONTROL)
+        elif change == "unexpose":
+            async_expose_entity(hass, conversation.DOMAIN, _ENTITY_ID, False)
+        return data
+
+    async def turn_off(call):
+        calls.append(call.context.user_id)
+
+    hass.states.async_set(_ENTITY_ID, "on")
+    async_expose_entity(hass, conversation.DOMAIN, _ENTITY_ID, True)
+    hass.services.async_register(
+        "light", "turn_off", turn_off, schema=schema_for_ha(schema)
+    )
+    data = {"entity_id": [_ENTITY_ID]}
+    with (
+        bind_active_ha_context(Context(user_id=user.id)),
+        action_target_revalidation(agent._require_current_action_targets),
+    ):
+        action = async_call_ha_action(
+            hass, "light", "turn_off", data=data, blocking=True
+        )
+        if change == "unchanged":
+            await action
+        else:
+            with pytest.raises(HomeAssistantError):
+                await action
+    assert validations == [data]
+    assert calls == ([user.id] if change == "unchanged" else [])
 
 
 async def test_delayed_native_tool_reauthorizes_live_user_when_due(

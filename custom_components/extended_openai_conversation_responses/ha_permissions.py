@@ -218,7 +218,14 @@ async def async_require_control_permission(
     if not user_id:
         return context
 
-    user = await hass.auth.async_get_user(user_id)
+    require_user_control_permission(await hass.auth.async_get_user(user_id), entity_ids)
+    return context
+
+
+def require_user_control_permission(
+    user: User | None, entity_ids: Iterable[str]
+) -> None:
+    """Apply the same control check at lookup and at synchronous submission."""
     if user is None or not getattr(user, "is_active", True):
         raise HomeAssistantError("Home Assistant user is unavailable or inactive")
 
@@ -228,7 +235,7 @@ async def async_require_control_permission(
         # Only users whose CONTROL policy already covers every entity can safely
         # authorize an action that cannot be resolved to concrete entity IDs.
         if user.is_admin or user.permissions.access_all_entities(POLICY_CONTROL):
-            return context
+            return
         raise HomeAssistantError(
             "Home Assistant user cannot authorize an action without a resolvable "
             "entity target"
@@ -244,4 +251,3 @@ async def async_require_control_permission(
             + ", ".join(denied)
             + ". Ask a Home Assistant administrator to review user permissions."
         )
-    return context

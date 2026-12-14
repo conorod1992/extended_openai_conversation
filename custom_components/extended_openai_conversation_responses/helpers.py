@@ -95,11 +95,20 @@ def get_reasoning_effort_options(
     return list(model_metadata(model, provider=provider)["reasoning"]["efforts"])
 
 
-def get_exposed_entities(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """Get Assist-exposed entities the authenticated caller may read."""
+def get_exposed_entities(
+    hass: HomeAssistant, entity_ids: set[str] | None = None
+) -> list[dict[str, Any]]:
+    """Get readable Assist entities, optionally limited to current action targets."""
+    candidates = (
+        hass.states.async_all()
+        if entity_ids is None
+        else [
+            state for key in entity_ids if (state := hass.states.get(key)) is not None
+        ]
+    )
     states = [
         state
-        for state in hass.states.async_all()
+        for state in candidates
         if async_should_expose(hass, conversation.DOMAIN, state.entity_id)
     ]
     exposed_entities = []

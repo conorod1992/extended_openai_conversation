@@ -109,32 +109,43 @@ async def async_authorize_ha_action(
     """Authorize the exact dispatch without replacing native service responses."""
     domain, service = domain.lower(), service.lower()
     context = context or get_active_ha_context()
+    entity_ids, recheck = _action_target_guard(hass, domain, service, data, target)
+    await async_require_control_permission(hass, entity_ids, context=context)
+    recheck()
+    return entity_ids
+
+
+def _action_target_guard(
+    hass: HomeAssistant,
+    domain: str,
+    service: str,
+    data: Mapping[str, Any] | None,
+    target: Mapping[str, Any] | None,
+) -> tuple[set[str], Callable[[], None]]:
+    """Keep the original selectors, participants and owners across an await."""
     entity_ids = resolve_action_entity_ids(hass, domain, service, data, target)
     target_identity = _target_identity(hass, entity_ids)
     service_identity = _service_identity(hass, domain, service)
-    await async_require_control_permission(hass, entity_ids, context=context)
+    revalidator = _ACTIVE_ACTION_TARGET_REVALIDATOR.get()
 
-    # A visible entity_id can be reused by a different registry entry. Registry
-    # entries are replaced on updates, so identity also catches A -> B -> A
-    # membership changes that a second textual resolution would miss.
-    # Even explicit IDs can gain participants in a live component while the
-    # permission lookup awaits, without replacing the service registration.
-    if (
-        resolve_action_entity_ids(hass, domain, service, data, target) != entity_ids
-        or not _same_target_identity(
-            _target_identity(hass, entity_ids), target_identity
-        )
-        or _service_identity(hass, domain, service) is not service_identity
-    ):
-        raise HomeAssistantError(
-            "Home Assistant target changed while authorization was in progress; "
-            "please retry"
-        )
+    def recheck() -> None:
+        # A visible entity_id can be reused by a different registry entry. Even
+        # explicit IDs can gain participants without replacing the service.
+        if (
+            resolve_action_entity_ids(hass, domain, service, data, target) != entity_ids
+            or not _same_target_identity(
+                _target_identity(hass, entity_ids), target_identity
+            )
+            or _service_identity(hass, domain, service) is not service_identity
+        ):
+            raise HomeAssistantError(
+                "Home Assistant target changed while authorization was in progress; "
+                "please retry"
+            )
+        if revalidator is not None:
+            revalidator(hass, entity_ids)
 
-    if revalidator := _ACTIVE_ACTION_TARGET_REVALIDATOR.get():
-        revalidator(hass, entity_ids)
-
-    return entity_ids
+    return entity_ids, recheck
 
 
 async def async_dispatch_ha_service(
@@ -163,9 +174,23 @@ async def async_dispatch_ha_service(
 
     try:
         if native_action is None:
+            # Legacy native actions and Script have no prepared plan. Receipt
+            # preparation can wait again after the original authorization.
+            recheck = None
+            if _ACTIVE_ACTION_TARGET_REVALIDATOR.get() is not None:
+                _, recheck = _action_target_guard(
+                    hass, domain, service, kwargs["service_data"], kwargs.get("target")
+                )
             registry, prepared = await prepare_service_dispatch(
                 hass, domain, service, kwargs
             )
+            if recheck is not None:
+                try:
+                    recheck()
+                except HomeAssistantError:
+                    # A Script can continue after a denied service call.
+                    execution_refused()
+                    raise
         else:
             from .native_action_plan import require_current_action
 

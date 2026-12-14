@@ -1,7 +1,7 @@
 """Missing evidence cannot turn into a grant or an invented healthy status."""
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -9,12 +9,14 @@ from custom_components.extended_openai_conversation_responses import (
     diagnostics,
     ha_actions,
     ha_service_compat as services,
+    helpers,
     voice_identity_runtime as voice,
 )
 from custom_components.extended_openai_conversation_responses.functions.composite import (
     CompositeFunction,
 )
 from custom_components.extended_openai_conversation_responses.ha_permissions import (
+    async_setup_ha_permissions,
     bind_active_ha_context,
     get_active_ha_context,
 )
@@ -29,6 +31,45 @@ from tests.test_diagnostics import (
     _entry,
     _patch_healthy_collectors,
 )
+
+
+@pytest.mark.parametrize("empty", [True, False])
+async def test_live_target_check_only_visits_requested_entities(
+    hass, monkeypatch, empty
+):
+    states = {
+        key: SimpleNamespace(entity_id=key, name=key, state="on")
+        for key in ["light.allowed", "light.denied", "light.hidden", "light.other"]
+    }
+    hass.states.get.side_effect = states.get
+    hass.auth.async_get_users = AsyncMock(
+        return_value=[
+            SimpleNamespace(
+                id="caller",
+                is_active=True,
+                is_admin=False,
+                permissions=SimpleNamespace(
+                    check_entity=lambda key, _policy: key != "light.denied",
+                    access_all_entities=lambda _policy: False,
+                ),
+            )
+        ]
+    )
+    await async_setup_ha_permissions(hass)
+    monkeypatch.setattr(
+        helpers,
+        "async_should_expose",
+        lambda _hass, _domain, key: key != "light.hidden",
+    )
+    monkeypatch.setattr(
+        helpers, "get_entity_prompt_metadata", lambda *_: SimpleNamespace(aliases=())
+    )
+    targets = set() if empty else (set(states) - {"light.other"}) | {"light.gone"}
+    with bind_active_ha_context(Context(user_id="caller")):
+        visible = helpers.get_exposed_entities(hass, targets)
+    assert [row["entity_id"] for row in visible] == ([] if empty else ["light.allowed"])
+    hass.states.async_all.assert_not_called()
+    assert {call.args[0] for call in hass.states.get.call_args_list} == targets
 
 
 @pytest.mark.parametrize("configured", [None, "", "user:", [], False])

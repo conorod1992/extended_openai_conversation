@@ -38,7 +38,8 @@ from custom_components.extended_openai_conversation_responses.scheduled_action_t
     async_execute_scheduled_action_tool,
     conversation_scheduled_action_owner,
 )
-from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY, GROUP_ID_USER
+from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.components.light import ColorMode, LightEntity
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
@@ -492,8 +493,12 @@ async def test_due_script_rechecks_origin_after_ha_action_validation(
     assert (await manager._store.async_load())["calls"] == []
 
 
-async def test_due_native_service_rechecks_account_during_dispatch_preparation(
-    hass, freezer, monkeypatch, real_store_io
+@pytest.mark.parametrize(
+    "change", ["deactivate", "unexpose", "unavailable", "read_only", "unchanged"]
+)
+@pytest.mark.parametrize("handler_kind", ["entity", "custom"])
+async def test_due_native_service_rechecks_access_during_dispatch_preparation(
+    hass, freezer, monkeypatch, real_store_io, change, handler_kind
 ):
     effects = []
 
@@ -510,9 +515,16 @@ async def test_due_native_service_rechecks_account_during_dispatch_preparation(
     light = ProbeLight()
     component = EntityComponent(logging.getLogger(__name__), "light", hass)
     await component.async_add_entities([light])
-    component.async_register_entity_service("turn_off", {}, "async_turn_off")
-    handler = hass.services.async_services_for_domain("light")["turn_off"]
-    assert ha_service_compat._entity_dispatcher(handler.job.target) is not None
+    if handler_kind == "entity":
+        component.async_register_entity_service("turn_off", {}, "async_turn_off")
+        handler = hass.services.async_services_for_domain("light")["turn_off"]
+        assert ha_service_compat._entity_dispatcher(handler.job.target) is not None
+    else:
+        # A custom service may not run Core's entity dispatcher permission check.
+        async def custom_handler(call):
+            effects.append(call.data)
+
+        hass.services.async_register("light", "turn_off", custom_handler)
     _agent, manager, record, caller, _context = await _schedule(
         hass,
         DEFAULT_CONF_FUNCTION_TOOLS[0],
@@ -528,16 +540,39 @@ async def test_due_native_service_rechecks_account_during_dispatch_preparation(
     )
     identify = ha_service_compat._entity_target_identity
 
-    async def deactivate_during_preparation(*args):
-        await hass.auth.async_update_user(caller, is_active=False)
-        return await identify(*args)
+    preparing = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def pause_before_lookup(*args, **kwargs):
+        preparing.set()
+        await resume.wait()
+        return await identify(*args, **kwargs)
 
     monkeypatch.setattr(
-        ha_service_compat, "_entity_target_identity", deactivate_during_preparation
+        ha_service_compat, "_entity_target_identity", pause_before_lookup
     )
-
-    await _execute_now(hass, manager, record.call_id, freezer)
+    async with asyncio.TaskGroup() as group:
+        execution = group.create_task(
+            _execute_now(hass, manager, record.call_id, freezer)
+        )
+        reached = group.create_task(preparing.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (reached, execution), return_when=asyncio.FIRST_COMPLETED
+            )
+            assert reached in done and effects == []
+            if change == "deactivate":
+                await hass.auth.async_update_user(caller, is_active=False)
+                assert not caller.is_active
+            elif change == "unexpose":
+                async_expose_entity(hass, "conversation", light.entity_id, False)
+            elif change == "unavailable":
+                hass.states.async_set(light.entity_id, "unavailable")
+            elif change == "read_only":
+                await hass.auth.async_update_user(caller, group_ids=[GROUP_ID_READ_ONLY])
+        finally:
+            resume.set()
     await hass.async_block_till_done()
-    assert not caller.is_active
-    assert not effects
+    assert len(effects) == (1 if change == "unchanged" else 0)
     assert (await manager._store.async_load())["calls"] == []
+    assert not await manager._async_execute_due(record.call_id)

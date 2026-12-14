@@ -584,7 +584,9 @@ async def test_device_origin_script_records_suppressed_target_refusal(
 
 
 @pytest.mark.parametrize("route", ["script", "composite"])
-@pytest.mark.parametrize("revoked", [False, True, "registration-changed"])
+@pytest.mark.parametrize(
+    "revoked", [False, True, "registration-changed", "unexposed", "unavailable"]
+)
 async def test_delayed_script_records_suppressed_service_preparation_refusal(
     hass, freezer, monkeypatch, real_store_io, route, revoked, caplog
 ):
@@ -645,6 +647,10 @@ async def test_delayed_script_records_suppressed_service_preparation_refusal(
             assert reached in done and not effects
             if revoked is True:
                 await hass.auth.async_update_user(caller, is_active=False)
+            elif revoked == "unexposed":
+                async_expose_entity(hass, conversation.DOMAIN, _TARGET, False)
+            elif revoked == "unavailable":
+                hass.states.async_set(_TARGET, STATE_UNAVAILABLE)
             elif revoked == "registration-changed":
                 hass.services.async_remove("light", "scheduled_fixture_turn_on")
                 hass.data[LIGHT_COMPONENT].async_register_entity_service(
