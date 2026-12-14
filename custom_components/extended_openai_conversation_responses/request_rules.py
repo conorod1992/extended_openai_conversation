@@ -8,6 +8,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Iterator,
     Mapping,
     Sequence,
 )
@@ -34,7 +35,7 @@ from homeassistant.helpers import condition as ha_condition, config_validation a
 from homeassistant.helpers.script import Script, async_validate_actions_config
 from homeassistant.helpers.script_variables import ScriptVariables
 from homeassistant.helpers.storage import get_internal_store_manager
-from homeassistant.helpers.template import Template, is_template_string
+from homeassistant.helpers.template import RenderInfo, Template, is_template_string
 from homeassistant.helpers.trace import StopReason, script_execution_cv
 
 from .agent_maintenance import get_agent_maintenance_gate
@@ -89,8 +90,8 @@ from .retrieval_text import word_character_projection
 from .script_lifecycle import async_cleanup_script, async_run_script
 from .script_payload import effective_service_payload, is_function_service_action
 from .script_structure import (
-    MAX_SCRIPT_DEPTH,
-    MAX_SCRIPT_NODES,
+    MAX_SCRIPT_DEPTH as MAX_SCRIPT_DEPTH,
+    MAX_SCRIPT_NODES as MAX_SCRIPT_NODES,
     ScriptRewriteKind,
     iter_script_actions,
     normalize_script_containers as _normalize_script_containers,
@@ -222,15 +223,16 @@ class CompiledPhrase:
     sentence_pattern: CompiledSentencePattern | None = None
 
 
+type _CompiledMatch = tuple[dict[str, Any], dict[str, Any], CompiledPhrase]
+
+
 @dataclass(frozen=True, slots=True)
 class _MatchingSnapshot:
     """One privately owned generation, published only after compilation finishes."""
 
-    phrases: tuple[tuple[dict[str, Any], dict[str, Any], CompiledPhrase], ...]
+    phrases: tuple[_CompiledMatch, ...]
     wording_groups: tuple[dict[str, Any], ...]
-    deterministic: tuple[
-        tuple[dict[str, Any], dict[str, Any], CompiledPhrase], ...
-    ] = ()
+    deterministic: tuple[_CompiledMatch, ...] = ()
 
 
 def _match_compiled_sentence(
@@ -389,7 +391,9 @@ class _NativeConditions:
         return conditions
 
     @classmethod
-    async def _async_create_checker(cls, hass: HomeAssistant, config: dict) -> Any:
+    async def _async_create_checker(
+        cls, hass: HomeAssistant, config: dict[str, Any]
+    ) -> Any:
         # Core's object-based compound factories don't own their partially
         # initialized children if a later child fails. Older callable-based
         # factories have no checker lifecycle to manage.
@@ -1454,9 +1458,7 @@ class RequestRules:
             if rule.get(MATCH_REPAIR) and rule["id"] in published:
                 published[rule["id"]][MATCH_REPAIR] = rule[MATCH_REPAIR]
 
-        def replace(
-            items: tuple[tuple[dict[str, Any], dict[str, Any], CompiledPhrase], ...],
-        ):
+        def replace(items: tuple[_CompiledMatch, ...]) -> tuple[_CompiledMatch, ...]:
             return tuple(
                 (published.get(rule["id"], rule), settings, phrase)
                 for rule, settings, phrase in items
@@ -1474,7 +1476,7 @@ class RequestRules:
         current = {rule["id"]: rule for rule in self._rules}
         published = {rule_id: deepcopy(rule) for rule_id, rule in current.items()}
 
-        def ordered(items):
+        def ordered(items: tuple[_CompiledMatch, ...]) -> tuple[_CompiledMatch, ...]:
             return tuple(
                 sorted(
                     (
@@ -1600,7 +1602,7 @@ class RequestRules:
                 rule["order"] = index
                 order_changed = True
 
-        compiled_rules: list[tuple[dict[str, Any], dict[str, Any], CompiledPhrase]] = []
+        compiled_rules: list[_CompiledMatch] = []
         diagnostics: dict[str, str] = {}
         total_pattern_states = 0
         for stored_rule in self._rules:
@@ -3016,7 +3018,7 @@ def _iter_script_actions(
     *,
     depth: int = 0,
     budget: list[int] | None = None,
-):
+) -> Iterator[Mapping[str, Any]]:
     """Inspect shared canonical structure using this caller's existing limits."""
     return iter_script_actions(
         sequence,
@@ -3419,18 +3421,50 @@ class _GuestTemplateDenied(ValueError):
     """A fatal privacy violation, including inside recoverable native actions."""
 
 
-class _GuestReadTemplate(Template):
-    """Authorize rendered reads before HA can consume the template's result."""
+class _RuleTemplate(Template):
+    """Render through the wrapped template while preserving HA's call signatures."""
 
-    def __init__(self, source: Template, policy: Callable[[], GuestCapabilityPolicy]):
+    def __init__(self, source: Template) -> None:
         super().__init__(source.template, source.hass)
         self._source = source
+
+    def async_render(
+        self,
+        variables: Mapping[str, Any] | None = None,
+        parse_result: bool = True,
+        limited: bool = False,
+        strict: bool = False,
+        log_fn: Callable[[int, str], None] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        # HA's worker-thread render() passes parse_result and limited by
+        # position. Those positions mean strict and log_fn on render_to_info.
+        return self.async_render_to_info(
+            variables,
+            parse_result=parse_result,
+            limited=limited,
+            strict=strict,
+            log_fn=log_fn,
+            **kwargs,
+        ).result()
+
+    def async_render_to_info(self, *args: Any, **kwargs: Any) -> RenderInfo:
+        return self._source.async_render_to_info(*args, **kwargs)
+
+
+class _GuestReadTemplate(_RuleTemplate):
+    """Authorize rendered reads before HA can consume the template's result."""
+
+    def __init__(
+        self, source: Template, policy: Callable[[], GuestCapabilityPolicy]
+    ) -> None:
+        super().__init__(source)
         self._policy = policy
 
-    def async_render_to_info(self, *args: Any, **kwargs: Any) -> Any:
+    def async_render_to_info(self, *args: Any, **kwargs: Any) -> RenderInfo:
         policy = self._policy()
         if not policy.guest_active:
-            return self._source.async_render_to_info(*args, **kwargs)
+            return super().async_render_to_info(*args, **kwargs)
         source = _guest_effect_template(self.hass, self._source.template, policy)
         info = source.async_render_to_info(*args, **kwargs)
         if not _guest_render_info_allowed(self.hass, info, policy):
@@ -3438,9 +3472,6 @@ class _GuestReadTemplate(Template):
             # continue_on_error handling for ordinary HomeAssistantError values.
             raise _GuestTemplateDenied(GUEST_MODE_UNAVAILABLE)
         return info
-
-    def async_render(self, *args: Any, **kwargs: Any) -> Any:
-        return self.async_render_to_info(*args, **kwargs).result()
 
 
 def _guard_template_reads(
@@ -3461,22 +3492,20 @@ def _guard_template_reads(
     return value
 
 
-class _SlotReferenceTemplate(Template):
+class _SlotReferenceTemplate(_RuleTemplate):
     """Keep captured sentence text as text through native Script rendering."""
 
     def __init__(self, source: Template, helper: str) -> None:
-        super().__init__(source.template, source.hass)
-        self._source = source
+        super().__init__(source)
         self._helper = helper
 
-    def async_render_to_info(self, variables=None, **kwargs):
+    def async_render_to_info(
+        self, variables: Mapping[str, Any] | None = None, *args: Any, **kwargs: Any
+    ) -> RenderInfo:
         scope = dict(variables or {})
         scope[self._helper] = lambda name: scope["request"]["slots"][name]
         kwargs["parse_result"] = False
-        return self._source.async_render_to_info(scope, **kwargs)
-
-    def async_render(self, variables=None, **kwargs):
-        return self.async_render_to_info(variables, **kwargs).result()
+        return super().async_render_to_info(scope, *args, **kwargs)
 
 
 def _preserve_slot_text(value: Any) -> Any:

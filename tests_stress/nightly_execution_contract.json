@@ -4930,6 +4930,8 @@
     "tests_real_ha/test_request_rules_script_semantics.py::test_script_rule_rechecks_the_invoker_at_service_submission[unsigned-True]",
     "tests_real_ha/test_request_rules_script_semantics.py::test_script_rule_rechecks_the_invoker_at_service_submission[unsigned_guest-False]",
     "tests_real_ha/test_request_rules_script_semantics.py::test_script_rule_rechecks_the_invoker_at_service_submission[unsigned_guest-True]",
+    "tests_real_ha/test_request_rules_script_semantics.py::test_native_worker_render_preserves_limited_environment",
+    "tests_real_ha/test_request_rules_script_semantics.py::test_native_worker_render_preserves_slot_text_and_guest_check",
     "tests_real_ha/test_ai_task_runtime.py::test_public_ai_task_nested_conversation_owns_its_ha_tool_snapshot[absent-parent-reference-assist]",
     "tests_real_ha/test_ai_task_runtime.py::test_public_ai_task_nested_conversation_owns_its_ha_tool_snapshot[absent-parent-reference-direct-service]",
     "tests_real_ha/test_ai_task_runtime.py::test_public_ai_task_nested_conversation_owns_its_ha_tool_snapshot[matching-reference-assist]",

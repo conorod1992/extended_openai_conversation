@@ -11,13 +11,23 @@ from .secret_redaction import DEBUG_REDACTED_CREDENTIAL
 _MAX_LANES = 16
 _MAX_SPANS = 64
 type _DeltaSlot = tuple[dict[str, Any], str]
+# Responses output, Chat text, legacy function and indexed tool arguments.
+# A missing key marks a fragment with no trustworthy stream identity.
+type _LaneKey = (
+    tuple[str | None, int, int]
+    | tuple[int, str]
+    | tuple[int, str, str]
+    | tuple[int, str, int, str]
+)
 
 
 def _index(value: Any, fallback: int = 0) -> int:
     return value if type(value) is int and 0 <= value < 2**31 else fallback
 
 
-def _delta_fields(event: dict[str, Any]) -> Iterator[tuple[tuple | None, dict, str]]:
+def _delta_fields(
+    event: dict[str, Any],
+) -> Iterator[tuple[_LaneKey | None, dict[str, Any], str]]:
     """Locate wire string fields in a recorder-owned event snapshot."""
     if isinstance(event.get("delta"), str):
         # The ordinary sanitizer can remove a type containing the configured
@@ -105,7 +115,7 @@ class StreamCredentialRedactor:
         self._credentials = tuple(value for value in credentials if len(value) > 1)
         self._tail_chars = max(map(len, self._credentials), default=1) - 1
         self._starts = tuple({secret[0] for secret in self._credentials})
-        self._lanes: dict[tuple, _Lane] = {}
+        self._lanes: dict[_LaneKey, _Lane] = {}
 
     def redact(self, event: Any) -> tuple[bool, int, int]:
         """Return whether redacted and how much earlier JSON was removed."""

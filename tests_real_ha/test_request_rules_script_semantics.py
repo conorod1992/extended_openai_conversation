@@ -1569,3 +1569,59 @@ async def test_apostrophe_sentence_rule_consumes_without_provider(hass, monkeypa
     await agent._request_rules.async_create(_local([{"variables": {"local": True}}], phrase=pattern, match_type="sentence_pattern", success="Local answer"))
     assert _speech(await _say(hass, agent, text)) == "Local answer"
     assert sent == []
+
+
+async def test_native_worker_render_preserves_slot_text_and_guest_check(hass):
+    """HA's synchronous Template.render passes parse_result and limited positionally."""
+    from custom_components.extended_openai_conversation_responses import (
+        request_rules as rr,
+    )
+    from homeassistant.helpers.template import Template
+
+    slots = {"code": "123456"}
+    actions = rr._native_action_sequence([{"variables": {"capture": "{code}"}}], slots)
+    source = Template(actions[0]["variables"]["capture"], hass)
+    policy = rr.GuestCapabilityPolicy(True, readable_entity_ids=frozenset())
+    wrapped = rr._preserve_slot_text(rr._guard_template_reads(source, lambda: policy))
+    variables = {"request": {"slots": slots}}
+    assert (
+        await hass.async_add_executor_job(wrapped.render, variables, True, False)
+        == "123456"
+    )
+    assert wrapped.async_render_to_info(variables, False, None).result() == "123456"
+    assert variables == {"request": {"slots": slots}}
+
+    # A nested capture must still consult the live Guest policy at render time.
+    entity = "sensor.rule_suffix"
+    hass.states.async_set(entity, "ok")
+    policy = rr.GuestCapabilityPolicy(True, readable_entity_ids=frozenset({entity}))
+    combined = Template(source.template + " {{ states('sensor.rule_suffix') }}", hass)
+    wrapped = rr._preserve_slot_text(rr._guard_template_reads(combined, lambda: policy))
+    assert await hass.async_add_executor_job(wrapped.render, variables) == "123456 ok"
+    policy = rr.GuestCapabilityPolicy(True, readable_entity_ids=frozenset())
+    with pytest.raises(rr._GuestTemplateDenied):
+        await hass.async_add_executor_job(wrapped.render, variables)
+
+
+async def test_native_worker_render_preserves_limited_environment(hass):
+    """An allowed Guest read is still unavailable inside a limited HA template."""
+    from custom_components.extended_openai_conversation_responses import (
+        request_rules as rr,
+    )
+    from homeassistant.exceptions import TemplateError
+    from homeassistant.helpers.template import Template
+
+    entity = "sensor.rule_render_test"
+    hass.states.async_set(entity, "42")
+    policy = rr.GuestCapabilityPolicy(True, readable_entity_ids=frozenset({entity}))
+    source = "{{ states('sensor.rule_render_test') }}"
+
+    def guarded():
+        return rr._guard_template_reads(Template(source, hass), lambda: policy)
+
+    with pytest.raises(TemplateError):
+        await hass.async_add_executor_job(Template(source, hass).render, {}, True, True)
+    with pytest.raises(TemplateError):
+        await hass.async_add_executor_job(guarded().render, {}, True, True)
+    assert await hass.async_add_executor_job(guarded().render, {}, False, False) == "42"
+    assert await hass.async_add_executor_job(guarded().render, {}, True, False) == 42

@@ -527,6 +527,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/debug_ui.py \
             custom_components/extended_openai_conversation_responses/delayed_authorization.py \
             custom_components/extended_openai_conversation_responses/diagnostics.py \
+            custom_components/extended_openai_conversation_responses/exceptions.py \
             custom_components/extended_openai_conversation_responses/execution_arguments.py \
             custom_components/extended_openai_conversation_responses/execution_outcomes.py \
             custom_components/extended_openai_conversation_responses/feature_status.py \
@@ -542,6 +543,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/function_tool_recovery.py \
             custom_components/extended_openai_conversation_responses/function_tool_resolution.py \
             custom_components/extended_openai_conversation_responses/function_yaml.py \
+            custom_components/extended_openai_conversation_responses/functions/__init__.py \
             custom_components/extended_openai_conversation_responses/functions/base.py \
             custom_components/extended_openai_conversation_responses/functions/composite.py \
             custom_components/extended_openai_conversation_responses/functions/security.py \
