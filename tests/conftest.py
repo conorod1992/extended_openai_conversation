@@ -1,6 +1,7 @@
 """Fixtures for extended_openai_conversation_responses tests."""
 
 import asyncio
+from collections.abc import Iterator
 from functools import wraps
 from inspect import signature
 from pathlib import Path
@@ -59,7 +60,7 @@ if "result" in signature(conversation.ToolResultContent).parameters:
 
 
 @pytest.fixture
-def hass(tmp_path: Path, monkeypatch) -> MagicMock:
+def hass(tmp_path: Path, monkeypatch) -> Iterator[MagicMock]:
     """Mock Home Assistant instance."""
     hass = MagicMock()
     # Create extended_openai_conversation_responses directory in tmp_path
@@ -111,7 +112,16 @@ def hass(tmp_path: Path, monkeypatch) -> MagicMock:
     # thread-local fallback. Unit schemas must use this test's own HA double.
     monkeypatch.setattr(cv, "_async_get_hass_or_none", lambda: hass, raising=False)
 
-    return hass
+    yield hass
+
+    # This double never fires HA's stop event. Release any native staging
+    # lock after the test has inspected its files and completed its workers.
+    from custom_components.extended_openai_conversation_responses import (
+        transfer_staging,
+    )
+
+    if (owner_task := hass.data.get(transfer_staging._OWNER_KEY)) is not None:
+        owner_task.result().close()
 
 
 @pytest.fixture
