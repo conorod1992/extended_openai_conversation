@@ -1,6 +1,7 @@
 """Only supported, corroborated content may survive a provider interruption."""
 
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
@@ -11,6 +12,7 @@ from custom_components.extended_openai_conversation_responses import (
 )
 from custom_components.extended_openai_conversation_responses.provider_chat_filter import (
     chat_choice_metadata,
+    validate_chat_completion_filters,
 )
 from custom_components.extended_openai_conversation_responses.provider_errors import (
     ProviderStreamError,
@@ -21,7 +23,16 @@ from custom_components.extended_openai_conversation_responses.responses_stream_o
     ordered_output_events,
 )
 from homeassistant.components import conversation
+from homeassistant.exceptions import HomeAssistantError
 from tests.test_responses_cutoff_evidence import _message
+
+
+@pytest.mark.parametrize("mapping", [True, False])
+def test_chat_filter_rejects_late_block_for_raw_and_sdk_choices(mapping):
+    results = {"content_filter_results": {"category": {"filtered": True}}}
+    blocked = results if mapping else NS(model_extra=results)
+    with pytest.raises(HomeAssistantError, match="blocked"):
+        validate_chat_completion_filters(NS(), [NS(model_extra={}), blocked])
 
 
 @pytest.mark.parametrize("extra", [[], ["private body"], "private body", True])
@@ -99,17 +110,19 @@ def test_staging_retains_structured_progress_without_premature_speech(outcome):
     assert "role" not in confirmed  # The native replay delta is untouched.
 
 
-def test_cancelled_stream_cannot_restore_an_obsolete_listener():
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_finished_stream_cannot_restore_an_obsolete_listener(cancelled):
     original, replacement = Mock(), Mock()
     log = NS(delta_listener=original)
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError) if cancelled else nullcontext():
         with (
             speech.separate_assistant_messages(log, enabled=True),
             speech.provider_output_presentation(log, stage_unconfirmed=True),
         ):
             log.delta_listener(log, {"content": "Unconfirmed."})
             log.delta_listener = replacement
-            raise asyncio.CancelledError
+            if cancelled:
+                raise asyncio.CancelledError
     assert log.delta_listener is replacement
     original.assert_not_called()
     replacement.assert_not_called()
