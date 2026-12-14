@@ -1,5 +1,6 @@
 """Execute the published fixed-query examples against real SQLite history."""
 
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 import re
@@ -41,7 +42,7 @@ def examples():
 @pytest.fixture
 def history(tmp_path):
     path = tmp_path / "history.db"
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.executescript(
             "CREATE TABLE states_meta (metadata_id INTEGER, entity_id TEXT); CREATE TABLE states (state_id INTEGER, metadata_id INTEGER, old_state_id INTEGER, state TEXT, last_updated_ts REAL);"
         )
@@ -151,7 +152,7 @@ async def test_duration_missing_initial_history_is_unknown(hass, history):
 
 
 async def test_duration_does_not_count_future_time(hass, history):
-    with sqlite3.connect(history) as conn:
+    with closing(sqlite3.connect(history)) as conn:
         now = int(conn.execute("SELECT strftime('%s', 'now')").fetchone()[0])
     step = examples()["get_total_time_of_entity_state"]["function"]["sequence"][0]
     result = await run(
@@ -228,7 +229,7 @@ async def test_examples_preserve_string_state_parameter_types(
     hass, history, state, legacy_templates
 ):
     """HA native template parsing must not reinterpret a textual Recorder state."""
-    with sqlite3.connect(history) as conn:
+    with closing(sqlite3.connect(history)) as conn, conn:
         conn.execute(
             "INSERT INTO states VALUES (?, ?, ?, ?, ?)",
             (5, 1, 1, state, datetime(2026, 1, 1, 1).timestamp()),

@@ -1,5 +1,6 @@
 """Regression contracts for exact text, literal paths, scheduling and HA reads."""
 
+from contextlib import closing
 from datetime import datetime
 import sqlite3
 from unittest.mock import AsyncMock
@@ -241,7 +242,7 @@ async def test_published_point_in_time_query_uses_retained_state_at_or_before(
     hass, history, instant, expected
 ):
     step = examples()["get_state_at_time"]["function"]
-    with sqlite3.connect(history) as conn:
+    with closing(sqlite3.connect(history)) as conn, conn:
         conn.execute(
             "INSERT INTO states VALUES (?, ?, ?, ?, ?)",
             (5, 1, 2, "future", datetime(2026, 1, 1, 3).timestamp() + 0.5),

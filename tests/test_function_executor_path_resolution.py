@@ -1,6 +1,7 @@
 """Check path resolution thread placement through normal Function Tool execution."""
 
 import asyncio
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from threading import get_ident
@@ -32,7 +33,7 @@ async def test_function_path_resolution_runs_off_loop(
     hass.async_add_executor_job.side_effect = asyncio.to_thread
     data = tmp_path / "reading.db"
     if operation in {"sqlite", "recorder"}:
-        with sqlite3.connect(data) as connection:
+        with closing(sqlite3.connect(data)) as connection, connection:
             connection.execute("CREATE TABLE readings (value TEXT)")
             connection.execute("INSERT INTO readings VALUES ('ready')")
     loop_thread = get_ident()
