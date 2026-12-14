@@ -388,11 +388,11 @@ class ReadFileFunction(FileFunction):
     async def execute(
         self,
         hass: HomeAssistant,
-        function_config,
-        arguments,
+        function_config: dict[str, Any],
+        arguments: dict[str, Any],
         llm_context: llm.LLMContext | None,
-        exposed_entities,
-    ):
+        exposed_entities: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         """Read file contents."""
         from ..template import (
             TEMPLATE_EXTENDED_OPENAI,
@@ -401,7 +401,7 @@ class ReadFileFunction(FileFunction):
             template_loads_other_templates,
         )
 
-        path_template = function_config.get("path")
+        path_template: Template = function_config["path"]
         template_source = str(getattr(path_template, "template", ""))
         helper = template_helpers(hass)
         template_arguments = {TEMPLATE_EXTENDED_OPENAI: helper, **arguments}
@@ -496,15 +496,15 @@ class WriteFileFunction(FileFunction):
     async def execute(
         self,
         hass: HomeAssistant,
-        function_config,
-        arguments,
+        function_config: dict[str, Any],
+        arguments: dict[str, Any],
         llm_context: llm.LLMContext | None,
-        exposed_entities,
-    ):
+        exposed_entities: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         """Write content to file."""
-        path_template = function_config.get("path")
+        path_template: Template = function_config["path"]
         path_str = path_template.async_render(arguments, parse_result=False)
-        content_template = function_config.get("content")
+        content_template: Template = function_config["content"]
         content = render_exact_text(content_template, arguments, hass=hass)
 
         try:
@@ -574,19 +574,19 @@ class EditFileFunction(FileFunction):
     async def execute(
         self,
         hass: HomeAssistant,
-        function_config,
-        arguments,
+        function_config: dict[str, Any],
+        arguments: dict[str, Any],
         llm_context: llm.LLMContext | None,
-        exposed_entities,
-    ):
+        exposed_entities: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         """Edit file with find-and-replace."""
-        path_template = function_config.get("path")
+        path_template: Template = function_config["path"]
         path_str = path_template.async_render(arguments, parse_result=False)
-        old_text_template = function_config.get("old_text")
+        old_text_template: Template = function_config["old_text"]
         old_text = render_exact_text(old_text_template, arguments, hass=hass)
         if not old_text:
             return backend_failure("Search text must not be empty")
-        new_text_template = function_config.get("new_text")
+        new_text_template: Template = function_config["new_text"]
         new_text = render_exact_text(new_text_template, arguments, hass=hass)
 
         try:
@@ -605,9 +605,13 @@ class EditFileFunction(FileFunction):
                 hass, self.get_working_dir(hass), target=target_path
             )
             async with _get_edit_lock(hass, target_path):
+                # Another edit can hold this lock past revocation. Check both
+                # before reading and before using the returned snapshot.
+                await async_recheck_delayed_origin(hass)
                 content, fingerprint = await hass.async_add_executor_job(
                     _read_text_bounded_snapshot, target_path, path_str
                 )
+                await async_recheck_delayed_origin(hass)
 
                 first_match = content.find(old_text)
                 if first_match == -1:
@@ -627,7 +631,6 @@ class EditFileFunction(FileFunction):
                     + new_text
                     + content[first_match + len(old_text) :]
                 )
-                await async_recheck_delayed_origin(hass)
                 receipt = execution_started(
                     kind="file_edit",
                     prepared={
