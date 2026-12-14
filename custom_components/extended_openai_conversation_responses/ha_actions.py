@@ -173,16 +173,18 @@ async def async_dispatch_ha_service(
     )
 
     try:
+        revalidator = _ACTIVE_ACTION_TARGET_REVALIDATOR.get()
         if native_action is None:
             # Legacy native actions and Script have no prepared plan. Receipt
             # preparation can wait again after the original authorization.
             recheck = None
-            if _ACTIVE_ACTION_TARGET_REVALIDATOR.get() is not None:
-                _, recheck = _action_target_guard(
+            targets = None
+            if revalidator is not None:
+                targets, recheck = _action_target_guard(
                     hass, domain, service, kwargs["service_data"], kwargs.get("target")
                 )
             registry, prepared = await prepare_service_dispatch(
-                hass, domain, service, kwargs
+                hass, domain, service, kwargs, control_targets=targets
             )
             if recheck is not None:
                 try:
@@ -194,14 +196,18 @@ async def async_dispatch_ha_service(
         else:
             from .native_action_plan import require_current_action
 
+            targets = {entity_id for entity_id, _ in native_action.action.scope}
             registry, prepared = await prepare_service_dispatch(
-                hass, domain, service, kwargs, prepared_data=native_action.service_data
+                hass,
+                domain,
+                service,
+                kwargs,
+                prepared_data=native_action.service_data,
+                control_targets=targets if revalidator is not None else None,
             )
             require_current_action(hass, native_action)
-            if revalidator := _ACTIVE_ACTION_TARGET_REVALIDATOR.get():
-                revalidator(
-                    hass, {entity_id for entity_id, _ in native_action.action.scope}
-                )
+            if revalidator is not None:
+                revalidator(hass, targets)
     except _SERVICE_SCHEMA_ERRORS as err:
         execution_refused()
         raise HomeAssistantError(str(err)) from err

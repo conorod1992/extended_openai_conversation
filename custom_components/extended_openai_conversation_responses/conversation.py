@@ -213,12 +213,7 @@ from .ha_llm_tools import (
     current_snapshot,
     tool_snapshot_scope,
 )
-from .ha_permissions import (
-    bind_active_ha_context,
-    cached_ha_user,
-    get_active_ha_context,
-    require_user_control_permission,
-)
+from .ha_permissions import bind_active_ha_context, get_active_ha_context
 from .ha_tool_result_compat import (
     ExecutionFailure,
     ScheduledExecution,
@@ -2894,13 +2889,6 @@ class ExtendedOpenAIAgentEntity(
             from .ha_permissions import entity_access_error
 
             raise entity_access_error(hass, missing)
-
-        # A caller can keep read access but lose control during preparation.
-        # Custom service handlers need not check control themselves.
-        if (context := get_active_ha_context()) is not None and context.user_id:
-            require_user_control_permission(
-                cached_ha_user(hass, context.user_id), entity_ids
-            )
 
     def _get_function_tools(self) -> list[dict[str, Any]]:
         """Get the effective configured and integration-owned function tools."""

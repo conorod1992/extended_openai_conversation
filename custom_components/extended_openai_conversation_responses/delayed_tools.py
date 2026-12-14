@@ -51,6 +51,7 @@ from .ha_permissions import (
     filter_entities_for_active_user,
     get_active_ha_context,
     require_active_ha_context,
+    require_user_control_permission,
 )
 from .ha_tool_result_compat import tool_result_has_execution_error
 from .helpers import get_exposed_entities
@@ -123,11 +124,17 @@ async def _async_queue_authorized(authorized: QueueAuthorization | None) -> bool
     return await result if isawaitable(result) else result
 
 
-async def _async_origin_is_active(hass: HomeAssistant, user_id: str | None) -> bool:
+async def _async_origin_is_active(
+    hass: HomeAssistant, user_id: str | None, control_targets: set[str] | None = None
+) -> bool:
     if user_id is None:
         return True
     user = await hass.auth.async_get_user(user_id)
-    return user is not None and user.is_active is True
+    if user is None or user.is_active is not True:
+        return False
+    if control_targets is not None:
+        require_user_control_permission(user, control_targets)
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,14 +354,20 @@ class DelayedExecutionContext:
         if self.due_at > now or _execution_grace_expired(self.expires_at, now):
             raise HomeAssistantError("Scheduled Action is outside its execution window")
 
-    async def async_require_active_origin(self, hass: HomeAssistant) -> None:
+    async def async_require_active_origin(
+        self, hass: HomeAssistant, control_targets: set[str] | None = None
+    ) -> None:
         """Recheck the account and clock after asynchronous preparation."""
-        await self.async_require_active_user(hass)
+        await self.async_require_active_user(hass, control_targets)
         self.require_due()
 
-    async def async_require_active_user(self, hass: HomeAssistant) -> None:
+    async def async_require_active_user(
+        self, hass: HomeAssistant, control_targets: set[str] | None = None
+    ) -> None:
         """Check authority without reinterpreting when a workflow starts."""
-        if not await _async_origin_is_active(hass, self.context.user_id):
+        if not await _async_origin_is_active(
+            hass, self.context.user_id, control_targets
+        ):
             raise HomeAssistantError(
                 "Scheduled Action originating user is no longer active"
             )

@@ -29,7 +29,7 @@ from homeassistant.helpers import (
     target as target_helpers,
 )
 
-from .delayed_authorization import async_recheck_delayed_origin
+from .delayed_authorization import async_recheck_dispatch_access
 from .execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from .execution_outcomes import execution_refused
 from .ha_schema import schema_for_ha
@@ -441,6 +441,7 @@ async def prepare_service_dispatch(
     kwargs: dict[str, Any],
     *,
     prepared_data: PreparedServiceData | None = None,
+    control_targets: set[str] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Return a prepared local registry, or the original opaque adapter."""
     registry = hass.services
@@ -449,7 +450,9 @@ async def prepare_service_dispatch(
         or getattr(registry.async_call, "__func__", None)
         is not ServiceRegistry.async_call
     ):
-        await async_recheck_delayed_origin(hass)
+        await async_recheck_dispatch_access(
+            hass, kwargs.get("context"), control_targets
+        )
         return registry, {
             "data": dict(kwargs["service_data"]),
             "target": dict(kwargs.get("target", {})),
@@ -480,7 +483,7 @@ async def prepare_service_dispatch(
         # delayed check. Preserve that refusal if Script continues past it.
         execution_refused()
         raise
-    await async_recheck_delayed_origin(hass)
+    await async_recheck_dispatch_access(hass, kwargs.get("context"), control_targets)
     if (
         registry.async_services_for_domain(domain.lower()).get(service.lower())
         is not handler

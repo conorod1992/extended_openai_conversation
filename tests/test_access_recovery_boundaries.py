@@ -1,5 +1,6 @@
 """Missing evidence cannot turn into a grant or an invented healthy status."""
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -11,6 +12,12 @@ from custom_components.extended_openai_conversation_responses import (
     ha_service_compat as services,
     helpers,
     voice_identity_runtime as voice,
+)
+from custom_components.extended_openai_conversation_responses.delayed_authorization import (
+    bind_delayed_origin,
+)
+from custom_components.extended_openai_conversation_responses.delayed_tools import (
+    DelayedExecutionContext,
 )
 from custom_components.extended_openai_conversation_responses.functions.composite import (
     CompositeFunction,
@@ -26,11 +33,62 @@ from custom_components.extended_openai_conversation_responses.scope import (
 )
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 from tests.test_diagnostics import (
     _conversation_subentry,
     _entry,
     _patch_healthy_collectors,
 )
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize(
+    "account", ["admin", "full", "partial", "inactive", "removed", "unsigned"]
+)
+async def test_targetless_dispatch_uses_live_authority_without_prompt_cache(
+    hass, scheduled, account
+):
+    """No known entity targets requires full control for a signed caller."""
+    caller = Context(user_id=None if account == "unsigned" else "caller")
+    user = SimpleNamespace(
+        is_active=account != "inactive",
+        is_admin=account in {"admin", "inactive"},
+        permissions=SimpleNamespace(
+            access_all_entities=lambda _policy: account == "full",
+        ),
+    )
+    hass.auth.async_get_user.return_value = None if account == "removed" else user
+    delayed = DelayedExecutionContext(
+        caller,
+        None,
+        "script",
+        dt_util.utcnow(),
+        None,
+        require_current_access=lambda: None,
+    )
+    with (
+        bind_active_ha_context(caller),
+        ha_actions.action_target_revalidation(lambda _hass, _targets: None),
+        bind_delayed_origin(delayed.async_require_active_user)
+        if scheduled
+        else nullcontext(),
+    ):
+        dispatch = ha_actions.async_dispatch_ha_service(
+            hass, "test", "delegate", {"service_data": {}, "context": caller}
+        )
+        if account in {"partial", "inactive", "removed"}:
+            with pytest.raises(
+                HomeAssistantError, match=r"inactive|resolvable|no longer active"
+            ):
+                await dispatch
+            hass.services.async_call.assert_not_called()
+        else:
+            await dispatch
+            hass.services.async_call.assert_awaited_once()
+    if account == "unsigned":
+        hass.auth.async_get_user.assert_not_awaited()
+    else:
+        hass.auth.async_get_user.assert_awaited_once_with("caller")
 
 
 @pytest.mark.parametrize("empty", [True, False])
