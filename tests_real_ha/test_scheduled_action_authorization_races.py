@@ -48,6 +48,7 @@ from custom_components.extended_openai_conversation_responses.scheduled_action_t
     conversation_scheduled_action_owner,
 )
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY, GROUP_ID_USER
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.components.light import ColorMode, LightEntity
 from homeassistant.core import Context
@@ -231,6 +232,7 @@ async def test_legacy_delay_rechecks_access_before_queue_write(
     "change",
     [
         "permission",
+        "read_only",
         "unexpose",
         "unavailable",
         "removed",
@@ -256,12 +258,18 @@ async def test_native_queue_rechecks_entire_batch_before_write(
     first = "light.first_in_batch"
     targets = [first, _ENTITY_ID]
     events = []
+    read_only = await hass.auth.async_get_group(GROUP_ID_READ_ONLY)
+    assert read_only is not None
 
     def update():
         events.append("updated")
-        if change == "permission":
+        if change in {"permission", "read_only"}:
             # Keep control over the last member, but lose the first.
-            caller.groups = [_permission_group(control=True)]
+            groups = [_permission_group(control=True)]
+            if change == "read_only":
+                # The Assist read filter must not mask a missing CONTROL check.
+                groups.append(read_only)
+            caller.groups = groups
         elif change == "unexpose":
             async_expose_entity(hass, "conversation", first, False)
         elif change == "unavailable":
@@ -318,6 +326,10 @@ async def test_native_queue_rechecks_entire_batch_before_write(
                 with pytest.raises(HomeAssistantError):
                     await operation
     assert events == [*targets, "updated"]
+    if change == "read_only":
+        assert caller.permissions.check_entity(first, POLICY_READ)
+        assert not caller.permissions.check_entity(first, POLICY_CONTROL)
+        assert caller.permissions.check_entity(_ENTITY_ID, POLICY_CONTROL)
     stored = await manager._store.async_load()
     if change == "unrelated":
         (record,) = manager._records.values()

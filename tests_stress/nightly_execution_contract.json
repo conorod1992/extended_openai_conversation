@@ -115,6 +115,8 @@
     "tests_real_ha/test_scheduled_action_authorization_races.py::test_legacy_delay_rechecks_access_before_queue_write[writer-deactivate]",
     "tests_real_ha/test_scheduled_action_authorization_races.py::test_native_queue_rechecks_entire_batch_before_write[permission-False]",
     "tests_real_ha/test_scheduled_action_authorization_races.py::test_native_queue_rechecks_entire_batch_before_write[permission-True]",
+    "tests_real_ha/test_scheduled_action_authorization_races.py::test_native_queue_rechecks_entire_batch_before_write[read_only-False]",
+    "tests_real_ha/test_scheduled_action_authorization_races.py::test_native_queue_rechecks_entire_batch_before_write[read_only-True]",
     "tests_real_ha/test_scheduled_action_authorization_races.py::test_native_queue_rechecks_entire_batch_before_write[unexpose-False]",
     "tests_real_ha/test_scheduled_action_authorization_races.py::test_native_queue_rechecks_entire_batch_before_write[unexpose-True]",
     "tests_real_ha/test_scheduled_action_authorization_races.py::test_native_queue_rechecks_entire_batch_before_write[unavailable-False]",
