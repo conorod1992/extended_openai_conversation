@@ -114,15 +114,16 @@ def test_staging_retains_structured_progress_without_premature_speech(outcome):
 def test_finished_stream_cannot_restore_an_obsolete_listener(cancelled):
     original, replacement = Mock(), Mock()
     log = NS(delta_listener=original)
-    with pytest.raises(asyncio.CancelledError) if cancelled else nullcontext():
-        with (
-            speech.separate_assistant_messages(log, enabled=True),
-            speech.provider_output_presentation(log, stage_unconfirmed=True),
-        ):
-            log.delta_listener(log, {"content": "Unconfirmed."})
-            log.delta_listener = replacement
-            if cancelled:
-                raise asyncio.CancelledError
+    expected = pytest.raises(asyncio.CancelledError) if cancelled else nullcontext()
+    with (
+        expected,
+        speech.separate_assistant_messages(log, enabled=True),
+        speech.provider_output_presentation(log, stage_unconfirmed=True),
+    ):
+        log.delta_listener(log, {"content": "Unconfirmed."})
+        log.delta_listener = replacement
+        if cancelled:
+            raise asyncio.CancelledError
     assert log.delta_listener is replacement
     original.assert_not_called()
     replacement.assert_not_called()

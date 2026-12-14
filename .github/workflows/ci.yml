@@ -504,11 +504,21 @@ jobs:
             custom_components/extended_openai_conversation_responses/composite_scheduling.py \
             custom_components/extended_openai_conversation_responses/conversation_id_ownership.py \
             custom_components/extended_openai_conversation_responses/delayed_authorization.py \
+            custom_components/extended_openai_conversation_responses/diagnostics.py \
+            custom_components/extended_openai_conversation_responses/execution_arguments.py \
+            custom_components/extended_openai_conversation_responses/execution_outcomes.py \
+            custom_components/extended_openai_conversation_responses/function_execution.py \
+            custom_components/extended_openai_conversation_responses/function_tool_policy.py \
             custom_components/extended_openai_conversation_responses/function_tool_resolution.py \
+            custom_components/extended_openai_conversation_responses/functions/base.py \
+            custom_components/extended_openai_conversation_responses/functions/composite.py \
             custom_components/extended_openai_conversation_responses/global_runtime.py \
+            custom_components/extended_openai_conversation_responses/ha_actions.py \
             custom_components/extended_openai_conversation_responses/ha_permissions.py \
+            custom_components/extended_openai_conversation_responses/ha_tool_result_compat.py \
             custom_components/extended_openai_conversation_responses/management_permissions.py \
             custom_components/extended_openai_conversation_responses/mutation_outcomes.py \
+            custom_components/extended_openai_conversation_responses/native_action_plan.py \
             custom_components/extended_openai_conversation_responses/native_read_scope.py \
             custom_components/extended_openai_conversation_responses/operation_settlement.py \
             custom_components/extended_openai_conversation_responses/persistence_hardening.py \
@@ -521,11 +531,15 @@ jobs:
             custom_components/extended_openai_conversation_responses/satellite_repeat.py \
             custom_components/extended_openai_conversation_responses/scheduled_action_summary.py \
             custom_components/extended_openai_conversation_responses/scheduled_action_tools.py \
+            custom_components/extended_openai_conversation_responses/scope.py \
             custom_components/extended_openai_conversation_responses/shortcut_policy.py \
             custom_components/extended_openai_conversation_responses/skill_transactions.py \
             custom_components/extended_openai_conversation_responses/storage_recovery_diagnostics.py \
             custom_components/extended_openai_conversation_responses/storage_repairs.py \
-            custom_components/extended_openai_conversation_responses/strict_store.py
+            custom_components/extended_openai_conversation_responses/strict_json.py \
+            custom_components/extended_openai_conversation_responses/strict_store.py \
+            custom_components/extended_openai_conversation_responses/tool_replay_guard.py \
+            custom_components/extended_openai_conversation_responses/voice_identity_runtime.py
 
       - name: Upload HTML coverage report
         if: always()

@@ -1,0 +1,144 @@
+"""Missing evidence cannot turn into a grant or an invented healthy status."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from custom_components.extended_openai_conversation_responses import (
+    diagnostics,
+    ha_actions,
+    ha_service_compat as services,
+    voice_identity_runtime as voice,
+)
+from custom_components.extended_openai_conversation_responses.functions.composite import (
+    CompositeFunction,
+)
+from custom_components.extended_openai_conversation_responses.ha_permissions import (
+    bind_active_ha_context,
+    get_active_ha_context,
+)
+from custom_components.extended_openai_conversation_responses.scope import (
+    UNRETAINED_SCOPE_ID,
+    resolve_data_scope,
+)
+from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError
+from tests.test_diagnostics import (
+    _conversation_subentry,
+    _entry,
+    _patch_healthy_collectors,
+)
+
+
+@pytest.mark.parametrize("configured", [None, "", "user:", [], False])
+@pytest.mark.parametrize("mapped", [True, False])
+async def test_missing_voice_owner_cannot_grant_identity_or_retention(
+    hass, configured, mapped
+):
+    options = {
+        voice.CONF_VOICE_SCOPE_POLICY: (
+            voice.VOICE_POLICY_DEVICE_MAPPING
+            if mapped
+            else voice.VOICE_POLICY_DEFAULT_USER
+        ),
+        voice.CONF_VOICE_DEFAULT_USER_ID: configured,
+        voice.CONF_VOICE_UNMAPPED_POLICY: voice.VOICE_POLICY_DEFAULT_USER,
+    }
+    request = SimpleNamespace(context=Context(), device_id="voice", satellite_id=None)
+    agent = SimpleNamespace(hass=hass, subentry=SimpleNamespace(data=options))
+    with bind_active_ha_context(request.context):
+        async with voice.voice_identity_scope(agent, request):
+            scope = resolve_data_scope(request, options)
+            assert scope.scope_id == UNRETAINED_SCOPE_ID
+            assert get_active_ha_context() is request.context
+            assert request.context.user_id is None
+    hass.auth.async_get_user.assert_not_awaited()
+
+
+async def test_group_fallback_failure_cannot_mask_other_diagnostics_or_expose_source(
+    hass, monkeypatch
+):
+    collectors = _patch_healthy_collectors(monkeypatch)
+    diagnostics.validate_function_groups.side_effect = ValueError("private group")
+    monkeypatch.setattr(
+        diagnostics,
+        "safe_function_groups",
+        Mock(side_effect=TypeError("private details")),
+    )
+    result = await diagnostics.async_get_config_entry_diagnostics(
+        hass, _entry(_conversation_subentry(data={"function_groups": "private source"}))
+    )
+    data = result["conversation_agents"][0]
+    assert data["function_group_configuration_error"] == "ValueError"
+    assert "configured_function_groups" not in data
+    assert "configured_on_demand_function_groups" not in data
+    assert data["memory_items"] == 2 and data["archive"] == {"archive_items": 4}
+    collectors.guest.assert_awaited_once()
+    for secret in ("private group", "private details", "private source"):
+        assert secret not in repr(result)
+
+
+async def test_prepared_composite_cannot_fall_back_to_an_unprepared_service(hass):
+    config = {
+        "type": "composite",
+        "scheduling": {"mode": "prepared", "targets": "fixed"},
+        "sequence": [{"type": "native", "name": "execute_service"}],
+    }
+    with pytest.raises(HomeAssistantError, match="no validated native plan"):
+        await CompositeFunction().execute(hass, config, {"list": []}, None, [])
+    hass.services.async_call.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome", ["removed", "permission_lost", "unchanged"])
+async def test_prepared_entity_service_requires_every_current_grant(
+    hass, monkeypatch, outcome
+):
+    """The late permission check must not silently shrink a prepared batch."""
+    targets = {"light.a", "light.b"}
+    handler = SimpleNamespace(job=SimpleNamespace(target=object()))
+    monkeypatch.setattr(services, "_entity_dispatcher", lambda _target: "entity")
+    monkeypatch.setattr(
+        ha_actions, "_resolve_action_targets", lambda *_a, **_kw: (targets, targets)
+    )
+    monkeypatch.setattr(ha_actions, "_registered_entity_service", lambda *_a: None)
+    monkeypatch.setattr(
+        ha_actions, "service_target_entity_ids", lambda *_a, **_kw: set(targets)
+    )
+    user = SimpleNamespace(
+        is_active=True,
+        is_admin=False,
+        permissions=SimpleNamespace(
+            check_entity=lambda entity, _policy: (
+                outcome == "unchanged" or entity == "light.a"
+            )
+        ),
+    )
+    hass.auth.async_get_user.return_value = None if outcome == "removed" else user
+    check = services._entity_target_identity(
+        hass,
+        handler,
+        {"entity_id": sorted(targets)},
+        "light",
+        "turn_on",
+        Context(user_id="caller"),
+        require_active=True,
+    )
+    if outcome == "unchanged":
+        identity, _power = await check
+        assert identity["entity_id"] == sorted(targets)
+    else:
+        with pytest.raises(HomeAssistantError, match=r"inactive|permission changed"):
+            await check
+    hass.auth.async_get_user.assert_awaited_once_with("caller")
+    hass.services.async_call.assert_not_called()
+
+
+@pytest.mark.parametrize("schema", [None, lambda _data: "not a service mapping"])
+def test_timing_evidence_distinguishes_no_schema_from_unusable_schema(schema):
+    data = {"entity_id": "light.a", "brightness": 128}
+    result = services._timing_service_data(SimpleNamespace(schema=schema), data)
+    if schema is None:
+        assert result == data
+    else:
+        assert result is None

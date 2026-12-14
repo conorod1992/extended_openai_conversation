@@ -66,7 +66,7 @@ def test_scheduled_workflow_keeps_the_same_live_grant(hass, change):
         agent.ready_for_scheduled_actions = False
     else:
         active = True
-    with pytest.raises(HomeAssistantError, match="changed|no longer"):
+    with pytest.raises(HomeAssistantError, match=r"changed|no longer"):
         check()
     if change == "guest":
         active = False
