@@ -26,11 +26,12 @@ TRANSIENT_FAILURES = 6
 
 
 async def schedule_backlog(hass, agent, user, function_tool):
+    from homeassistant.components import conversation
     from homeassistant.core import Context
     from homeassistant.helpers import llm
 
     const = importlib.import_module(f"custom_components.{base.DOMAIN}.const")
-    manager = hass.data[base.DOMAIN]["delayed_tool_manager"]
+    entry_id = agent.entry.entry_id
     disabled = deepcopy(base._tool_config())
     disabled["spec"]["name"] += "_disabled"
     subentry = agent.subentry
@@ -43,10 +44,17 @@ async def schedule_backlog(hass, agent, user, function_tool):
         [base._tool_config(), disabled], sort_keys=False
     )
     hass.config_entries.async_update_subentry(agent.entry, subentry, data=options)
+    # The tool change reloads this entry. Queue the remaining calls through
+    # its replacement, as a new request would, and keep the first durable job.
+    await hass.async_block_till_done()
+    agent = conversation.async_get_agent(hass, entry_id)
+    assert agent is not None and agent.ready_for_scheduled_actions
+    manager = hass.data[base.DOMAIN]["delayed_tool_manager"]
+    assert len(manager._records) == 1
     agent_config = importlib.import_module(
         f"custom_components.{base.DOMAIN}.agent_config"
     )
-    current = agent_config.configured_function_tools_from_data(options)
+    current = agent_config.configured_function_tools_from_data(agent.subentry.data)
     configured_disabled = next(
         tool for tool in current if tool["spec"]["name"] == disabled["spec"]["name"]
     )
