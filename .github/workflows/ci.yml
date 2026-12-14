@@ -518,6 +518,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/context.py \
             custom_components/extended_openai_conversation_responses/context_summary.py \
             custom_components/extended_openai_conversation_responses/context_summary_performance.py \
+            custom_components/extended_openai_conversation_responses/continuity.py \
             custom_components/extended_openai_conversation_responses/conversation_id_ownership.py \
             custom_components/extended_openai_conversation_responses/conversation_lifecycle.py \
             custom_components/extended_openai_conversation_responses/conversation_requests.py \
@@ -530,6 +531,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/exceptions.py \
             custom_components/extended_openai_conversation_responses/execution_arguments.py \
             custom_components/extended_openai_conversation_responses/execution_outcomes.py \
+            custom_components/extended_openai_conversation_responses/exposed_attributes.py \
             custom_components/extended_openai_conversation_responses/feature_status.py \
             custom_components/extended_openai_conversation_responses/frontend_assets.py \
             custom_components/extended_openai_conversation_responses/function_call_budget.py \
@@ -555,12 +557,14 @@ jobs:
             custom_components/extended_openai_conversation_responses/ha_chat_session_compat.py \
             custom_components/extended_openai_conversation_responses/ha_permissions.py \
             custom_components/extended_openai_conversation_responses/ha_tool_result_compat.py \
+            custom_components/extended_openai_conversation_responses/helpers.py \
             custom_components/extended_openai_conversation_responses/indirect_targets.py \
             custom_components/extended_openai_conversation_responses/intercom_panel.py \
             custom_components/extended_openai_conversation_responses/intercom_permissions.py \
             custom_components/extended_openai_conversation_responses/intercom_services.py \
             custom_components/extended_openai_conversation_responses/legacy_agent_alias.py \
             custom_components/extended_openai_conversation_responses/local_time.py \
+            custom_components/extended_openai_conversation_responses/management_browser.py \
             custom_components/extended_openai_conversation_responses/management_configuration_guidance.py \
             custom_components/extended_openai_conversation_responses/management_datetime.py \
             custom_components/extended_openai_conversation_responses/management_function_quarantine.py \
@@ -594,6 +598,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/provider_transport_logging.py \
             custom_components/extended_openai_conversation_responses/public_errors.py \
             custom_components/extended_openai_conversation_responses/record_timestamps.py \
+            custom_components/extended_openai_conversation_responses/regex_execution.py \
             custom_components/extended_openai_conversation_responses/request_context.py \
             custom_components/extended_openai_conversation_responses/request_diagnostics.py \
             custom_components/extended_openai_conversation_responses/request_origin.py \
@@ -610,6 +615,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/scope.py \
             custom_components/extended_openai_conversation_responses/script_lifecycle.py \
             custom_components/extended_openai_conversation_responses/script_payload.py \
+            custom_components/extended_openai_conversation_responses/script_structure.py \
             custom_components/extended_openai_conversation_responses/shortcut_policy.py \
             custom_components/extended_openai_conversation_responses/simple_request_rules.py \
             custom_components/extended_openai_conversation_responses/skill_availability.py \

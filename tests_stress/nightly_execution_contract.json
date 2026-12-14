@@ -2957,6 +2957,7 @@
     "tests_real_ha/test_targeted_history_and_prompt.py::test_device_prompt_renders_live_floors_only_for_visible_areas",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_device_prompt_uses_real_cold_ha_translation_and_units[en-Detected]",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_device_prompt_uses_real_cold_ha_translation_and_units[de-Erkannt]",
+    "tests_real_ha/test_targeted_history_and_prompt.py::test_prompt_does_not_mix_old_readings_with_new_units",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_history_visibility_rechecked_at_sdk_boundary[next_turn]",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_history_visibility_rechecked_at_sdk_boundary[projection]",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_recorder_withholds_completed_read_after_unexpose[False]",

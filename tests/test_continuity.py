@@ -576,17 +576,29 @@ async def test_retired_chat_id_is_ignored_until_native_session_cleanup() -> None
     manager.reset_all()
 
     async def resolve():
-        return await manager.async_resolve(
+        resolved = await manager.async_resolve(
             CONVERSATION_CONTINUITY_HA_DEFAULT,
             user_scope("alice", source="test"),
             None,
             session.conversation_id,
             30,
         )
+        await manager.async_release(resolved.key, resolved.claim_token)
+        return resolved
 
     assert (await resolve()).conversation_id is None
     assert (await resolve()).conversation_id is None
     session.async_cleanup()
+    assert (await resolve()).conversation_id == session.conversation_id
+
+    # A late cleanup for an older session must not reopen a reused ID.
+    older = ChatSession(session.conversation_id)
+    replacement = ChatSession(session.conversation_id)
+    await manager.async_retire_chat_session(older)
+    await manager.async_retire_chat_session(replacement)
+    older.async_cleanup()
+    assert (await resolve()).conversation_id is None
+    replacement.async_cleanup()
     assert (await resolve()).conversation_id == session.conversation_id
 
 

@@ -725,3 +725,25 @@ async def test_device_prompt_uses_real_cold_ha_translation_and_units(
         section.key == "exposed_entities_context"
         for section in _render_prompt(hass, options, exposed).sections
     )
+
+
+async def test_prompt_does_not_mix_old_readings_with_new_units(hass):
+    """A state can change while HA loads translations for the device prompt."""
+    sensor = "sensor.samples"
+    missing = "sensor.no_reading"
+    for entity_id, value in ((sensor, "25"), (missing, "NaN")):
+        hass.states.async_set(entity_id, value, {"unit_of_measurement": "°C"})
+        async_expose_entity(hass, conversation.DOMAIN, entity_id, True)
+    options = {
+        CONF_EXPOSED_ENTITIES_ENABLED: True,
+        CONF_CURRENT_DATETIME_ENABLED: False,
+    }
+    snapshot = get_exposed_entities(hass)
+    hass.states.async_set(sensor, "77", {"unit_of_measurement": "°F"})
+    await prompt.async_prepare_exposed_entity_context(hass, options, snapshot)
+    earlier = _render_prompt(hass, options, snapshot).text
+    assert "sensor.samples,,25," in earlier
+    assert "sensor.no_reading,,NaN," in earlier
+    assert "°F" not in earlier
+    fresh = _render_prompt(hass, options, get_exposed_entities(hass)).text
+    assert "sensor.samples,,77 °F," in fresh

@@ -52,3 +52,40 @@ async def test_cancelled_match_drains_worker_pipes_before_returning(monkeypatch)
     process.kill.assert_called_once()
     process.wait.assert_awaited_once()
     assert drained.is_set()
+
+
+async def test_cancellation_during_worker_failure_waits_for_reaping(monkeypatch):
+    """A late cancellation must neither abandon the worker nor report a timeout."""
+    waiting, release, reaped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def wait():
+        waiting.set()
+        await release.wait()
+        reaped.set()
+
+    process = Mock(
+        returncode=None,
+        communicate=AsyncMock(side_effect=TimeoutError),
+        wait=AsyncMock(side_effect=wait),
+    )
+    monkeypatch.setattr(
+        regex.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)
+    )
+    task = asyncio.create_task(
+        regex._async_communicate_with_regex_worker({"op": "match"})
+    )
+    try:
+        await asyncio.wait_for(waiting.wait(), 5)
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert reaped.is_set()
+        process.kill.assert_called_once()
+        process.wait.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

@@ -67,17 +67,15 @@ def test_standard_transport_errors_normalize_safely(
 @pytest.mark.parametrize(
     "failure", [TimeoutError("socket timed out"), httpx.ReadTimeout("private URL")]
 )
-async def test_authentication_probe_timeout_normalizes_before_config_callers(failure) -> None:
+async def test_authentication_probe_timeout_normalizes_before_config_callers(
+    failure,
+) -> None:
     """Raw timeout from the models probe should enter the OpenAIError-compatible path."""
     hass = SimpleNamespace(
-        async_add_executor_job=AsyncMock(
-            side_effect=[{}, failure]
-        )
+        async_add_executor_job=AsyncMock(side_effect=lambda job: job())
     )
-    client = SimpleNamespace(
-        platform_headers=MagicMock(return_value={}),
-        models=SimpleNamespace(list=MagicMock()),
-    )
+    client = MagicMock()
+    client.models.list.side_effect = failure
 
     with (
         patch(
@@ -88,16 +86,24 @@ async def test_authentication_probe_timeout_normalizes_before_config_callers(fai
             "custom_components.extended_openai_conversation_responses.helpers.get_async_client",
             return_value=MagicMock(),
         ),
-        pytest.raises(ProviderTransportError, match="timed out") as caught,
     ):
-        await get_authenticated_client(
-            hass=hass,
-            api_key="sk-test",
-            base_url=None,
-            api_version=None,
-            organization=None,
-            api_provider="openai",
-        )
+
+        async def probe(**options):
+            return await get_authenticated_client(
+                hass=hass,
+                api_key="sk-test",
+                base_url=None,
+                api_version=None,
+                organization=None,
+                api_provider="openai",
+                **options,
+            )
+
+        with pytest.raises(ProviderTransportError, match="timed out") as caught:
+            await probe()
+        # The same transport outage must not block local features on restart.
+        assert await probe(allow_transient_probe_failure=True) is client
+        assert client.models.list.call_count == 2
 
     assert caught.value.__cause__ is failure
     assert "private URL" not in str(caught.value)
