@@ -639,7 +639,7 @@ class TemporaryMemory:
                 {"records": [asdict(record) for record in self._records.values()]}
             ),
             self._restore_committed_state,
-            commit if on_commit is not None else self._remember_committed_state,
+            commit,
             self._async_reconcile_failed_save if reconcile_failure else None,
             self._invalidate_after_unreadable_store,
             record_execution=not housekeeping,

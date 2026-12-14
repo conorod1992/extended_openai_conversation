@@ -404,3 +404,35 @@ async def test_tolerant_agent_test_clean_and_collection_level_warning_paths(
     assert result.checks[-1].name == "Function Tools"
     assert result.checks[-1].status == "Warning"
     assert "configuration was quarantined" in result.checks[-1].message
+
+
+def test_voice_repair_preserves_both_invalid_model_values_and_quarantined_tools():
+    """Disabling a stale identity cannot silently normalize unrelated damage."""
+    data, valid, _ = _mixed_unknown_native_data()
+    data.update(voice_default_user_id="a" * 32, max_tokens="damaged")
+    original = deepcopy(data)
+    subentry = SimpleNamespace(data=data, title="Assistant")
+    issues = {}
+    updates = {"voice_default_user_id": ""}
+    raw, display = quarantine.merge_unchanged_function_configuration(
+        subentry, updates, repair_issues=issues
+    )
+    assert raw == {**original, **updates}
+    assert display[CONF_FUNCTION_TOOLS] == [valid]
+    assert "max_tokens" in issues
+    assert data == original
+
+
+def test_unrelated_damage_does_not_allow_a_second_invalid_edit():
+    """Reject the edited setting even when validation first found older damage."""
+    data, _, _ = _mixed_unknown_native_data()
+    data["prompt"] = ["unusable"]
+    original = deepcopy(data)
+    with pytest.raises(quarantine.AgentConfigError) as error:
+        quarantine.merge_unchanged_function_configuration(
+            SimpleNamespace(data=data, title="Assistant"),
+            {"conversation_timeout_minutes": -1},
+            repair_issues={},
+        )
+    assert error.value.field == "conversation_timeout_minutes"
+    assert data == original

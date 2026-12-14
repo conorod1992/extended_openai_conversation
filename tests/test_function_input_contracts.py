@@ -76,3 +76,21 @@ def test_malformed_reference_does_not_hide_a_second_delay_reference(reference):
         {"allOf": [{"$ref": "#/properties/delay"}, {"$ref": reference}]}
     )
     assert not _references_legacy_delay({"$ref": reference})
+
+
+def test_missing_legacy_creator_list_grants_no_selected_accounts():
+    """A selected policy in an older complete document must not invent owners."""
+    from custom_components.extended_openai_conversation_responses.agent_config import (
+        agent_config_defaults,
+    )
+    from custom_components.extended_openai_conversation_responses.shortcut_policy import (
+        shortcut_creator_ids,
+    )
+
+    legacy = agent_config_defaults()
+    legacy.update(shortcut_creation="selected", shortcut_creation_mode="on_request")
+    del legacy["shortcut_creators"]
+    normalized = normalize_agent_config(legacy, apply_defaults=False)
+    assert "shortcut_creators" not in normalized
+    assert not shortcut_creator_ids(normalized)
+    assert not shortcut_creator_ids(normalize_agent_config(normalized))

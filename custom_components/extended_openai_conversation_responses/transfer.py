@@ -51,6 +51,7 @@ from .function_yaml import decoded_function_fields
 from .guest_mode import GuestModeManager, GuestModeSchedule, async_get_guest_mode
 from .knowledge import KnowledgeSource, async_get_knowledge
 from .memory import ANONYMOUS_USER_ID, MemoryRecord, PersistentMemory, async_get_memory
+from .mutation_outcomes import after_confirmed_mutation
 from .private_backup import (
     PRIVATE_BACKUP_VERSION,
     PRIVATE_TRANSFER_VERSION,
@@ -2283,9 +2284,13 @@ async def async_restore_transfer(
             provider_connection is not None
             and entry.state is not ConfigEntryState.LOADED
         ):
-            request_provider_reload_after_update(
-                hass, entry, entry.state, changed=True, retry_unchanged=True
-            )
+            with after_confirmed_mutation(
+                "The provider connection was restored, but Home Assistant could not "
+                "schedule a reload. Reload the integration before using it."
+            ):
+                request_provider_reload_after_update(
+                    hass, entry, entry.state, changed=True, retry_unchanged=True
+                )
 
     gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
     return await _async_run_exclusive_operation(

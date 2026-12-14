@@ -187,24 +187,37 @@ async def async_saved_configuration(
     title: str | None = None,
 ) -> AsyncIterator[bool]:
     """Own retention after a successful save, even if building its receipt fails."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from .mutation_outcomes import mark_mutation_failure
     from .shortcut_policy import shortcut_configuration_key
     from .usage import async_finish_usage_retention_write
 
-    async def write() -> bool:
-        return update_configuration_subentry(
+    async def write() -> tuple[bool, Mapping[str, Any], str]:
+        live = update_configuration_subentry(
             hass, entry, subentry, data=data, title=title
         )
+        return live, subentry.data, subentry.title
 
     if shortcut_configuration_key(subentry.data) == shortcut_configuration_key(data):
-        live_update, cancellation = await write(), None
+        saved, cancellation = await write(), None
     else:
-        live_update, cancellation = await _observe_verified_write(
+        saved, cancellation = await _observe_verified_write(
             hass, entry, subentry, write, requested_title=title
         )
 
-    # Prepare the revision against the committed configuration before the
-    # next await. A failed or rolled-back write never reaches retention.
+    # Core can rename an entity or the assistant after verification. Never
+    # cache an old response and revision against a newer HA configuration.
+    live_update, saved_data, saved_title = saved
     try:
+        if subentry.data is not saved_data or subentry.title != saved_title:
+            raise mark_mutation_failure(
+                HomeAssistantError(
+                    "Configuration was saved, but changed again. Reload the latest "
+                    "settings before editing."
+                ),
+                "committed",
+            )
         yield live_update
     finally:
         await async_finish_usage_retention_write(

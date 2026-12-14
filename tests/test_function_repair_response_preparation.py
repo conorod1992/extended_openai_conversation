@@ -497,11 +497,15 @@ async def test_repair_reply_failure_reports_commit_without_replaying(
     before = repair.repair_revision(subentry)
     with monkeypatch.context() as patch:
         patch.setattr(
-            function_yaml, "management_function_response",
+            function_yaml,
+            "management_function_response",
             Mock(side_effect=TypeError("PRIVATE-REPAIR-DETAIL")),
         )
         response = await send(
-            function_agent, action, section="function_repair", **operation(action, edited)
+            function_agent,
+            action,
+            section="function_repair",
+            **operation(action, edited),
         )
     response.send_result.assert_not_called()
     _, code, message = response.send_error.call_args.args
@@ -509,7 +513,8 @@ async def test_repair_reply_failure_reports_commit_without_replaying(
     assert "PRIVATE-REPAIR-DETAIL" not in message + caplog.text
     assert_saved(action, subentry)
     assert hass.config_entries.async_update_subentry.call_count == 1
-    assert (revision := repair.repair_revision(subentry)) != before
+    revision = repair.repair_revision(subentry)
+    assert revision != before
     await next_saved_action(function_agent, revision)
 
 
@@ -528,7 +533,9 @@ async def test_repair_reply_failure_cannot_promote_a_read_or_rejection(
     repair_candidate(function_agent)
     before = deepcopy(subentry.data)
     monkeypatch.setattr(
-        function_yaml, "management_function_response", Mock(side_effect=TypeError("reply"))
+        function_yaml,
+        "management_function_response",
+        Mock(side_effect=TypeError("reply")),
     )
     with pytest.raises(TypeError, match="reply"):
         await send(function_agent, action, section="function_repair", config=config)
@@ -547,3 +554,29 @@ async def test_repair_boolean_is_not_a_function_index(function_agent, action, in
     assert "index" in rejected.send_error.call_args.args[2]
     assert subentry.data == before
     hass.config_entries.async_update_subentry.assert_not_called()
+
+
+async def test_deleted_quarantined_tool_stays_deleted_if_cache_seeding_fails(
+    function_agent, monkeypatch, caplog
+):
+    """The next editor must use the persisted revision after an optional cache fault."""
+    hass, _, subentry, *_ = function_agent
+    edited = repair_candidate(function_agent)
+    cache = Mock(side_effect=ValueError("PRIVATE-REPAIR-CACHE"))
+    with monkeypatch.context() as fault:
+        fault.setattr(repair, "seed_saved_repair_state", cache)
+        saved = await send(
+            function_agent,
+            "delete_one",
+            section="function_repair",
+            **operation("delete_one", edited),
+        )
+    cache.assert_called_once()
+    saved.send_error.assert_not_called()
+    assert_saved("delete_one", subentry)
+    assert "PRIVATE-REPAIR-CACHE" not in caplog.text
+    assert hass.config_entries.async_update_subentry.call_count == 1
+    await next_saved_action(
+        function_agent, saved.send_result.call_args.args[1]["revision"]
+    )
+    assert len(yaml.safe_load(subentry.data["functions"])) == 1

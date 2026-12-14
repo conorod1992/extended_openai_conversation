@@ -161,8 +161,12 @@ async def test_usage_rollback_snapshot_requires_a_durable_manager():
 async def test_reinspection_keeps_validated_private_journal_fields_opaque():
     """Journal recovery may revisit a source with already decoded private fields."""
     source = DecodedPrivateDocument(private_document())
-    prepared = await backup.async_inspect_backup(source, "restored", private_journal=True)
-    again = await backup.async_inspect_backup(prepared, "restored", private_journal=True)
+    prepared = await backup.async_inspect_backup(
+        source, "restored", private_journal=True
+    )
+    again = await backup.async_inspect_backup(
+        prepared, "restored", private_journal=True
+    )
     assert again is prepared
     assert again.config == source["agent"]["config"]
     assert [rule["id"] for rule in again.request_rules["rules"]] == ["good-night"]

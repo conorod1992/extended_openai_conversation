@@ -10,6 +10,7 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     backup,
     conversation_archive as archive,
+    knowledge,
     memory,
     restore_recovery as recovery,
     storage_repairs,
@@ -52,18 +53,24 @@ def native_store(hass, owner, kind):
     identity = (hass, entry.entry_id, agent.subentry_id)
     if kind == "archive":
         return archive.HomeAssistantArchiveStorage(*identity)._metadata
+    if kind == "knowledge":
+        return knowledge.HomeAssistantKnowledgeStorage(*identity)._store
     return memory.HomeAssistantMemoryStorage(*identity)._store
 
 
 async def open_store(hass, owner, kind):
     entry, agent = owner
-    get = archive.async_get_archive if kind == "archive" else memory.async_get_memory
+    get = {
+        "archive": archive.async_get_archive,
+        "knowledge": knowledge.async_get_knowledge,
+        "memory": memory.async_get_memory,
+    }[kind]
     return await get(hass, entry.entry_id, agent.subentry_id)
 
 
 async def write_damage(hass, owner, kind):
     store = native_store(hass, owner, kind)
-    field = "sessions" if kind == "archive" else "memories"
+    field = {"archive": "sessions", "knowledge": "sources", "memory": "memories"}[kind]
     await store.async_save(
         {field: [{"broken": True}], **({"partitions": []} if kind == "archive" else {})}
     )
@@ -189,9 +196,16 @@ async def test_failed_registry_updates_preserve_restore_quarantine_and_recovery(
     assert private not in caplog.text
 
 
-@pytest.mark.parametrize("kind", ["archive", "memory"])
 @pytest.mark.parametrize(
-    "fault", ["before_write", "lost_ack", "cancel", "failed_readback"]
+    ("fault", "kind"),
+    [
+        (fault, kind)
+        for fault in ("before_write", "lost_ack", "cancel", "failed_readback")
+        for kind in ("archive", "memory")
+    ]
+    # The other Knowledge cases use a retained source in
+    # test_corrupt_subsystem_store_startup_isolation.
+    + [("before_write", "knowledge"), ("failed_readback", "knowledge")],
 )
 async def test_repair_issue_follows_verified_generation_through_interruption(
     hass, owner, monkeypatch, kind, fault
@@ -466,3 +480,222 @@ async def test_repairs_cleanup_outage_does_not_skip_other_deleted_assistants(
     assert all(issue(hass, (entry, agent), "memory") is None for agent in agents)
     assert entry.entry_id not in hass.data[agent_deletion.KNOWN_AGENTS]
     assert "PRIVATE-REPAIR-CLEANUP" not in caplog.text
+
+
+async def test_failed_provider_reload_scheduling_reports_committed_restore(
+    hass, owner, monkeypatch
+):
+    """An unloaded entry still has a durable new provider if HA cannot schedule setup."""
+    from custom_components.extended_openai_conversation_responses import transfer
+    from homeassistant.exceptions import HomeAssistantError
+
+    entry, agent = owner
+    before = dict(entry.data)
+    connection = {**before, "api_key": "test-provider-replacement"}
+    snapshot = await backup.async_collect_backup_snapshot(hass, entry, agent)
+    snapshot["provider_connection"] = connection
+    document = backup.finalize_backup_snapshot(snapshot)["document"]
+    schedule = Mock(side_effect=RuntimeError("PRIVATE-SCHEDULER-DETAIL"))
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", schedule)
+    with pytest.raises(HomeAssistantError) as error:
+        await transfer.async_restore_transfer(
+            hass,
+            entry,
+            agent,
+            document,
+            sections=[transfer.SECTION_CONFIGURATION],
+            provider_connection=connection,
+            expected_provider_data=before,
+        )
+    schedule.assert_called_once_with(entry.entry_id)
+    assert mutation_failure(error.value).outcome == "committed"
+    assert "PRIVATE-SCHEDULER-DETAIL" not in str(error.value)
+    assert entry.data == connection
+    journal = recovery._journal_store(hass, entry.entry_id, agent.subentry_id)
+    assert await journal.async_load() is None
+    store = hass.config_entries._store
+    fresh = await Store(
+        hass, store.version, store.key, minor_version=store.minor_version
+    ).async_load()
+    persisted = next(
+        item for item in fresh["entries"] if item["entry_id"] == entry.entry_id
+    )
+    assert persisted["data"] == connection
+
+
+async def test_two_assistants_removing_functions_do_not_wait_on_each_other(
+    hass, monkeypatch
+):
+    """Both saves need an exclusive local write and a peer Rule dependency check."""
+    from custom_components.extended_openai_conversation_responses import (
+        management_ui as ui,
+    )
+    from homeassistant.exceptions import HomeAssistantError
+    from tests_real_ha.test_live_subentry_removal import _entry as multiple_agents
+
+    entry = multiple_agents()
+    entry.add_to_hass(hass)
+    agents = [
+        item
+        for item in entry.subentries.values()
+        if item.subentry_type == "conversation"
+    ]
+    initial = [dict(agent.data) for agent in agents]
+    admin = await hass.auth.async_create_user("Admin", group_ids=["system-admin"])
+    dependencies = ui._async_validate_configuration_dependencies
+    readers = asyncio.Barrier(2)
+    admitted = set()
+
+    async def overlap(hass, entry, agent, *args, **kwargs):
+        gate = get_agent_maintenance_gate(hass, entry.entry_id, agent.subentry_id)
+        assert gate.owns_exclusive()
+        admitted.add(agent.subentry_id)
+        await readers.wait()
+        await dependencies(hass, entry, agent, *args, **kwargs)
+
+    async def save(agent):
+        return await ui.async_management_command(
+            hass,
+            admin.id,
+            True,
+            {
+                "entry_id": entry.entry_id,
+                "subentry_id": agent.subentry_id,
+                "section": "configuration",
+                "action": "save",
+                "revision": ui.persisted_config_projection(agent).revision,
+                "config": {
+                    "functions": "[]",
+                    "function_groups": [],
+                    "shortcut_creation": "off",
+                },
+            },
+        )
+
+    with monkeypatch.context() as barrier:
+        barrier.setattr(ui, "_async_validate_configuration_dependencies", overlap)
+        results = await asyncio.wait_for(
+            asyncio.gather(*(save(agent) for agent in agents), return_exceptions=True),
+            5,
+        )
+    assert admitted == {agent.subentry_id for agent in agents}
+    assert any(isinstance(result, HomeAssistantError) for result in results)
+    for agent, original, result in zip(agents, initial, results, strict=True):
+        get_agent_maintenance_gate(
+            hass, entry.entry_id, agent.subentry_id
+        ).require_idle()
+        if isinstance(result, HomeAssistantError):
+            assert "maintenance" in str(result).lower()
+            assert agent.data == original
+            result = await save(agent)
+        assert result["valid"]
+        assert result["config"]["functions"] == []
+
+
+async def test_restart_reclaims_only_orphaned_assistant_repairs(hass, monkeypatch):
+    """The last private file can disappear before HA records issue removal."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.extended_openai_conversation_responses import agent_deletion
+    from homeassistant.config_entries import ConfigEntryDisabler
+    from tests_real_ha.test_live_subentry_removal import _subentry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Disabled provider",
+        disabled_by=ConfigEntryDisabler.USER,
+        subentries_data=[
+            _subentry("conversation", "A"),
+            _subentry("conversation", "B"),
+        ],
+    )
+    entry.add_to_hass(hass)
+    removed, kept = entry.subentries.values()
+    # Construct inside real_store_io so the registry uses the native adapter.
+    registry = ir.IssueRegistry(hass)
+    monkeypatch.setattr(ir, "async_get", lambda _hass: registry)
+    for agent in (removed, kept):
+        storage_repairs.set_storage_repair(
+            hass, entry.entry_id, agent.subentry_id, "archive", True
+        )
+    unrelated = (
+        f"storage_repair_archive_external_{entry.entry_id}_{removed.subentry_id}"
+    )
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        unrelated,
+        is_fixable=False,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="future_check",
+    )
+    retired = f"retired_model_{entry.entry_id}_{removed.subentry_id}"
+    for domain in (DOMAIN, "unrelated_integration"):
+        ir.async_create_issue(
+            hass,
+            domain,
+            retired,
+            is_fixable=False,
+            is_persistent=True,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="retired_model",
+        )
+    await registry._store.async_save(registry._data_to_save())
+    assert hass.config_entries.async_remove_subentry(entry, removed.subentry_id)
+    await hass.async_block_till_done()
+    hass.data.pop(agent_deletion.KNOWN_AGENTS, None)
+    # Reopen the last saved registry, without EOAI's in-memory retry list.
+    fresh = ir.IssueRegistry(hass)
+    await fresh.async_load(load_empty=False)
+    monkeypatch.setattr(ir, "async_get", lambda _hass: fresh)
+    assert fresh.async_get_issue(DOMAIN, unrelated) is not None
+    assert issue(hass, (entry, removed), "archive") is not None
+    await agent_deletion.async_reconcile_agent_storage(hass)
+    assert issue(hass, (entry, removed), "archive") is None
+    assert issue(hass, (entry, kept), "archive") is not None
+    assert fresh.async_get_issue(DOMAIN, unrelated) is not None
+    assert fresh.async_get_issue(DOMAIN, retired) is None
+    assert fresh.async_get_issue("unrelated_integration", retired) is not None
+
+    await fresh._store.async_save(fresh._data_to_save())
+    reopened = ir.IssueRegistry(hass)
+    await reopened.async_load(load_empty=False)
+    assert set(reopened.issues) == set(fresh.issues)
+
+
+async def test_deleted_owner_retains_repair_until_shared_provider_is_settled(hass):
+    """Removing a subentry cannot prove its shared restore journal is safe to retire."""
+    from custom_components.extended_openai_conversation_responses import agent_deletion
+    from custom_components.extended_openai_conversation_responses.provider_credentials import (
+        require_provider_restore_complete,
+    )
+    from homeassistant.exceptions import HomeAssistantError
+    from tests_real_ha.test_live_subentry_removal import _entry as multiple_agents
+
+    entry = multiple_agents()
+    entry.add_to_hass(hass)
+    agent = next(iter(entry.subentries.values()))
+    key = entry.entry_id, agent.subentry_id
+    store = recovery._journal_store(hass, *key)
+    await store.async_save({"damaged": True})
+    with pytest.raises(backup.BackupError, match="scope"):
+        await recovery.async_recover_pending_restore(hass, entry, agent)
+    assert issue(hass, (entry, agent), "restore") is not None
+
+    assert hass.config_entries.async_remove_subentry(entry, agent.subentry_id)
+    await hass.async_block_till_done()
+    await agent_deletion.async_reconcile_with_retry(hass)
+    with pytest.raises(HomeAssistantError, match="shared provider connection"):
+        require_provider_restore_complete(hass, entry.entry_id)
+    assert agent.subentry_id in hass.data[agent_deletion.KNOWN_AGENTS][entry.entry_id]
+    assert await store.async_load() == {"damaged": True}
+    pending_warning = issue(hass, (entry, agent), "restore")
+
+    # Simulate the operator moving the unreadable journal out of HA storage.
+    await store.async_remove()
+    await agent_deletion.async_reconcile_with_retry(hass)
+    require_provider_restore_complete(hass, entry.entry_id)
+    assert get_agent_maintenance_gate(hass, *key).deleted
+    assert pending_warning is not None
+    assert issue(hass, (entry, agent), "restore") is None

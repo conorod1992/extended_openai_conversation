@@ -103,3 +103,29 @@ def test_fragment_budget_evicts_old_spans_and_masks_pending_chain(monkeypatch):
     assert redactor.redact(fragments[2])[0]
     assert expired["delta"] == "p"
     assert [fragment["delta"] for fragment in fragments] == ["*"] * 3
+
+
+def test_pre_redacted_unindexed_fragment_cannot_reset_an_indexed_tool_lane():
+    """Keep the original split-secret mask active across an unattributed marker."""
+    from custom_components.extended_openai_conversation_responses.secret_redaction import (
+        DEBUG_REDACTED_CREDENTIAL,
+    )
+
+    redactor = StreamCredentialRedactor(("private-token",))
+
+    def event(value, *, indexed=True):
+        tool = {"function": {"arguments": value}}
+        if indexed:
+            tool["index"] = 0
+        return {"choices": [{"index": 0, "delta": {"tool_calls": [tool]}}]}, tool[
+            "function"
+        ]
+
+    first, earlier = event("private-")
+    marker, unknown = event(DEBUG_REDACTED_CREDENTIAL, indexed=False)
+    last, later = event("token")
+    assert redactor.redact(first) == (False, 0, 0)
+    assert redactor.redact(marker) == (False, 0, 0)
+    assert redactor.redact(last)[0]
+    assert unknown["arguments"] == DEBUG_REDACTED_CREDENTIAL
+    assert earlier["arguments"] == later["arguments"] == "*"

@@ -599,7 +599,11 @@ async def test_admitted_restore_settles_reload_outside_lease_despite_cancellatio
 @pytest.mark.parametrize(
     ("section", "action", "options"),
     [
-        ("function_repair", "configuration_save", {"config": {"shortcut_creation": "anyone"}}),
+        (
+            "function_repair",
+            "configuration_save",
+            {"config": {"shortcut_creation": "anyone"}},
+        ),
         ("configuration", "save", {"config": {"shortcut_creation": "anyone"}}),
         ("configuration", "import", {}),
         ("tools", "upgrade_timing", {}),
@@ -619,3 +623,35 @@ async def test_exclusive_management_operations_cannot_bypass_quarantine(
     gate.recovery_required = False
     async with agent_maintenance.management_command_lease(hass, message):
         assert gate.owns_exclusive()
+
+
+async def test_dependency_reader_cannot_queue_behind_a_waiting_peer_writer():
+    """A pending writer can itself be waiting for our current reader to drain."""
+    gate = AgentMaintenanceGate()
+    writer_entered = asyncio.Event()
+
+    async def dependency_check():
+        async with gate.shared(wait_for_writer=False):
+            return True
+
+    async with gate.shared():
+        writer = asyncio.create_task(
+            _enter_writer(gate, writer_entered), context=Context()
+        )
+        try:
+            await asyncio.sleep(0)
+            assert not writer_entered.is_set()
+            peer = asyncio.create_task(dependency_check(), context=Context())
+            with pytest.raises(
+                agent_maintenance.HomeAssistantError, match="maintenance"
+            ):
+                await asyncio.wait_for(peer, 2)
+            # Work already covered by this reader may finish, as usual.
+            assert await asyncio.wait_for(dependency_check(), 2)
+        except BaseException:
+            writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
+            raise
+    await asyncio.wait_for(writer, 2)
+    assert writer_entered.is_set()
+    assert await dependency_check()

@@ -385,10 +385,18 @@ async def test_import_into_new_assistant_does_not_prune_selected_source(
 )
 @pytest.mark.parametrize("fail_verify", [False, True])
 async def test_cancelled_permission_write_finishes_only_committed_retention(
-    hass, management_agent, management_message, monkeypatch, section, action, fail_verify
+    hass,
+    management_agent,
+    management_message,
+    monkeypatch,
+    section,
+    action,
+    fail_verify,
 ):
     """Cancellation during permission verification cannot skip a saved privacy change."""
-    from custom_components.extended_openai_conversation_responses import restore_recovery
+    from custom_components.extended_openai_conversation_responses import (
+        restore_recovery,
+    )
 
     entry, agent = management_agent
     entry.state = ConfigEntryState.NOT_LOADED
@@ -409,20 +417,29 @@ async def test_cancelled_permission_write_finishes_only_committed_retention(
     hass.data[usage._USAGE_MANAGERS] = {(entry.entry_id, agent.subentry_id): manager}
     monkeypatch.setattr(usage, "_register_usage_maintenance", lambda *_: None)
     monkeypatch.setattr(
-        ui, "async_get_request_rules",
-        AsyncMock(return_value=SimpleNamespace(
-            snapshot=lambda: {"rules": []},
-            revision=lambda: "rules-0",
-            async_backup_data=AsyncMock(return_value={"rules": []}),
-        )),
+        ui,
+        "async_get_request_rules",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                snapshot=lambda: {"rules": []},
+                revision=lambda: "rules-0",
+                async_backup_data=AsyncMock(return_value={"rules": []}),
+            )
+        ),
     )
-    updates = {"shortcut_creation": "anyone", "shortcut_creation_mode": "on_request", field: 0}
+    updates = {
+        "shortcut_creation": "anyone",
+        "shortcut_creation_mode": "on_request",
+        field: 0,
+    }
     if action == "import":
         document = historical_shareable_export("configuration")
         document["config"].update(updates)
         payload = {
-            "document": json.dumps(document), "mode": "current",
-            "confirm": True, "confirm_retention": True,
+            "document": json.dumps(document),
+            "mode": "current",
+            "confirm": True,
+            "confirm_retention": True,
         }
     else:
         payload = {"config": updates}
@@ -437,9 +454,14 @@ async def test_cancelled_permission_write_finishes_only_committed_retention(
 
     monkeypatch.setattr(restore_recovery, "async_persist_config_entries", verify)
     request = management_message(
-        section, action, revision=ui.persisted_config_projection(agent).revision, **payload
+        section,
+        action,
+        revision=ui.persisted_config_projection(agent).revision,
+        **payload,
     )
-    task = asyncio.create_task(ui.async_management_command(hass, "admin", True, request))
+    task = asyncio.create_task(
+        ui.async_management_command(hass, "admin", True, request)
+    )
     try:
         await asyncio.wait_for(entered.wait(), 3)
         task.cancel()
@@ -447,7 +469,9 @@ async def test_cancelled_permission_write_finishes_only_committed_retention(
         assert not task.done()
         assert len(manager._detail_storage.data["requests"]) == 1
         finish.set()
-        with pytest.raises(HomeAssistantError if fail_verify else asyncio.CancelledError):
+        with pytest.raises(
+            HomeAssistantError if fail_verify else asyncio.CancelledError
+        ):
             await task
     finally:
         finish.set()
@@ -472,26 +496,31 @@ async def test_failed_revision_receipt_does_not_skip_retention(
     entry.state = ConfigEntryState.NOT_LOADED
     field = "usage_request_retention_days"
     monkeypatch.setattr(
-        ui, "async_get_request_rules",
-        AsyncMock(return_value=SimpleNamespace(
-            snapshot=lambda: {"rules": []},
-            revision=lambda: "rules-0",
-            async_backup_data=AsyncMock(return_value={"rules": []}),
-        )),
+        ui,
+        "async_get_request_rules",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                snapshot=lambda: {"rules": []},
+                revision=lambda: "rules-0",
+                async_backup_data=AsyncMock(return_value={"rules": []}),
+            )
+        ),
     )
     if route == "function_repair":
         _, broken = _repairable_agent()
         agent.data = {**agent.data, **broken.data}
-        request = management_message(
-            route, "configuration_save", config={field: 0}
-        )
+        request = management_message(route, "configuration_save", config={field: 0})
         writer, expected = repair, "eoai_mutation_uncertain"
     else:
         document = historical_shareable_export("configuration")
         document["config"][field] = 0
         request = management_message(
-            "configuration", "import", document=json.dumps(document),
-            mode="current", confirm=True, confirm_retention=True,
+            "configuration",
+            "import",
+            document=json.dumps(document),
+            mode="current",
+            confirm=True,
+            confirm_retention=True,
         )
         writer, expected = ui, "eoai_mutation_committed"
     agent.data = {**agent.data, field: 30}
@@ -499,7 +528,9 @@ async def test_failed_revision_receipt_does_not_skip_retention(
     prune = AsyncMock()
     monkeypatch.setattr(usage, "async_apply_usage_retention", prune)
     monkeypatch.setattr(
-        writer, "saved_agent_config_revision", Mock(side_effect=RuntimeError("PRIVATE-REVISION"))
+        writer,
+        "saved_agent_config_revision",
+        Mock(side_effect=RuntimeError("PRIVATE-REVISION")),
     )
     with pytest.raises(HomeAssistantError) as failure:
         await ui.async_management_command(hass, "admin", True, request)

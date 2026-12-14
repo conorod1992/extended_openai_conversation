@@ -260,3 +260,32 @@ def test_group_quarantine_preserves_only_unambiguous_independent_tools():
         "independent",
     }
     assert conflicting["functions"] == ["other"]
+
+
+def test_unnamed_damage_cannot_release_a_restricted_tool_from_its_invalid_group():
+    """Unidentifiable damage cannot justify dropping a real group restriction."""
+    from custom_components.extended_openai_conversation_responses.function_groups import (
+        assemble_function_tools,
+    )
+
+    protected = _phone_tool(min_length=1)
+    protected["spec"]["name"] = "protected"
+    independent = _phone_tool(min_length=1)
+    independent["spec"]["name"] = "independent"
+    source = {"functions": yaml.safe_dump([protected, {"spec": {}}, independent])}
+    tools = quarantine._runtime_configured_function_tools(source)
+    raw_groups = [
+        {
+            "id": "restricted",
+            "name": "Restricted",
+            "description": "Incomplete saved group",
+            "loading_mode": "always",
+            "functions": ["protected", "missing_name"],
+        }
+    ]
+    groups = quarantine._runtime_validate_function_groups(
+        raw_groups, tools, options=source
+    )
+    active = assemble_function_tools(tools, groups, set()).tools
+    assert [tool["spec"]["name"] for tool in active] == ["independent"]
+    assert raw_groups[0]["functions"] == ["protected", "missing_name"]

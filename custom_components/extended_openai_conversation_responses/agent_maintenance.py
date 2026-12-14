@@ -133,7 +133,9 @@ class AgentMaintenanceGate:
             self._recovery_owner = previous
 
     @asynccontextmanager
-    async def shared(self, *, maintenance: bool = False) -> AsyncIterator[None]:
+    async def shared(
+        self, *, maintenance: bool = False, wait_for_writer: bool = True
+    ) -> AsyncIterator[None]:
         """Enter ordinary agent work, preserving a logical lease across child tasks."""
         self.require_available()
         if maintenance and self.owns_exclusive():
@@ -150,6 +152,13 @@ class AgentMaintenanceGate:
                 # logical request so a waiting writer cannot deadlock on its parent.
                 self._reader_depth[owner] = depth + 1
             else:
+                if not wait_for_writer and (
+                    self._writer_active or self._waiting_writers
+                ):
+                    raise HomeAssistantError(
+                        "Another assistant has pending maintenance. Wait for it to "
+                        "finish and try again."
+                    )
                 await self._condition.wait_for(
                     lambda: not self._writer_active and self._waiting_writers == 0
                 )

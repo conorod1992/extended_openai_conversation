@@ -177,7 +177,10 @@ async def test_storage_cancellation_rolls_back_before_exposing_a_grant(
     async with gate.exclusive():
         with pytest.raises(asyncio.CancelledError):
             async with updates.async_saved_configuration(
-                hass, entry, subentry, data={"shortcut_creation": "anyone"},
+                hass,
+                entry,
+                subentry,
+                data={"shortcut_creation": "anyone"},
                 updated_fields={"shortcut_creation"},
             ):
                 pytest.fail("A failed write cannot produce a receipt")
