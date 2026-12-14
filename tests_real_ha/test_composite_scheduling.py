@@ -491,14 +491,21 @@ async def test_legacy_job_keeps_id_time_and_workflow_after_opt_in(
     [
         _LIVE_SELECTOR,
         "{{ range(90000) | list }}",
-        "{{ 'a' * 1000000000 }}",
+        # HA compiles legacy templates and Jinja folds this into a literal.
+        # Exceed the prepared value budget without allocating a gigabyte.
+        "{{ 'a' * 10000 }}",
         "{{ (" + "'a'" * 1024 + ") }}",
     ],
     ids=["live-state", "loop-helper", "multiplication", "template-size"],
 )
-def test_unsafe_preparation_is_rejected_without_rendering(source):
+def test_unsafe_preparation_is_rejected_without_rendering(source, monkeypatch):
     legacy = _tool(source, mode=None)
     validate_function_tools([legacy])
+
+    def reject_compilation(self):
+        pytest.fail("Unsafe preparation reached the HA template compiler")
+
+    monkeypatch.setattr(Template, "ensure_valid", reject_compilation)
     assert composite_scheduling_preview(legacy)["suggested_mode"] == "deferred"
     with pytest.raises(AgentConfigError, match="Preparation template"):
         validate_function_tools([_tool(source)])
