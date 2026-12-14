@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -934,7 +934,7 @@ def _validate_number_constraints(
     name: str, value: int | float, schema: Mapping[str, Any]
 ) -> None:
     """Validate numeric JSON-schema bounds."""
-    checks = (
+    checks: tuple[tuple[str, Callable[[int | float, int | float], bool], str], ...] = (
         ("minimum", lambda actual, limit: actual >= limit, "at least"),
         ("maximum", lambda actual, limit: actual <= limit, "at most"),
         ("exclusiveMinimum", lambda actual, limit: actual > limit, "greater than"),

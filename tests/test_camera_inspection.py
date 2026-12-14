@@ -40,6 +40,7 @@ from custom_components.extended_openai_conversation_responses.ha_permissions imp
 )
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     make_tool_result_content,
+    tool_result_data,
 )
 from homeassistant.components import camera, conversation
 from homeassistant.components.http.const import KEY_HASS_USER
@@ -964,7 +965,7 @@ async def test_interrupted_capture_closes_call_before_propagating(
     acquire.assert_awaited_once()
     create.assert_awaited_once()
     results = [
-        c.tool_result
+        tool_result_data(c)
         for c in chat.content
         if getattr(c, "tool_call_id", None) == "inspect"
     ]
