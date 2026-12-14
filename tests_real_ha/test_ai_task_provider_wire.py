@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,7 +31,12 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.script import Script
 from tests.strict_provider_contract import validate_request
 from tests_real_ha.test_acceptance_lifecycle import _make_entry
-from tests_real_ha.test_ai_task_runtime import CallerAPI, ContextProbeTool, _entry
+from tests_real_ha.test_ai_task_runtime import (
+    CallerAPI,
+    ContextProbeTool,
+    _entry,
+    _task_context,
+)
 from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_text,
     _chat_sse_tool_call,
@@ -45,13 +49,6 @@ from tests_real_ha.test_provider_wire_e2e import (
 )
 
 MODES = (API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES)
-
-
-def _task_context(context: Context) -> dict[str, Context]:
-    """HA 2026.7 creates an AI Task without a caller context parameter."""
-    if "context" in inspect.signature(ai_task.async_generate_data).parameters:
-        return {"context": context}
-    return {}
 
 
 @pytest.mark.parametrize("mode", MODES)
