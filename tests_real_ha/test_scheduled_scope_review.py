@@ -15,6 +15,7 @@ from custom_components.extended_openai_conversation_responses import (
 )
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
+    CONF_FUNCTION_TOOLS,
     DEFAULT_CONF_FUNCTION_TOOLS,
 )
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
@@ -111,7 +112,19 @@ async def test_fixed_group_refusal_at_admission_and_for_existing_jobs(
     assert not await manager._async_execute_due(record.call_id)
 
 
-@pytest.mark.parametrize("revoke", ["previous_read", "write_preparation", "none"])
+@pytest.mark.parametrize(
+    "revoke",
+    [
+        "previous_read",
+        "write_preparation",
+        "guest_during_read",
+        "guest_before_write",
+        "tool_removed",
+        "registration_retired",
+        "unrelated_edit",
+        "none",
+    ],
+)
 async def test_deferred_rest_rechecks_origin_before_each_submission(
     hass, aioclient_mock, freezer, monkeypatch, real_store_io, revoke
 ):
@@ -127,18 +140,26 @@ async def test_deferred_rest_rechecks_origin_before_each_submission(
             deepcopy(_REST_TOOL["function"]),
         ],
     }
-    _, manager, record, caller, _ = await _schedule(hass, tool, {})
+    agent, manager, record, caller, _ = await _schedule(hass, tool, {})
     entered, release = asyncio.Event(), asyncio.Event()
     update = web._private_rest_update
 
     async def read(method, url, _data):
-        if revoke == "previous_read":
+        if revoke in {
+            "previous_read",
+            "guest_during_read",
+            "tool_removed",
+            "registration_retired",
+            "unrelated_edit",
+        }:
             entered.set()
             await release.wait()
         return AiohttpClientMockResponse(method=method, url=url, status=204)
 
     async def pause(data, **kwargs):
-        if str(data._resource) == write_url and revoke == "write_preparation":
+        if str(data._resource) == write_url and revoke in {
+            "write_preparation", "guest_before_write"
+        }:
             entered.set()
             await release.wait()
         await update(data, **kwargs)
@@ -160,11 +181,31 @@ async def test_deferred_rest_rechecks_origin_before_each_submission(
                     "Scheduled Action did not reach the REST boundary"
                 )
                 assert aioclient_mock.call_count == 1
-                await hass.auth.async_update_user(caller, is_active=False)
+                if revoke in {"guest_during_read", "guest_before_write"}:
+                    await agent._guest_mode.async_update_trusted(indefinite=True)
+                elif revoke == "tool_removed":
+                    hass.config_entries.async_update_subentry(
+                        agent.entry,
+                        agent.subentry,
+                        data={**agent.subentry.data, CONF_FUNCTION_TOOLS: "[]"},
+                    )
+                elif revoke == "registration_retired":
+                    agent._agent_registration.retire()
+                elif revoke == "unrelated_edit":
+                    from custom_components.extended_openai_conversation_responses.live_subentry_updates import (
+                        update_live_subentry,
+                    )
+
+                    update_live_subentry(
+                        hass, agent.entry, agent.subentry,
+                        data={**agent.subentry.data, "max_tokens": 2543},
+                    )
+                else:
+                    await hass.auth.async_update_user(caller, is_active=False)
             finally:
                 release.set()
     assert [call[0] for call in aioclient_mock.mock_calls] == (
-        ["GET", "POST"] if revoke == "none" else ["GET"]
+        ["GET", "POST"] if revoke in {"none", "unrelated_edit"} else ["GET"]
     )
     assert (await manager._store.async_load())["calls"] == []
     assert not await manager._async_execute_due(record.call_id)
@@ -343,6 +384,10 @@ async def test_referenced_native_confirmation_is_required_before_effect(
         "continue-event",
         "continue-service",
         "continue-unexposed-target",
+        "continue-guest",
+        "continue-tool-removed",
+        "unsigned",
+        "continue-unsigned-guest",
     ],
 )
 async def test_delayed_script_rechecks_origin_before_firing_event(
@@ -382,7 +427,9 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
             "sequence": [script],
         }
     )
-    _, manager, record, caller, _ = await _schedule(hass, tool, {})
+    agent, manager, record, caller, _ = await _schedule(
+        hass, tool, {}, unsigned="unsigned" in change
+    )
     light_effects = (
         await _install_timing_lights(hass, _TARGET) if service_effect else []
     )
@@ -417,14 +464,22 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
                 await hass.auth.async_update_user(caller, is_active=False)
             elif change == "remove":
                 await hass.auth.async_remove_user(caller)
+            elif change in {"continue-guest", "continue-unsigned-guest"}:
+                await agent._guest_mode.async_update_trusted(indefinite=True)
+            elif change == "continue-tool-removed":
+                hass.config_entries.async_update_subentry(
+                    agent.entry,
+                    agent.subentry,
+                    data={**agent.subentry.data, CONF_FUNCTION_TOOLS: "[]"},
+                )
         finally:
             hass.bus.async_fire(release_event, {"marker": "fixture payload"})
 
     await hass.async_block_till_done()
-    if change == "none":
+    if change in {"none", "unsigned"}:
         (event,) = events
         assert event.data == {"marker": "fixture payload"}
-        assert event.context.user_id == caller.id
+        assert event.context.user_id == record.user_id
     else:
         assert not events and not light_effects
     if change.startswith("continue-"):

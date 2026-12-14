@@ -957,6 +957,8 @@ async def test_execution_rechecks_guest_and_uses_physical_origin(
     auth = AsyncMock(return_value=SimpleNamespace(is_active=True))
     monkeypatch.setattr(agent.hass.auth, "async_get_user", auth)
     job = await _schedule(manager, agent)
+    auth.assert_awaited_once_with("alice")
+    auth.reset_mock()
     voice = SimpleNamespace(
         context=Context(), device_id="kitchen", voice_user_id="alice"
     )

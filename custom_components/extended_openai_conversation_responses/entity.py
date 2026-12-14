@@ -3850,9 +3850,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 )
         else:
             spec = function_tool.get("spec", {})
+            timing = None if delayed else prepared_action_timing(tool_input)
+            # Direct calls can suspend during argument validation, before there
+            # is a queue request. Hold the grant from before that first wait.
             guest_policy = (
                 getattr(self, "_effective_guest_policy", None)
-                if isinstance(llm_context, DelayedExecutionContext)
+                if delayed or timing is not None or "delay" in tool_input.tool_args
                 else None
             )
             admitted_policy = guest_policy() if callable(guest_policy) else None
@@ -3887,7 +3890,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             execution_arguments, execution_delay = split_legacy_execution_delay(
                 spec, arguments
             )
-            timing = None if delayed else prepared_action_timing(tool_input)
             duration = (
                 timing.delay
                 if timing is not None
@@ -3959,6 +3961,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         "This request requires a positive EOAI Function Tool delay"
                     )
             if duration is not None or due_at is not None:
+                if callable(guest_policy) and guest_policy() != admitted_policy:
+                    raise HomeAssistantError(
+                        "Guest Mode permissions changed during Scheduled Action preparation"
+                    )
                 manager = self.hass.data.get(DOMAIN, {}).get(DATA_DELAYED_TOOL_MANAGER)
                 if not isinstance(manager, DelayedToolManager):
                     raise HomeAssistantError(

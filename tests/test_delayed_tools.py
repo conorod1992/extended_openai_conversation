@@ -282,6 +282,7 @@ async def test_schedule_expiry_overflow_depends_on_catch_up(
 
 async def test_schedule_is_persisted_before_becoming_live(hass) -> None:
     """A failed Store write must not leave a volatile scheduled action behind."""
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True)
     manager = DelayedToolManager(hass)
     manager._setup_complete = True
     manager._store = SimpleNamespace(async_save=AsyncMock())
@@ -393,6 +394,7 @@ async def test_scheduled_waiter_drops_request_context_after_edit_and_revert(
 
 async def test_schedule_reconciles_after_lost_store_acknowledgement(hass) -> None:
     """A schedule is returned once a second write confirms durability."""
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True)
     persisted: dict[str, Any] = {}
 
     async def save(payload: dict[str, Any]) -> None:
@@ -2350,7 +2352,8 @@ async def test_due_executor_rechecks_saved_plan_and_guest_authority(
     )
     saved = NativeActionPlan("execute_service_single", None, ())
     context = delayed_tools.DelayedExecutionContext(
-        Context(user_id="owner"), None, "native", dt_util.utcnow(), None, saved
+        Context(user_id="owner"), None, "native", dt_util.utcnow(), None, saved,
+        require_current_access=lambda: None,
     )
 
     async def prepare(*args, **kwargs):

@@ -633,10 +633,10 @@ class NativeFunction(Function):
 
         def validate_admission() -> None:
             require_broadcast_non_guest()
-            if isinstance(llm_context, DelayedExecutionContext) and (
-                llm_context.function_type == "native"
-            ):
-                llm_context.require_due()
+            if isinstance(llm_context, DelayedExecutionContext):
+                llm_context.require_current_access()
+                if llm_context.function_type == "native":
+                    llm_context.require_due()
 
         result = await manager.async_send(
             request.message,
@@ -1019,6 +1019,7 @@ class NativeFunction(Function):
             if isinstance(llm_context, DelayedExecutionContext):
                 # YAML validation and the write lock may both outlast this grant.
                 await _async_require_admin(hass, llm_context)
+                llm_context.require_current_access()
                 if llm_context.function_type == "native":
                     llm_context.require_due()
             definition = {key: value for key, value in config.items() if key != "id"}

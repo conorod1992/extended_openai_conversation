@@ -150,6 +150,7 @@ def test_invalid_persisted_satellite_is_rejected():
 
 
 async def test_delayed_broadcast_persists_effective_authority(hass):
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True)
     manager = delayed.DelayedToolManager(hass)
     manager._setup_complete = True
     manager._store = MemoryStore()
@@ -165,4 +166,5 @@ async def test_delayed_broadcast_persists_effective_authority(hass):
             execution_delay={"seconds": 5},
         )
     assert record.user_id == manager._store.data["calls"][0]["user_id"] == "actual"
+    hass.auth.async_get_user.assert_awaited_once_with("actual")
     assert record.arguments["whole_home"] is None

@@ -253,6 +253,62 @@ def _execution_grace_expired(expires_at: str | None, now: datetime) -> bool:
     return expiry is None or now >= expiry
 
 
+def _scheduled_access_check(
+    hass: HomeAssistant,
+    entry_id: str,
+    subentry_id: str,
+    agent: Any,
+    *,
+    executing_tool: dict[str, Any] | None = None,
+) -> Callable[[], None]:
+    """Keep authority current through queue admission, claim and backend waits."""
+    from .agent_configuration import current_agent_registration, owns_agent_registration
+
+    registration = current_agent_registration(agent)
+    configuration = current_configuration_data(agent)
+    policy = getattr(agent, "_effective_guest_policy", None)
+    admitted = policy() if callable(policy) else None
+
+    def require_current_access() -> None:
+        if registration is not None or executing_tool is not None:
+            entry = hass.config_entries.async_get_entry(entry_id)
+            subentry = entry.subentries.get(subentry_id) if entry is not None else None
+            if (
+                entry is None
+                or entry.disabled_by is not None
+                or subentry is None
+                or subentry.subentry_type != "conversation"
+                or not owns_agent_registration(agent, registration)
+                or (
+                    registration is not None
+                    and (
+                        entry is not agent.entry
+                        or not agent.ready_for_scheduled_actions
+                    )
+                )
+            ):
+                raise HomeAssistantError(
+                    "Scheduled Action assistant is no longer available"
+                )
+            current = subentry.data
+        else:
+            current = current_configuration_data(agent)
+
+        # Admission requires the same snapshot. During a running workflow,
+        # allow unrelated edits but revalidate the exact Function and its group.
+        if current is not configuration and executing_tool is not None:
+            latest_function_tool_for_execution(agent, executing_tool)
+        if (current is not configuration and executing_tool is None) or (
+            callable(policy) and policy() != admitted
+        ):
+            raise HomeAssistantError(
+                "Function Tool configuration or access changed before the Scheduled Action "
+                + ("was saved" if executing_tool is None else "finished")
+            )
+
+    return require_current_access
+
+
 @dataclass(frozen=True, slots=True)
 class DelayedExecutionContext:
     """The originating HA context and clock bounds of a claimed job."""
@@ -266,6 +322,9 @@ class DelayedExecutionContext:
     expires_at: str | None
     native_plan: NativeActionPlan | None = None
     legacy_composite: bool = False
+    require_current_access: Callable[[], None] = field(
+        kw_only=True, repr=False, compare=False
+    )
 
     def require_due(self) -> None:
         """Reject untimely work at a boundary after the claim was accepted."""
@@ -284,6 +343,7 @@ class DelayedExecutionContext:
             raise HomeAssistantError(
                 "Scheduled Action originating user is no longer active"
             )
+        self.require_current_access()
 
 
 def _validate_argument_budget(arguments: dict[str, Any]) -> None:
@@ -882,18 +942,8 @@ class DelayedToolManager:
         )
         if native_plan is not None and planned_due is None:
             raise HomeAssistantError("A scheduled native plan must have a due time")
-        check_admission = (
-            action_timing is not None or native_plan is not None or contract is not None
-        )
-        configuration = current_configuration_data(entity) if check_admission else None
-        guest_policy = getattr(entity, "_effective_guest_policy", None)
-        admitted_policy = (
-            guest_policy() if check_admission and callable(guest_policy) else None
-        )
 
         def recheck_admission() -> None:
-            if not check_admission:
-                return
             if not self.available or self._stopping:
                 raise HomeAssistantError(
                     "Delayed Function Tool scheduler is unavailable"
@@ -910,12 +960,7 @@ class DelayedToolManager:
                     )
                 for action in native_plan.actions:
                     require_current_action(self.hass, action)
-            if current_configuration_data(entity) is not configuration or (
-                callable(guest_policy) and guest_policy() != admitted_policy
-            ):
-                raise HomeAssistantError(
-                    "Function Tool configuration or access changed before the Scheduled Action was saved"
-                )
+            require_current_access()
 
         delay = (
             _delay_as_timedelta(
@@ -942,11 +987,10 @@ class DelayedToolManager:
             raise HomeAssistantError("Function Tool delay_catch_up must be a boolean")
         from .execution_outcomes import execution_operation
 
+        require_current_access = _scheduled_access_check(
+            self.hass, entity.entry.entry_id, entity.subentry.subentry_id, entity
+        )
         async with self._lock:
-            if not self.available or self._stopping:
-                raise HomeAssistantError(
-                    "Delayed Function Tool scheduler is unavailable"
-                )
             recheck_admission()
             # Unacknowledged writes can hide cleanup records from readback.
             # Bound that debt separately from the active execution queue.
@@ -990,7 +1034,7 @@ class DelayedToolManager:
                 raise HomeAssistantError(
                     "Function Tool delay exceeds the supported scheduling range"
                 ) from err
-            context = getattr(llm_context, "context", None)
+            context = getattr(llm_context, "context", None) or get_active_ha_context()
             if native_name == "send_broadcast":
                 context = (
                     get_active_ha_context() or context or require_active_ha_context()
@@ -1002,7 +1046,6 @@ class DelayedToolManager:
                     != native_plan.plan.implementation
                 ):
                     raise HomeAssistantError("Scheduled native implementation changed")
-                context = context or get_active_ha_context()
                 if getattr(context, "user_id", None) != native_plan.user_id:
                     raise HomeAssistantError(
                         "Scheduled Action caller changed after preparation"
@@ -1030,19 +1073,6 @@ class DelayedToolManager:
                     exposed_entities,
                     single=native_name == "execute_service_single",
                 )
-            elif contract is not None:
-                context = context or get_active_ha_context()
-                if not await _async_origin_is_active(
-                    self.hass, getattr(context, "user_id", None)
-                ):
-                    raise HomeAssistantError(
-                        "Scheduled Action caller is no longer active"
-                    )
-                if due_at <= dt_util.utcnow():
-                    raise ActionTimingError(
-                        "Scheduled Action due time passed before saving"
-                    )
-            recheck_admission()
             satellite_id = get_request_satellite()
             record = DelayedToolCall(
                 call_id=uuid4().hex,
@@ -1070,6 +1100,20 @@ class DelayedToolManager:
             else:
                 definition = None
             updated = {**available_records, record.call_id: record}
+
+            async def async_admit_save() -> None:
+                # The queue lock and even starting the owned writer can yield.
+                # Refuse stale work before opening a persistence receipt.
+                if not await _async_origin_is_active(self.hass, record.user_id):
+                    raise HomeAssistantError(
+                        "Scheduled Action caller is no longer active"
+                    )
+                if contract is not None and due_at <= dt_util.utcnow():
+                    raise ActionTimingError(
+                        "Scheduled Action due time passed before saving"
+                    )
+                recheck_admission()
+
             with execution_operation(
                 "delayed_job",
                 {
@@ -1089,7 +1133,7 @@ class DelayedToolManager:
                     await self._async_save_durable_transition(
                         updated,
                         record.call_id,
-                        admission_check=recheck_admission if check_admission else None,
+                        admission_check=async_admit_save,
                     )
                 except Exception as err:
                     outcome = mutation_failure(err)
@@ -1634,7 +1678,7 @@ class DelayedToolManager:
         claim: DelayedToolCall | None = None,
         before_confirmation: Callable[[], Awaitable[bool | None]] | None = None,
         record_execution: bool = True,
-        admission_check: Callable[[], None] | None = None,
+        admission_check: Callable[[], Awaitable[None]] | None = None,
     ) -> bool | None:
         """Settle one logical queue change under the caller's storage lock."""
         from .execution_outcomes import (
@@ -1655,7 +1699,7 @@ class DelayedToolManager:
         async def save() -> bool | None:
             nonlocal receipt
             if admission_check is not None:
-                admission_check()
+                await admission_check()
                 if record_execution:
                     receipt = execution_started(kind="persistence")
             try:
@@ -2005,6 +2049,13 @@ class DelayedToolManager:
                     call_id, "Function Tool is no longer available for execution"
                 )
 
+            require_current_access = _scheduled_access_check(
+                self.hass,
+                record.entry_id,
+                record.subentry_id,
+                agent,
+                executing_tool=current_tool,
+            )
             try:
                 claimed, retry = await self._async_claim_due(call_id)
             except OSError as err:
@@ -2024,6 +2075,7 @@ class DelayedToolManager:
             started = self._active_executions[call_id] = time.monotonic()
             attempt = error = tool_result = None
             try:
+                require_current_access()
                 execution_context = Context(user_id=record.user_id)
                 delayed_context = DelayedExecutionContext(
                     context=execution_context,
@@ -2033,6 +2085,7 @@ class DelayedToolManager:
                     expires_at=record.expires_at,
                     native_plan=record.native_plan,
                     legacy_composite=legacy_composite,
+                    require_current_access=require_current_access,
                 )
                 satellite_id = (
                     er.async_get(self.hass).async_get_entity_id(

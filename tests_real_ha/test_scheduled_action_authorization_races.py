@@ -41,6 +41,7 @@ from custom_components.extended_openai_conversation_responses.scheduled_action_t
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.components.light import ColorMode, LightEntity
 from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from homeassistant.helpers.entity_component import EntityComponent
 from homeassistant.util import dt as dt_util
@@ -65,13 +66,16 @@ def real_store_io():
     """Use actual HA Store files for the durable acceptance assertions."""
 
 
-async def _schedule(hass, configured_tool, arguments, group_id=GROUP_ID_USER):
+async def _schedule(
+    hass, configured_tool, arguments, group_id=GROUP_ID_USER, *, unsigned=False
+):
     # The first account becomes HA's owner, which Core protects from revocation.
     if await hass.auth.async_get_owner() is None:
         await hass.auth.async_create_user("Fixture owner", group_ids=[GROUP_ID_ADMIN])
     caller = await hass.auth.async_create_user("Caller", group_ids=[group_id])
     assert not caller.is_owner
-    context = SimpleNamespace(context=Context(user_id=caller.id), device_id=None)
+    user_id = None if unsigned else caller.id
+    context = SimpleNamespace(context=Context(user_id=user_id), device_id=None)
     options = normalize_agent_config({CONF_FUNCTION_TOOLS: [configured_tool]})
     agent = await _agent(
         hass,
@@ -90,7 +94,7 @@ async def _schedule(hass, configured_tool, arguments, group_id=GROUP_ID_USER):
     with bind_active_ha_context(context.context):
         await agent._execute_function_tool(tool, tool_input, context, [])
     (record,) = manager._records.values()
-    assert record.user_id == caller.id
+    assert record.user_id == user_id
     return agent, manager, record, caller, context
 
 
@@ -139,6 +143,72 @@ async def management_admin(hass, hass_ws_client, scheduled_job):
     assert admin.is_admin and not admin.is_owner
     token = await hass.auth.async_create_refresh_token(admin, CLIENT_ID)
     return admin, await hass_ws_client(hass, hass.auth.async_create_access_token(token))
+
+
+@pytest.mark.parametrize("change", ["guest", "tool_removed", "retired", "deactivate"])
+@pytest.mark.parametrize("boundary", ["prepare", "queue", "writer"])
+async def test_legacy_delay_rechecks_access_before_queue_write(
+    hass, scheduled_job, monkeypatch, change, boundary
+):
+    """A plain delay must not accept a new job on stale authority."""
+    agent, manager, record, caller, context = scheduled_job
+    (tool,) = configured_function_tools_from_data(agent.subentry.data)
+    before = await manager._store.async_load()
+    request = llm.ToolInput(
+        id="blocked-delay",
+        tool_name=record.tool_name,
+        tool_args={"delay": {"seconds": 60}},
+        external=True,
+    )
+    async def revoke():
+        if change == "guest":
+            await agent._guest_mode.async_update_trusted(indefinite=True)
+        elif change == "retired":
+            agent._agent_registration.retire()
+        elif change == "tool_removed":
+            hass.config_entries.async_update_subentry(
+                agent.entry,
+                agent.subentry,
+                data={**agent.subentry.data, CONF_FUNCTION_TOOLS: "[]"},
+            )
+        else:
+            await hass.auth.async_update_user(caller, is_active=False)
+
+    async def schedule():
+        with bind_active_ha_context(context.context):
+            return await agent._execute_function_tool(tool, request, context, [])
+
+    if boundary == "queue":
+        async with _held_queue_lock(manager, monkeypatch) as waiting:
+            task = asyncio.create_task(schedule())
+            await asyncio.wait_for(waiting.wait(), timeout=10)
+            await revoke()
+    else:
+        if boundary == "prepare":
+            prepare = entity.async_execution_arguments
+
+            async def preparing(*args):
+                result = await prepare(*args)
+                await revoke()
+                return result
+
+            monkeypatch.setattr(entity, "async_execution_arguments", preparing)
+        else:
+            get_user = hass.auth.async_get_user
+
+            async def authorizing(user_id):
+                if user_id == caller.id and manager._lock.locked():
+                    monkeypatch.setattr(hass.auth, "async_get_user", get_user)
+                    await revoke()
+                return await get_user(user_id)
+
+            monkeypatch.setattr(hass.auth, "async_get_user", authorizing)
+        task = asyncio.create_task(schedule())
+
+    with pytest.raises(HomeAssistantError, match="changed|no longer"):
+        await task
+    assert manager._records == {record.call_id: record}
+    assert await manager._store.async_load() == before
 
 
 @pytest.mark.parametrize("action", ["list", "cancel"])
@@ -249,11 +319,13 @@ async def test_accepted_management_mutation_settles_after_demotion(
     assert (await manager._store.async_load())["calls"] == []
 
 
-@pytest.mark.parametrize("change", ["none", "deactivate", "remove"])
+@pytest.mark.parametrize(
+    "change", ["none", "deactivate", "remove", "retired", "guest", "tool_removed"]
+)
 async def test_due_rest_checks_origin_after_durable_claim(
     hass, scheduled_job, aioclient_mock, freezer, monkeypatch, change
 ):
-    _agent, manager, record, caller, _context = scheduled_job
+    agent, manager, record, caller, _context = scheduled_job
     aioclient_mock.post(_RESOURCE, status=204)
     committed = asyncio.Event()
     release = asyncio.Event()
@@ -275,6 +347,16 @@ async def test_due_rest_checks_origin_after_durable_claim(
                 await hass.auth.async_update_user(caller, is_active=False)
             elif change == "remove":
                 await hass.auth.async_remove_user(caller)
+            elif change == "retired":
+                agent._agent_registration.retire()
+            elif change == "guest":
+                await agent._guest_mode.async_update_trusted(indefinite=True)
+            elif change == "tool_removed":
+                hass.config_entries.async_update_subentry(
+                    agent.entry,
+                    agent.subentry,
+                    data={**agent.subentry.data, CONF_FUNCTION_TOOLS: "[]"},
+                )
         finally:
             release.set()
     assert (await manager._store.async_load())["calls"] == []
@@ -325,8 +407,9 @@ async def test_due_rest_stops_after_awaited_preparation(
     assert aioclient_mock.call_count == 0
 
 
+@pytest.mark.parametrize("revoke", ["admin", "guest", "retired"])
 async def test_due_automation_rechecks_admin_before_submitting_write(
-    hass, freezer, monkeypatch, real_store_io
+    hass, freezer, monkeypatch, real_store_io, revoke
 ):
     tool = {
         "spec": {
@@ -342,7 +425,7 @@ async def test_due_automation_rechecks_admin_before_submitting_write(
         },
         "function": {"type": "native", "name": "add_automation"},
     }
-    _agent, manager, record, caller, _context = await _schedule(
+    agent, manager, record, caller, _context = await _schedule(
         hass,
         tool,
         {"automation_config": "alias: Test automation\ntrigger: []\naction: []"},
@@ -350,19 +433,28 @@ async def test_due_automation_rechecks_admin_before_submitting_write(
     )
     validate = native.automation.config._async_validate_config_item
 
-    async def demote_after_validation(*args):
+    revoked = asyncio.Event()
+
+    async def revoke_after_validation(*args):
         result = await validate(*args)
-        await hass.auth.async_update_user(caller, group_ids=[GROUP_ID_USER])
+        if revoke == "admin":
+            await hass.auth.async_update_user(caller, group_ids=[GROUP_ID_USER])
+        elif revoke == "guest":
+            await agent._guest_mode.async_update_trusted(indefinite=True)
+        else:
+            agent._agent_registration.retire()
+        revoked.set()
         return result
 
     append = Mock(side_effect=AssertionError("Automation write was submitted"))
     monkeypatch.setattr(
-        native.automation.config, "_async_validate_config_item", demote_after_validation
+        native.automation.config, "_async_validate_config_item", revoke_after_validation
     )
     monkeypatch.setattr(native, "_append_automation_atomic", append)
 
     await _execute_now(hass, manager, record.call_id, freezer)
-    assert caller.is_active and not caller.is_admin
+    assert revoked.is_set() and caller.is_active
+    assert caller.is_admin == (revoke != "admin")
     append.assert_not_called()
     assert (await manager._store.async_load())["calls"] == []
 

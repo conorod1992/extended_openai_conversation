@@ -33,8 +33,9 @@ def _context() -> SimpleNamespace:
 async def _setup_without_waiters(
     hass: HomeAssistant, monkeypatch
 ) -> tuple[DelayedToolManager, MagicMock]:
-    """Set up a real-store manager while replacing only timer arming."""
+    """Set up a real-store manager with a live caller and no timer arming."""
     hass.state = CoreState.running
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True)
     manager = DelayedToolManager(hass)
     arm = MagicMock()
     monkeypatch.setattr(manager, "_arm", arm)
