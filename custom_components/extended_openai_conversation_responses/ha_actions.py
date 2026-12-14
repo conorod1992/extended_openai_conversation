@@ -116,7 +116,12 @@ async def async_authorize_ha_action(
     domain, service = domain.lower(), service.lower()
     context = context or get_active_ha_context()
     entity_ids, recheck = _action_target_guard(
-        hass, domain, service, data, target, queue_admission=admission_checks is not None
+        hass,
+        domain,
+        service,
+        data,
+        target,
+        queue_admission=admission_checks is not None,
     )
     await async_require_control_permission(hass, entity_ids, context=context)
     recheck()
@@ -666,7 +671,8 @@ def _same_target_identity(
             or not isinstance(old, State)
             or state.state != old.state
             or state.last_changed is not old.last_changed
-            or state.attributes.get(ATTR_ENTITY_ID) != old.attributes.get(ATTR_ENTITY_ID)
+            or state.attributes.get(ATTR_ENTITY_ID)
+            != old.attributes.get(ATTR_ENTITY_ID)
         ):
             return False
     return True
