@@ -35,7 +35,18 @@ for (const bundled of [false, true]) for (const modelDraft of [false, true]) tes
   await source.locator("#import-document").fill("reviewed imported configuration"); await source.locator("#import-preview").click();
   await source.locator("#import-apply").click(); await acceptConfirmation(source);
   await expect.poll(() => source.evaluate(host => host._eocImportPending)).toBe(false);
+  // Focus the next field in the same turn as dismissal. The browser delivers
+  // dialog.close's event later, potentially between focus and the first key.
+  const field = modelDraft ? '[data-config="chat_model"]' : '[data-config="max_tokens"]';
+  await source.evaluate((host, field) => {
+    const root = host.shadowRoot;
+    const dialog = root.querySelector("#import-dialog");
+    window.discardRecovery.closed = new Promise(resolve => dialog.addEventListener("close", () => resolve(), {once:true}));
+    root.querySelector("#import-cancel").addEventListener("click", () => root.querySelector(field).focus(), {once:true});
+  }, field);
   await source.locator("#import-cancel").click();
+  await page.evaluate(() => discardRecovery.closed);
+  await expect(source.locator(field)).toBeFocused();
   if (!modelDraft) await source.locator('[data-config="max_tokens"]').fill("999");
   if (modelDraft) {
     await source.locator('[data-config="chat_model"]').fill("gpt-4o");

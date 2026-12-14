@@ -121,7 +121,6 @@ export function openConfigurationImport(panel) {
   panel._eocConfigurationImportDialog = renderConfigurationImportDialog;
   panel._ensureOwnedDialog("import-dialog");
   const root = panel.shadowRoot;
-  const actionsMenu = root.querySelector(".agent-actions-menu");
   const dialog = root.querySelector("#import-dialog");
   if (!dialog) return;
   const importDocument = root.querySelector("#import-document"), importApply = root.querySelector("#import-apply"), importSummary = root.querySelector("#import-summary");
@@ -168,8 +167,18 @@ export function openConfigurationImport(panel) {
     }
   });
   bindOwnedEvent(root.querySelector("#import-apply"), "click", "assistant-actions", () => applyConfigurationImport(panel, root));
-  bindOwnedEvent(root.querySelector("#import-cancel"), "click", "assistant-actions",()=>{invalidateImportPreview(panel,importApply,importSummary);root.querySelector("#import-dialog").close();actionsMenu?.querySelector("summary")?.focus();});
-  bindOwnedEvent(root.querySelector("#import-dialog"), "cancel", "assistant-actions",()=>{invalidateImportPreview(panel,importApply,importSummary);requestAnimationFrame(()=>actionsMenu?.querySelector("summary")?.focus());});
+  const cancelImport = event => {
+    event.preventDefault();
+    if (!dialog.open || !dialog.isConnected) return;
+    invalidateImportPreview(panel, importApply, importSummary);
+    dialog.close();
+    // Apply recovery while dismissal still owns focus. Waiting for the queued
+    // close event could replace the next field between focus and the first key.
+    if (panel._eocDeferredEditorRender) panel._render();
+    root.querySelector(".agent-actions-menu > summary")?.focus();
+  };
+  bindOwnedEvent(root.querySelector("#import-cancel"), "click", "assistant-actions", cancelImport);
+  bindOwnedEvent(dialog, "cancel", "assistant-actions", cancelImport);
   invalidateImportPreview(panel, importApply, importSummary);
   if (!dialog.open) dialog.showModal();
 }

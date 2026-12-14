@@ -52,5 +52,14 @@ test("an uncertain new-agent import retains edited source and requires an accept
   expect(await page.evaluate(() => ({created:importRecoveryState.created.length, previews:importRecoveryState.previews, reads:importRecoveryState.reads})))
     .toEqual({created:1, previews:2, reads:2});
   expect(await panel.evaluate(host => host._data.agents.some(agent => agent.subentry_id === "lost-import-1"))).toBe(true);
+  // Escape must retire the renewed preview and return to the current opener.
+  await page.keyboard.press("Escape");
+  await expect(panel.locator("#import-dialog")).toBeHidden();
+  await expect(panel.locator(".agent-actions-menu > summary")).toBeFocused();
+  expect(await panel.evaluate(host => host._importDocument)).toBeNull();
+  await page.keyboard.press("Enter");
+  await panel.locator("#import-agent").press("Enter");
+  await expect(panel.locator("#import-apply")).toBeDisabled();
+  expect(await page.evaluate(() => importRecoveryState.created.length)).toBe(1);
   await expectHarnessClean(page, errors);
 });
