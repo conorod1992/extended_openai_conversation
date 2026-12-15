@@ -36,7 +36,12 @@ concurrency:
 jobs:
   mutation:
     name: Mutation campaign (${{ matrix.campaign }})
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_RUNNER_PROVIDER == 'avrea' && (matrix.campaign == 'request-rules' && 'avrea-ubuntu-latest-4-vcpu-8gb' ||
+      'avrea-ubuntu-latest-2-vcpu') ||
+      vars.CI_RUNNER_PROVIDER == 'buildpulse' && (matrix.campaign == 'request-rules' && 'bp-ubuntu-latest-x64-4x' ||
+      'bp-ubuntu-latest-x64-2x') ||
+      'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
