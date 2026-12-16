@@ -351,7 +351,10 @@ jobs:
 
   stable-test:
     name: Test (HA stable)
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_RUNNER_PROVIDER == 'avrea' && 'avrea-ubuntu-latest-4-vcpu' ||
+      vars.CI_RUNNER_PROVIDER == 'buildpulse' && 'bp-ubuntu-latest-x64-4x' ||
+      'ubuntu-latest' }}
     needs: classify
     if: needs.classify.outputs.backend == 'true'
     container:
