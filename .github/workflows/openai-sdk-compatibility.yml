@@ -40,7 +40,10 @@ permissions:
 jobs:
   sdk-contract:
     name: SDK wire contract / ${{ matrix.sdk }}
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_RUNNER_PROVIDER == 'avrea' && 'avrea-ubuntu-latest-2-vcpu' ||
+      vars.CI_RUNNER_PROVIDER == 'buildpulse' && 'bp-ubuntu-latest-x64-2x' ||
+      'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -117,7 +120,10 @@ jobs:
   ha-dev-sdk-contract:
     name: SDK wire contract / ${{ matrix.sdk }}
     continue-on-error: ${{ matrix.sdk == 'ha-dev-sdk-early-warning' }}
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_RUNNER_PROVIDER == 'avrea' && 'avrea-ubuntu-latest-2-vcpu' ||
+      vars.CI_RUNNER_PROVIDER == 'buildpulse' && 'bp-ubuntu-latest-x64-2x' ||
+      'ubuntu-latest' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -187,7 +193,10 @@ jobs:
 
   ha-manifest-constraints:
     name: Manifest requirements / HA ${{ matrix.track }}
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_RUNNER_PROVIDER == 'avrea' && 'avrea-ubuntu-latest-1-vcpu' ||
+      vars.CI_RUNNER_PROVIDER == 'buildpulse' && 'bp-ubuntu-latest-x64-1x' ||
+      'ubuntu-latest' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
