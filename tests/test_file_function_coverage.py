@@ -18,6 +18,32 @@ from homeassistant.exceptions import HomeAssistantError
 from tests.helpers import prepare_function_tool_from_yaml
 
 
+@pytest.mark.parametrize("replacement", [None, "ochre blue", "red", "café", ""])
+async def test_read_file_reports_bytes_actually_read(hass, monkeypatch, replacement):
+    path = Path(hass.config.config_dir, file_fn.DEFAULT_WORKING_DIRECTORY, "notes.txt")
+    original = "12345678"
+    path.write_bytes(original.encode())
+    check = file_fn._checked_file_size
+
+    def replace_after_stat(target, display_path):
+        size = check(target, display_path)
+        if replacement is not None:
+            incoming = target.with_suffix(".tmp")
+            incoming.write_bytes(replacement.encode())
+            incoming.replace(target)
+        return size
+
+    monkeypatch.setattr(file_fn, "_checked_file_size", replace_after_stat)
+    hass.async_add_executor_job.side_effect = asyncio.to_thread
+    tool = prepare_function_tool_from_yaml("read_file_example.yaml", 0)
+    result = await file_fn.ReadFileFunction().execute(
+        hass, tool["function"], {"filename": path.name}, None, []
+    )
+    expected = original if replacement is None else replacement
+    assert result["content"] == expected
+    assert result["size"] == len(expected.encode("utf-8"))
+
+
 def test_read_text_bounded_detects_growth_after_stat(tmp_path, monkeypatch) -> None:
     path = tmp_path / "growing.txt"
     path.write_bytes(b"abcd")
