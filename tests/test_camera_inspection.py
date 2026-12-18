@@ -445,12 +445,15 @@ async def test_unavailable_camera_blocks_entire_batch(hass, still, route, write_
         camera_route_is_current=None if route == "disabled" else lambda: route != "guest",
     )
     create.assert_awaited_once()
-    assert inspection.CAMERA_TOOL not in json.dumps(create.await_args.kwargs["tools"])
+    names = {tool.get("name") for tool in create.await_args.kwargs["tools"]}
+    assert "open_gate" in names and inspection.CAMERA_TOOL not in names
     entity._execute_function_tool.assert_not_awaited()
     still.fetch.assert_not_awaited()
     assert sorted(
-        item.tool_call_id for item in chat.content if getattr(item, "tool_call_id", None)
-    ) == ["inspect", "write"]
+        (item.tool_call_id, tool_result_data(item)["result"]["status"])
+        for item in chat.content
+        if getattr(item, "tool_call_id", None)
+    ) == [("inspect", "error"), ("write", "skipped")]
     assert "didn't run" in chat.content[-1].content
 
 
@@ -460,14 +463,24 @@ async def test_configured_camera_name_keeps_ordinary_dispatch(hass, still, enabl
         **WRITE_TOOL,
         "spec": {**WRITE_TOOL["spec"], "name": inspection.CAMERA_TOOL},
     }
-    entity, chat, create, _ = _agent(
-        hass, [_calls((inspection.CAMERA_TOOL, {}, "write")), _answer()]
-    )
+    batch = _calls(("open_gate", {}, "write"), (inspection.CAMERA_TOOL, {}, "custom"))
+    entity, chat, _, _ = _agent(hass, [batch, _answer()])
+    entity._execute_function_tool.side_effect = [
+        entity._execute_function_tool.return_value,
+        make_tool_result_content(
+            agent_id=entity.entity_id,
+            tool_call_id="custom",
+            tool_name=inspection.CAMERA_TOOL,
+            tool_result={"result": "configured"},
+        ),
+    ]
     await entity._async_handle_chat_log(
-        chat, [configured], EXPOSED, camera_route_is_current=lambda: enabled
+        chat, [WRITE_TOOL, configured], EXPOSED, camera_route_is_current=lambda: enabled
     )
-    entity._execute_function_tool.assert_awaited_once()
-    assert entity._execute_function_tool.await_args.args[0] == configured
+    assert [call.args[0] for call in entity._execute_function_tool.await_args_list] == [
+        WRITE_TOOL,
+        configured,
+    ]
     still.fetch.assert_not_awaited()
 
 

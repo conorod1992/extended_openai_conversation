@@ -29,7 +29,7 @@ export function invalidateImportPreview(panel, applyButton, summary) {
   panel._importDocument = null;
   panel._importRevision = null;
   panel._importShortenedRetention = null;
-  panel._importPermissionNotice = "";
+  panel._importAccess = "";
   if (applyButton) applyButton.disabled = true;
   if (summary) summary.textContent = "Validate the document to preview it.";
 }
@@ -155,8 +155,9 @@ export function openConfigurationImport(panel) {
       panel._importRevision = revision;
       panel._importShortenedRetention = result.shortened_usage_retention || null;
       const saved = mode === "current" ? panel._configData?.config || {} : {};
-      panel._importPermissionNotice = permissionChangeText(saved, result.config || {});
-      const camera = cameraPermissionText(result.config?.camera_inspection, saved.camera_inspection);
+      const imported = result.config || {};
+      panel._importAccess = permissionChangeText(saved, imported);
+      const camera = cameraPermissionText(imported.camera_inspection, saved.camera_inspection);
       const retentionNotice = usageRetentionDeletionNotice(panel._importShortenedRetention);
       importSummary.textContent = `${result.title} / ${result.summary.model} / ${result.summary.tools} tools / ${result.summary.function_groups} function groups / ${result.summary.speech_rules} speech rules. ${[retentionNotice, camera, shortcutGrantText(result.summary.shortcut_creation)].filter(Boolean).join(" ")}`;
       importApply.disabled = false;
@@ -202,7 +203,7 @@ export async function applyConfigurationImport(panel, root) {
     return;
   }
   const retentionNotice = usageRetentionDeletionNotice(panel._importShortenedRetention);
-  const permissions = panel._importPermissionNotice;
+  const permissions = panel._importAccess;
   if (mode === "new" && permissions && !await panel._confirm("Allow assistant access?", permissions, "Import")) return;
   if (mode === "current" && !await panel._confirm(
     `Overwrite ${panel._selectedAgent?.()?.title || "this assistant"}?`,

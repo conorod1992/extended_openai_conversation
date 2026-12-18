@@ -164,21 +164,26 @@ for (const bundled of [false, true]) {
     }
     const shared = /Anyone using this assistant.*shared satellites.*create Request Rules/;
     await panel.evaluate(host => {
+      host._draft.shortcut_creation_mode = "on_request";
       host._draft.shortcut_creation = "anyone";
       host._configData.config.camera_inspection = false;
     });
     for (const mode of ["new", "current"]) {
       await panel.locator('input[name="import-mode"][value="' + mode + '"]').check();
-      await panel.locator("#import-document").fill(JSON.stringify({shortcut_creation:"anyone", camera_inspection:true}));
+      await panel.locator("#import-document").fill(JSON.stringify({shortcut_creation_mode:"on_request", shortcut_creation:"anyone", camera_inspection:mode === "current"}));
       await panel.locator("#import-preview").click();
       await expect(summary).toContainText("Anyone using this assistant");
       await apply.click();
       await expect(dialog).toContainText(shared);
-      await expect(dialog).toContainText(warning);
+      if (mode === "current") await expect(dialog).toContainText(warning);
+      else await expect(dialog).not.toContainText(warning);
       await panel.locator("#confirm-cancel").click();
       await expect(dialog).not.toBeVisible();
     }
-    await panel.evaluate(host => {host._configData.config.shortcut_creation = "anyone";});
+    await panel.evaluate(host => {
+      host._configData.config.shortcut_creation_mode = "on_request";
+      host._configData.config.shortcut_creation = "anyone";
+    });
     for (const policy of ["anyone", "off"]) {
       await panel.locator("#import-document").fill(JSON.stringify({shortcut_creation:policy}));
       await panel.locator("#import-preview").click();
