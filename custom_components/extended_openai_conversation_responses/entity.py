@@ -2423,19 +2423,22 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     )
                     continuation_decision = False
                     break
-                camera_call = (
-                    next(
-                        (
-                            call
-                            for call in round_tool_calls
-                            if call.tool_name == CAMERA_TOOL
-                        ),
-                        None,
-                    )
-                    if inspection is not None and not camera_name_in_use
-                    else None
+                camera_call = next(
+                    (
+                        call
+                        for call in round_tool_calls
+                        if call.tool_name == CAMERA_TOOL
+                    ),
+                    None,
                 )
-                if camera_call is not None and inspection is not None:
+                if camera_call is not None and any(
+                    tool["spec"]["name"] == CAMERA_TOOL for tool in admitted_tools
+                ):
+                    # An admitted configured function owns this name.
+                    camera_call = None
+                if camera_call is not None and (
+                    inspection is not None or len(round_tool_calls) > 1
+                ):
                     validate_retained_tool_calls(
                         self,
                         chat_log,
@@ -2443,6 +2446,28 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         request_config_data=request_config_data,
                         existing_content_ids=existing_content_ids,
                     )
+                    if inspection is None:
+                        # Ordinary tool resolution is sequential. Reject the
+                        # whole batch before an earlier write can run.
+                        message = (
+                            "Camera inspection is unavailable. I didn't run the "
+                            "actions in this batch. Ask for actions separately."
+                        )
+                        append_unresolved_tool_results(
+                            chat_log,
+                            self.entity_id,
+                            round_tool_calls,
+                            failed_call_id=camera_call.id,
+                            error=HomeAssistantError(message),
+                            existing_content_ids=existing_content_ids,
+                        )
+                        chat_log.async_add_assistant_content_without_tools(
+                            conversation.AssistantContent(
+                                agent_id=self.entity_id, content=message
+                            )
+                        )
+                        continuation_decision = False
+                        break
                     camera_finalizing = True
                     continuation_decision = False
                     if not camera_advertised or len(round_tool_calls) != 1:

@@ -142,6 +142,8 @@ _URL_INSTRUCTION_WORDS = frozenset(
         "nicht",
         "nie",
         "keinesfalls",
+        "non",
+        "mai",
         "nunca",
         "jamás",
         "jamais",

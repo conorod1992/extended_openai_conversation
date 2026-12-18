@@ -428,6 +428,49 @@ async def test_camera_action_boundary(hass, still, order):
     assert not create.await_args.kwargs.get("tools")
 
 
+@pytest.mark.parametrize("route", ["disabled", "guest", "incompatible"])
+@pytest.mark.parametrize("write_first", [False, True])
+async def test_unavailable_camera_blocks_entire_batch(hass, still, route, write_first):
+    calls = [_camera_call(), ("open_gate", {}, "write")]
+    if write_first:
+        calls.reverse()
+    entity, chat, create, _ = _agent(hass, [_calls(*calls)])
+    if route == "incompatible":
+        entity.entry.data[CONF_BASE_URL] = "https://example.test/v1"
+        entity.subentry.data[CONF_WEB_SEARCH] = False
+    await entity._async_handle_chat_log(
+        chat,
+        [WRITE_TOOL],
+        EXPOSED,
+        camera_route_is_current=None if route == "disabled" else lambda: route != "guest",
+    )
+    create.assert_awaited_once()
+    assert inspection.CAMERA_TOOL not in json.dumps(create.await_args.kwargs["tools"])
+    entity._execute_function_tool.assert_not_awaited()
+    still.fetch.assert_not_awaited()
+    assert sorted(
+        item.tool_call_id for item in chat.content if getattr(item, "tool_call_id", None)
+    ) == ["inspect", "write"]
+    assert "didn't run" in chat.content[-1].content
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_configured_camera_name_keeps_ordinary_dispatch(hass, still, enabled):
+    configured = {
+        **WRITE_TOOL,
+        "spec": {**WRITE_TOOL["spec"], "name": inspection.CAMERA_TOOL},
+    }
+    entity, chat, create, _ = _agent(
+        hass, [_calls((inspection.CAMERA_TOOL, {}, "write")), _answer()]
+    )
+    await entity._async_handle_chat_log(
+        chat, [configured], EXPOSED, camera_route_is_current=lambda: enabled
+    )
+    entity._execute_function_tool.assert_awaited_once()
+    assert entity._execute_function_tool.await_args.args[0] == configured
+    still.fetch.assert_not_awaited()
+
+
 @pytest.mark.parametrize("kind", ["RGBA", "WEBP", "P", "RGB", "LA"])
 def test_hidden_pixels_cannot_change_camera_jpeg(kind):
     """Resolve transparency before resizing, including PNG transparency keys."""

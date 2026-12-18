@@ -223,6 +223,8 @@ def test_unspaced_dash_ends_overlong_bare_url(wrapper):
         "https://example.invalid/path?query=test—_value_",
         "https://example.invalid/path?query=test—**never**/details",
         "https://example.invalid/path#part—niemals.html",
+        "https://example.invalid/path?query=test—non&lang=it",
+        "https://example.invalid/path#part—mai.html",
         "https://demo:sample—**never**@example.invalid/path",
         "https://example.invalid/path#part—never.html",
         "https://example.invalid/path?query=東京、京都",
@@ -291,6 +293,9 @@ def test_non_path_instruction_survives_url_removal(marker, value, tail):
         ("—niemals Reset drücken.", "—niemals Reset drücken."),
         ("—**Niemals** Reset drücken.", "—Niemals Reset drücken."),
         ("—nunca pulses Reset.", "—nunca pulses Reset."),
+        ("—non premere Reset.", "—non premere Reset."),
+        ("–**NON** premere Reset.", "–NON premere Reset."),
+        ("—mai premere Reset.", "—mai premere Reset."),
     ],
 )
 def test_formatted_and_multilingual_negation_after_url(suffix, tail, spoken):

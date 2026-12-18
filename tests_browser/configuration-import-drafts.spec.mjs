@@ -121,7 +121,8 @@ for (const bundled of [false, true]) {
       host.hass.callWS = async request => {
         if (request.section === "configuration" && request.action === "import_preview") return {
           valid:true, title:"Reviewed", config:JSON.parse(request.document),
-          summary:{model:"gpt-6.2-sol", tools:0, function_groups:0, speech_rules:0, shortcut_creation:{policy:"off"}},
+          summary:{model:"gpt-6.2-sol", tools:0, function_groups:0, speech_rules:0,
+            shortcut_creation:{policy:JSON.parse(request.document).shortcut_creation || "off"}},
         };
         if (request.section === "configuration" && request.action === "import") window.importWrites++;
         return original(request);
@@ -158,6 +159,32 @@ for (const bundled of [false, true]) {
       await expect(summary).not.toContainText(warning);
       await apply.click();
       await expect(dialog).toBeVisible();
+      await expect(dialog).not.toContainText(warning);
+      await panel.locator("#confirm-cancel").click();
+    }
+    const shared = /Anyone using this assistant.*shared satellites.*create Request Rules/;
+    await panel.evaluate(host => {
+      host._draft.shortcut_creation = "anyone";
+      host._configData.config.camera_inspection = false;
+    });
+    for (const mode of ["new", "current"]) {
+      await panel.locator('input[name="import-mode"][value="' + mode + '"]').check();
+      await panel.locator("#import-document").fill(JSON.stringify({shortcut_creation:"anyone", camera_inspection:true}));
+      await panel.locator("#import-preview").click();
+      await expect(summary).toContainText("Anyone using this assistant");
+      await apply.click();
+      await expect(dialog).toContainText(shared);
+      await expect(dialog).toContainText(warning);
+      await panel.locator("#confirm-cancel").click();
+      await expect(dialog).not.toBeVisible();
+    }
+    await panel.evaluate(host => {host._configData.config.shortcut_creation = "anyone";});
+    for (const policy of ["anyone", "off"]) {
+      await panel.locator("#import-document").fill(JSON.stringify({shortcut_creation:policy}));
+      await panel.locator("#import-preview").click();
+      await apply.click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).not.toContainText(shared);
       await expect(dialog).not.toContainText(warning);
       await panel.locator("#confirm-cancel").click();
     }
