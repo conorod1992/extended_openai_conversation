@@ -1,4 +1,4 @@
-import {getRouteFeature} from "./management-route.js";
+import {getConfigurationTools, getRouteFeature, routeAssetPromise} from "./management-route.js";
 import {pageCoordinator, currentPageScope} from "./management-page-drafts.js";
 import {same, clone} from "./unsaved-state.js";
 import {cacheTimestampIsFresh, SECTION_CACHE_TTL_MS} from "./management-cache.js";
@@ -191,9 +191,18 @@ function modifiedOpenDialog(panel) {
 
 
 function showRecoveredEditorValues(panel, old, values, ownsSource) {
+  // The preset picker is only a way to insert text. The authored Function
+  // is the YAML itself, including comments and incomplete syntax.
+  const yaml = old.id === "tool-dialog" ? values.find(field => field.id === "tool-yaml")?.value : undefined;
+  const current = () => ownsSource() && same(dialogState(old), values);
   showRecoveredDraftCopy(panel, {
     values,
-    canDiscard:() => ownsSource() && same(dialogState(old), values),
+    ...(typeof yaml === "string" ? {
+      title:"Recovered Function draft", label:"Recovered Function YAML", plainText:yaml,
+      description:"The editor could not safely restore these edits. Copy the YAML before reloading or closing this tab. Review the saved Function before applying your changes.",
+      copyLabel:"Copy YAML", canCopy:current,
+    } : {}),
+    canDiscard:current,
     onDiscard:() => old.close(),
   });
 }
@@ -206,12 +215,13 @@ export async function recoverDisconnectedEditor(panel, source, retry = () => rec
   const visit = panel._loadToken;
   const adminRequired = !["memory-dialog", "knowledge-dialog", "temporary-memory-dialog"].includes(old.id);
   const ownsContext = () => panel.isConnected && !source.isConnected && panel.hass?.user?.id === user
+    && !panel._eocPresentationBlocked && !panel._eocRemovedAssistant
     && old.open && source.shadowRoot.querySelector(`#${old.id}`) === old
     && source.hass?.user?.id === user && panel._agentId === agent && source._agentId === agent
     && panel._selectedAgent?.()?.entry_id === entry && source._selectedAgent?.()?.entry_id === entry
     && panel._viewKey() === view && source._viewKey() === view
     && panel._scopeId === scope && source._scopeId === scope
-    && (!adminRequired || panel._data?.is_admin)
+    && (!adminRequired || panel._data?.is_admin === true && panel.hass?.user?.is_admin !== false)
     && (view !== "data-memory/memories" || (panel._memoryKind === memoryKind && source._memoryKind === memoryKind));
   const current = () => ownsContext() && panel._loadToken === visit;
   if (!user || !entry || !agent || !current()) return;
@@ -244,43 +254,38 @@ export async function recoverDisconnectedEditor(panel, source, retry = () => rec
       const {openRequestRuleEditor} = await import("./request-rules-ui-impl.js");
       if (!canOpen()) return;
       openRequestRuleEditor(panel, source._editingRuleId);
-    } else if (old.id === "tool-dialog") {
-      const {openTool} = await import("./agent-config-tools-base.js");
+    } else if (old.id === "tool-dialog" || old.id === "group-dialog") {
+      // Reuse the route's loaded module. Importing its dependencies directly
+      // can request new re-export chunks from a build HA has since replaced.
+      await routeAssetPromise("agent-config-tools");
       if (!canOpen()) return;
-      const index = source._toolOriginalName == null ? null : panel._draft?.functions?.findIndex(tool => tool.spec?.name === source._toolOriginalName);
-      if (index === -1 || index === undefined) return showRecoveredEditorValues(panel, old, values, ownsContext);
-      if (!await openRecoveryEditor(() => openTool(panel, index), () => panel._toolEditorLoad)) return;
-    } else if (old.id === "group-dialog") {
-      const {openFunctionGroup} = await import("./agent-config-tools-base.js");
-      if (!canOpen()) return;
-      openFunctionGroup(panel, source._groupOriginalId, source._groupRepair);
+      const tools = getConfigurationTools();
+      if (old.id === "group-dialog") {
+        tools.openFunctionGroup(panel, source._groupOriginalId, source._groupRepair);
+      } else {
+        const index = source._toolOriginalName == null ? null : panel._draft?.functions?.findIndex(tool => tool.spec?.name === source._toolOriginalName);
+        if (index === -1 || index === undefined) return showRecoveredEditorValues(panel, old, values, ownsContext);
+        if (!await openRecoveryEditor(() => tools.openTool(panel, index), () => panel._toolEditorLoad)) return;
+      }
     } else if (old.id === "memory-dialog") await panel._openMemory(source._editingMemory?.memory_id);
     else if (old.id === "knowledge-dialog") {
       if (!await openRecoveryEditor(() => panel._openKnowledge(source._editingSource?.source_id), () => panel._knowledgeLoadToken)) return;
     }
     else if (old.id === "temporary-memory-dialog") {
-      const {openTemporaryMemory} = await import("./management-temporary-memory.js");
       if (!canOpen()) return;
       const memoryId = source._temporaryMemoryDraft?.memory_id;
       // Expiry or deletion can remove the saved item during a disconnect. Do
       // not silently leave its retained edits in the detached panel, or reopen
       // them as a new record. Preserve the original until explicit discard.
       if (!panel._result?.memories?.some(memory => memory.memory_id === memoryId)) return showRecoveredEditorValues(panel, old, values, ownsContext);
-      openTemporaryMemory(panel, memoryId);
+      getRouteFeature(view).openTemporaryMemory(panel, memoryId);
     } else if (old.id === "ha-llm-tools-dialog") {
       await panel._ensureHALlmTools?.();
       if (!canOpen()) return;
       if (!await openRecoveryEditor(() => panel._openHALlmTools?.(), () => panel.shadowRoot.querySelector("#ha-llm-tools-dialog"))) return;
     } else return;
     if (!current()) return;
-    // Finish asynchronous preparation before checking the fresh baseline or
-    // publishing edits. A detach must never retain a half-transferred source.
-    let toolEditor;
-    if (old.id === "tool-dialog") {
-      const {getToolYamlEditor} = await import("./tool-yaml-editor-adapter.js");
-      if (!current() || !openedEditor?.owns()) return;
-      toolEditor = getToolYamlEditor(panel);
-    }
+    if (openedEditor && !openedEditor.owns()) return;
     const dialog = panel.shadowRoot.querySelector(`#${old.id}`);
     if (!dialog?.open) return;
     // A changed saved baseline needs review, not an automatic rebase of an
@@ -304,6 +309,7 @@ export async function recoverDisconnectedEditor(panel, source, retry = () => rec
       showRecoveredEditorValues(panel, old, values, ownsContext);
       return;
     }
+    const toolEditor = old.id === "tool-dialog" ? getConfigurationTools().getToolYamlEditor(panel) : null;
     const controls = editorControls(dialog);
     for (const [index, value] of values.entries()) {
       const control = value.id ? controls.find(control => (control.id || control.name) === value.id) : controls[index];
@@ -313,7 +319,10 @@ export async function recoverDisconnectedEditor(panel, source, retry = () => rec
       control.dispatchEvent(new CustomEvent(control.tagName === "HA-SELECTOR" ? "value-changed" : "change", {bubbles:true, detail:{value:clone(value.value)}}));
     }
     if (old.id === "group-dialog") panel._groupIdEdited = source._groupIdEdited;
-    if (toolEditor) toolEditor.setYaml(old.querySelector("#tool-yaml").value);
+    if (toolEditor) {
+      toolEditor.setYaml(old.querySelector("#tool-yaml").value, undefined, {preserveText:true});
+      toolEditor.focus();
+    }
     // Select options and dynamically created controls may have changed without
     // changing the saved definition. Never consume the source unless every
     // authored value survived; retain the complete copy for explicit review.

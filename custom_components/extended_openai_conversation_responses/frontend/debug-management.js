@@ -99,7 +99,7 @@ export function bindManagementDebug(panel) {
   if (panel._viewKey() !== DEBUG_VIEW || panel._data?.is_admin !== true) return;
   const debugPanel = panel.shadowRoot?.querySelector(DEBUG_TAG);
   if (debugPanel) {
-    debugPanel._managementAgentId = panel._selectedAgent?.()?.subentry_id || null;
+    debugPanel._managementAgent = panel._selectedAgent?.();
     debugPanel.hass = panel._hass;
   }
 }

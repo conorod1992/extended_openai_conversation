@@ -33,6 +33,7 @@ FIXTURE_OVERRIDES = {
     "archive_model_search_enabled": True,
     "archive_retention_days": 7,
     "archive_session_timeout_minutes": 60,
+    "camera_inspection": True,
     "chat_model": "gpt-5.6",
     "context_threshold": 28000,
     "context_truncate_strategy": "clear",
@@ -97,9 +98,14 @@ FIXTURE_OVERRIDES = {
     "memory_retrieval_mode": "hybrid",
     "prompt": "Preserve café 🎯 and answer in English.",
     "reasoning_effort": "medium",
+    "repeat_last_response": False,
+    "response_verbosity": "low",
     "service_tier": "auto",
     "shared_archive_enabled": True,
     "shared_memory_mode": "explicit",
+    "shortcut_creation": "selected",
+    "shortcut_creation_in_guest_mode": True,
+    "shortcut_creation_mode": "on_request",
     "shorten_tool_call_id": True,
     "speech_processing_enabled": True,
     "speech_regex_replacements": [{"pattern": "alpha", "replacement": "beta"}],
@@ -119,15 +125,16 @@ FIXTURE_OVERRIDES = {
 }
 
 
-def maximal_agent_options() -> dict:
+def maximal_agent_options(*, shortcut_creator_id: str) -> dict:
     """Validate and return the maximal config, failing on every new field."""
     defaults = agent_config.agent_config_defaults()
-    assert set(FIXTURE_OVERRIDES) | set(FIXTURE_EXCEPTIONS) == set(
+    overrides = {**FIXTURE_OVERRIDES, "shortcut_creators": [shortcut_creator_id]}
+    assert set(overrides) | set(FIXTURE_EXCEPTIONS) == set(
         agent_config.AGENT_CONFIG_FIELDS
     ), "Classify every persistent field in the maximal backup fixture"
-    for key, value in FIXTURE_OVERRIDES.items():
+    for key, value in overrides.items():
         assert value != defaults.get(key), f"{key} must exercise a non-default value"
-    normalized = agent_config.normalize_agent_config(FIXTURE_OVERRIDES)
-    for key in FIXTURE_OVERRIDES:
+    normalized = agent_config.normalize_agent_config(overrides)
+    for key in overrides:
         assert normalized[key] != defaults.get(key), f"{key} normalized to its default"
     return normalized

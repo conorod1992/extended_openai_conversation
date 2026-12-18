@@ -69,6 +69,8 @@ def test_service_migration_covers_all_recognized_historical_shapes() -> None:
         if name == "execute_service_single":
             service_data = migrated_parameters["properties"]["service_data"]
         else:
+            assert migration.stock_execute_services_schema(original)
+            assert migration.stock_execute_services_schema(migrated_tool)
             list_schema = migrated_parameters["properties"]["list"]
             assert list_schema["maxItems"] == migration.MAX_NATIVE_SERVICE_ACTIONS
             service_data = list_schema["items"]["properties"]["service_data"]
@@ -347,3 +349,30 @@ def test_representation_and_quarantined_sibling_migrate_independently(native, da
         assert decoded[1] == 42
     assert migration.migrate_legacy_stock_native_function_tools_yaml(result) == (result, False)
     assert isinstance(result, list) == native
+
+
+def test_schema_upgrade_must_still_fit_the_saved_yaml_reader(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import (
+        yaml_serialization,
+    )
+
+    tool = _tool("execute_service", migration._LEGACY_PRESET_EXECUTE_SERVICE_PARAMETERS)
+    source = yaml.safe_dump([tool], sort_keys=False)
+    expanded, changed = migration.migrate_legacy_stock_native_function_tools_yaml(
+        source
+    )
+    limit = len(source.encode())
+    assert changed and len(expanded.encode()) > limit
+
+    monkeypatch.setattr(
+        yaml_serialization,
+        "_AUTHORED_LIMITS",
+        yaml_serialization.YamlLimits(max_source_bytes=limit),
+    )
+    assert yaml_serialization.load_authored_config(source) == [tool]
+    with pytest.raises(yaml_serialization.SerializedDocumentLimit):
+        yaml_serialization.load_authored_config(expanded)
+    assert migration.migrate_legacy_stock_native_function_tools_yaml(source) == (
+        source,
+        False,
+    )

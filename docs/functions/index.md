@@ -6,6 +6,8 @@ You do **not** need to define a custom function just to control an ordinary expo
 
 Custom functions are for cases where the model needs a new action or data source.
 
+Before enabling a Function Tool, review its templates, credentials and any scripts or external services it calls. [Permission checks](../features/home-assistant-access.md#limits-of-permission-checks) cannot guarantee that every effect is safe, especially on shared voice devices.
+
 ## When to create one
 
 Examples include:

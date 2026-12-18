@@ -119,7 +119,12 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Request Rule group counts and defaults add 299 bytes of total JavaScript.
 # Native Home Assistant sidebar access adds about 1 kB to the management shell.
 # Usability follow-up adds grouped settings, scoped actions, and mobile request summaries.
-CEILINGS = {"javascript": 979_500, "css": 65_000, "management_entry": 132_400}
+# Camera permissions and debugging, shortcuts, timing upgrades and live
+# model controls on the mobile shell bring JS to 993,171 bytes. HA fragment
+# navigation and assistant isolation add 251 bytes, including 57 in the entry.
+# Request Rule creation modes, satellite replay settings and requested-call
+# help bring total JS to 995,897 bytes. Keep the existing entry and CSS limits.
+CEILINGS = {"javascript": 995_950, "css": 65_000, "management_entry": 132_500}
 
 
 def measure(dist: Path) -> dict[str, int]:

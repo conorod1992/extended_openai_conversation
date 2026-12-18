@@ -48,7 +48,8 @@ assert.deepEqual(Object.getOwnPropertyDescriptors(Panel.prototype), panelMethods
 // First embedded load selects the owning assistant before any run request.
 const debug = new Debug();
 debug.embedded = true;
-debug._managementAgentId = "agent-a";
+debug._entryId = "entry-a";
+debug._subentryId = "agent-a";
 const debugCalls = [];
 debug._hass = {callWS: async (message) => {
   debugCalls.push(message);

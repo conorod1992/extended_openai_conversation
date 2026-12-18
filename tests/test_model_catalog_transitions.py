@@ -86,6 +86,29 @@ async def test_catalogue_auto_route_preserves_existing_native_tool_capacity(
     options["functions"].append(ha_tool)
     assert await check_manager._candidate_preserves_saved_requests(data.BUNDLED_CATALOG)
     assert not await check_manager._candidate_preserves_saved_requests(candidate)
+
+    # A previous Chat route already had this cap. A previous unusable route
+    # had no capacity to preserve. Neither should prevent recovery while a
+    # configured HA tool has no discovery context.
+    from custom_components.extended_openai_conversation_responses.request import (
+        validate_runtime_readiness,
+    )
+    from homeassistant.exceptions import HomeAssistantError
+
+    capped = data.catalog_model_metadata(candidate, "gpt-4o", provider="openai")
+    unavailable = deepcopy(capped)
+    unavailable["api"] = {"responses": False, "chat_completions": False}
+    with pytest.raises(HomeAssistantError):
+        validate_runtime_readiness(options, entry.data, model_capabilities=unavailable)
+    for previous in (capped, unavailable):
+        snapshot = validate_runtime_readiness(
+            options,
+            entry.data,
+            model_capabilities=capped,
+            previous_model_capabilities=previous,
+        )
+        assert snapshot.api_mode == "chat_completions"
+        assert snapshot.tool_limit == 128
     ha_tool["enabled"] = False
     assert await check_manager._candidate_preserves_saved_requests(candidate)
 

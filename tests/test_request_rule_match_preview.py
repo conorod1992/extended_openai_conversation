@@ -346,3 +346,36 @@ def test_preview_respects_native_termination_before_ai_handoff(
     preview = request_rule_match_preview(match)["would_do"]
     assert preview["provider_input"] == provider_input
     assert preview.get("terminal", False) == (provider_input == "none")
+
+
+async def test_dynamic_function_and_stopped_capture_preview_do_not_imply_ai_handoff(
+    hass,
+):
+    """A runtime-only Function is unresolved, and stop still prevents handoff."""
+    from unittest.mock import AsyncMock
+
+    match = _local_match()
+    match.rule.update(ai_input_mode="capture", ai_input_capture="room")
+    match.rule["action"].update(
+        continue_to_ai=True,
+        actions=[
+            {
+                "action": "extended_openai_conversation_responses.call_function",
+                "data": {"function": "{{ chosen_tool }}", "arguments": {}},
+            },
+            {"stop": "Finished locally"},
+        ],
+    )
+    preview = await async_request_rule_match_preview(
+        hass,
+        SimpleNamespace(async_match=AsyncMock(return_value=match)),
+        "good night kitchen",
+        request_options={"functions": []},
+    )
+    assert preview["execution"]["diagnostics"] == []
+    assert preview["would_do"]["terminal"]
+    assert preview["would_do"]["provider_input"] == "none"
+    (step,) = preview["matched_rules"]
+    assert step["status"] == "stopped"
+    assert step["ai_input"] is None
+    hass.services.async_call.assert_not_called()

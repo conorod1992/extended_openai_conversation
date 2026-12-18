@@ -16,6 +16,7 @@ from custom_components.extended_openai_conversation_responses import (
 def _entry_and_subentry():
     entry = SimpleNamespace(
         entry_id="entry",
+        title="Provider",
         data={},
         runtime_data=None,
     )
@@ -263,3 +264,49 @@ async def test_overview_primary_falls_back_when_health_projection_fails(
     assert health["function_tools"] == {"loading": True}
     assert health["provider_runtime"]["client_loaded"] is False
     assert health["can_manage"] is True
+
+
+async def test_function_preview_exception_does_not_hide_overview(
+    hass, monkeypatch, caplog
+):
+    entry, subentry = _entry_and_subentry()
+    preview = Mock(side_effect=RuntimeError("broken preview"))
+    monkeypatch.setattr(loading, "peek_function_tool_health", preview)
+    result = await loading.async_overview_primary(hass, entry, subentry, is_admin=True)
+    assert result["agent"]["title"] == subentry.title
+    assert result["agent"]["function_count"] is None
+    preview.assert_called_once()
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert sum("Overview Function Tool preview unavailable" in m for m in warnings) == 1
+    assert "broken preview" not in caplog.text
+
+
+def test_precomputed_overview_does_not_reopen_knowledge_or_guest_mode(
+    hass, monkeypatch
+):
+    entry, subentry = _entry_and_subentry()
+    knowledge = SimpleNamespace(
+        initialized=True,
+        needs_storage_repair=False,
+        source_count=2,
+        total_source_count=4,
+    )
+    monkeypatch.setattr(loading, "get_loaded_knowledge", Mock(return_value=knowledge))
+    live = loading._agent_snapshot(hass, entry, subentry)
+    monkeypatch.setattr(
+        loading, "get_loaded_knowledge", Mock(side_effect=AssertionError)
+    )
+    monkeypatch.setattr(
+        loading, "get_loaded_guest_mode", Mock(side_effect=AssertionError)
+    )
+    cached = loading._agent_snapshot(
+        hass,
+        entry,
+        subentry,
+        guest_status=live["guest_mode"],
+        knowledge_source_count=2,
+        knowledge_total_source_count=4,
+    )
+    assert cached == live
+    loading.get_loaded_knowledge.assert_not_called()
+    loading.get_loaded_guest_mode.assert_not_called()

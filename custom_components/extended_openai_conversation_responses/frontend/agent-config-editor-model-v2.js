@@ -2,7 +2,15 @@ import {bindConfigurationInputs} from "./configuration-inputs.js";
 import {applyTargetedConfigDirty} from "./management-state-safety.js";
 import {bindConfiguration as bindBaseConfiguration} from "./agent-config-editor-base.js";
 import {capabilityModelForPanel, lookupModelData, modelProviderForPanel} from "./model-catalog.js";
-import {refreshApiModePresentation, refreshReasoningEffortPresentation} from "./agent-config-model-presentation.js";
+import {refreshApiModePresentation, refreshMountedParameters, refreshReasoningEffortPresentation} from "./agent-config-model-presentation.js";
+import {refreshModelGuidance} from "./management-configuration-guidance.js";
+
+function refreshModelPresentation(panel) {
+  refreshApiModePresentation(panel);
+  if (!panel.shadowRoot?.querySelector?.("#config-model")) return;
+  refreshMountedParameters(panel);
+  refreshModelGuidance(panel);
+}
 
 function currentConfig(panel) {
   return panel?._draft || panel?._result?.config || {};
@@ -83,7 +91,7 @@ async function ensureCatalogData(panel) {
   try {
     await lookupModelData(panel, model, "lookup", current);
     if (!current()) return;
-    refreshApiModePresentation(panel);
+    refreshModelPresentation(panel);
     // Keep active controls intact, then publish the remaining derived fields
     // after focus actually leaves editing instead of leaving them stale.
     if (protectedModelFocus(panel.shadowRoot)) { deferModelRender(panel, current); return; }
@@ -314,7 +322,7 @@ export async function changeConfigurationModel(panel, control, {preserveReasonin
       refreshReasoningEffortPresentation(panel);
     }
     preparation.defaultsPending = false;
-    refreshApiModePresentation(panel);
+    refreshModelPresentation(panel);
     // Capability presentation still needs a refresh if request validation
     // rejects another draft field. The catalogue itself already applies.
     if (protectedModelFocus(panel.shadowRoot) && panel.shadowRoot.activeElement !== control) deferModelRender(panel, current);
@@ -326,7 +334,7 @@ export async function changeConfigurationModel(panel, control, {preserveReasonin
       draft, model:capabilityModelForPanel(panel, draft), provider:modelProviderForPanel(panel),
       capabilities:validation.model_capabilities,
     };
-    refreshApiModePresentation(panel);
+    refreshModelPresentation(panel);
     // A model change finishes after blur. Do not replace the next control or
     // move focus back while the user is already editing another field.
     const focused = panel.shadowRoot?.activeElement;

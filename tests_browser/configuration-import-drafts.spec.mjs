@@ -107,3 +107,92 @@ for (const bundle of [false, true]) for (const variant of ["unchanged", "newer e
     await expect(tokens).toHaveValue(expected);
   });
 }
+
+
+for (const bundled of [false, true]) {
+  test("Camera sharing is reviewed against saved access before import, bundled=" + bundled, async ({page}) => {
+    await page.setViewportSize({width:bundled ? 375 : 1280, height:800});
+    await page.goto(fixtureUrl("assistant/basics", bundled ? "&bundle=1" : ""));
+    const panel = page.locator("extended-openai-management-panel");
+    await expect(panel.locator('[data-config="max_tokens"]')).toHaveValue("1200");
+    await panel.evaluate(host => {
+      const original = host.hass.callWS.bind(host.hass);
+      window.importWrites = 0;
+      host.hass.callWS = async request => {
+        if (request.section === "configuration" && request.action === "import_preview") return {
+          valid:true, title:"Reviewed", config:JSON.parse(request.document),
+          summary:{model:"gpt-6.2-sol", tools:0, function_groups:0, speech_rules:0,
+            shortcut_creation:{policy:JSON.parse(request.document).shortcut_creation || "off"}},
+        };
+        if (request.section === "configuration" && request.action === "import") window.importWrites++;
+        return original(request);
+      };
+      // An unsaved expansion is not the saved permission baseline.
+      host._draft.camera_inspection = true;
+    });
+    await panel.locator(".agent-actions-menu > summary").click();
+    await panel.locator("#import-agent").click();
+    const apply = panel.locator("#import-apply");
+    const summary = panel.locator("#import-summary");
+    const dialog = panel.locator("#confirm-dialog");
+    const warning = /shared voice requests.*one still.*OpenAI.*off during Guest Mode/;
+    const review = async enabled => {
+      await panel.locator("#import-document").fill(JSON.stringify({camera_inspection:enabled}));
+      await expect(apply).toBeDisabled();
+      await expect(summary).not.toContainText(warning);
+      await panel.locator("#import-preview").click();
+      await expect(apply).toBeEnabled();
+      await expect(summary).toContainText("Request Rule creation will be disabled.");
+    };
+    for (const mode of ["new", "current"]) {
+      await panel.locator('input[name="import-mode"][value="' + mode + '"]').check();
+      await review(true);
+      await expect(summary).toContainText(warning);
+      await apply.click();
+      await expect(dialog).toContainText(warning);
+      await panel.locator("#confirm-cancel").click();
+      await expect(dialog).not.toBeVisible();
+    }
+    await panel.evaluate(host => {host._configData.config.camera_inspection = true;});
+    for (const enabled of [false, true]) {
+      await review(enabled);
+      await expect(summary).not.toContainText(warning);
+      await apply.click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).not.toContainText(warning);
+      await panel.locator("#confirm-cancel").click();
+    }
+    const shared = /Anyone using this assistant.*shared satellites.*create Request Rules/;
+    await panel.evaluate(host => {
+      host._draft.shortcut_creation_mode = "on_request";
+      host._draft.shortcut_creation = "anyone";
+      host._configData.config.camera_inspection = false;
+    });
+    for (const mode of ["new", "current"]) {
+      await panel.locator('input[name="import-mode"][value="' + mode + '"]').check();
+      await panel.locator("#import-document").fill(JSON.stringify({shortcut_creation_mode:"on_request", shortcut_creation:"anyone", camera_inspection:mode === "current"}));
+      await panel.locator("#import-preview").click();
+      await expect(summary).toContainText("Anyone using this assistant");
+      await apply.click();
+      await expect(dialog).toContainText(shared);
+      if (mode === "current") await expect(dialog).toContainText(warning);
+      else await expect(dialog).not.toContainText(warning);
+      await panel.locator("#confirm-cancel").click();
+      await expect(dialog).not.toBeVisible();
+    }
+    await panel.evaluate(host => {
+      host._configData.config.shortcut_creation_mode = "on_request";
+      host._configData.config.shortcut_creation = "anyone";
+    });
+    for (const policy of ["anyone", "off"]) {
+      await panel.locator("#import-document").fill(JSON.stringify({shortcut_creation:policy}));
+      await panel.locator("#import-preview").click();
+      await apply.click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).not.toContainText(shared);
+      await expect(dialog).not.toContainText(warning);
+      await panel.locator("#confirm-cancel").click();
+    }
+    expect(await page.evaluate(() => window.importWrites)).toBe(0);
+  });
+}

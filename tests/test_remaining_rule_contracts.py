@@ -12,8 +12,10 @@ from custom_components.extended_openai_conversation_responses import (
 from custom_components.extended_openai_conversation_responses.guest_mode import (
     GuestCapabilityPolicy,
 )
+from custom_components.extended_openai_conversation_responses.ha_typing_compat import (
+    UNDEFINED,
+)
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.typing import UNDEFINED
 from tests.test_request_rules import local_rule, manager
 
 

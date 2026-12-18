@@ -19,7 +19,9 @@ from tests_stress.test_os_storage_faults import real_store_io  # noqa: F401
 
 
 @pytest.mark.usefixtures("real_store_io")
-@pytest.mark.parametrize("cut", ["committed", "partial-tail", "lost-ack", "recovery-rewrite"])
+@pytest.mark.parametrize(
+    "cut", ["committed", "partial-tail", "lost-ack", "recovery-rewrite", "lost-base"]
+)
 async def test_archive_appends_retain_native_store_and_recover_after_interruption(hass, monkeypatch, cut):
     def new_archive():
         storage = HomeAssistantArchiveStorage(hass, "partition-append", "assistant")
@@ -58,7 +60,12 @@ async def test_archive_appends_retain_native_store_and_recover_after_interruptio
     next_text = "A new retained fact: café\n東京"
 
     def interrupt(path, key, offset, turn):
-        if cut in {"partial-tail", "recovery-rewrite"}:
+        if cut == "lost-base":
+            with path.open("r+b") as stream:
+                stream.truncate(offset - 1)
+                stream.flush()
+                os.fsync(stream.fileno())
+        elif cut in {"partial-tail", "recovery-rewrite"}:
             with path.open("r+b") as stream:
                 stream.seek(offset)
                 stream.write(b',{"turn_id":"torn')
@@ -82,6 +89,19 @@ async def test_archive_appends_retain_native_store_and_recover_after_interruptio
             with pytest.raises(OSError, match="interrupted append"):
                 await record(next_text)
         assert (await storage.async_load_metadata())["pending_append"]["tail_offset"] == offset
+
+    if cut == "lost-base":
+        metadata_path = Path(storage._metadata.path)
+        saved_journal = metadata_path.read_bytes()
+        truncated = path.read_bytes()
+        assert truncated == original[: offset - 1]
+        for _ in range(2):
+            _, fresh = new_archive()
+            with pytest.raises(ValueError, match="missing its last turn"):
+                await fresh.async_initialize()
+            assert path.read_bytes() == truncated
+            assert metadata_path.read_bytes() == saved_journal
+        return
 
     expected.append(next_text)
     if cut == "recovery-rewrite":

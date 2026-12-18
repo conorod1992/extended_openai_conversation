@@ -1,5 +1,5 @@
 import {expect, test} from "@playwright/test";
-import {browserToolYaml, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
+import {browserToolYaml, expectHarnessClean, fixtureUrl, mountFreshAccountPanel, trackPageErrors} from "./browser-helpers.mjs";
 
 async function installFakeHaYamlEditor(page) {
   await page.addInitScript(() => {
@@ -130,6 +130,33 @@ test("native Function Tool routes retain enable, config-check, and open-dialog a
   await expect(card).not.toContainText("Unsaved before agent switch");
 
   await expectHarnessClean(page, pageErrors);
+});
+
+test("recovered YAML stays editable verbatim when native hydration reformats it", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("capabilities/functions", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#function-add")).toBeVisible();
+  await panel.evaluate(host => { host.hass = {...host.hass, user:{id:"admin",is_admin:true}}; });
+  await panel.locator("#function-add").click();
+  await panel.locator("#add-tool").click();
+  const editor = panel.locator("#tool-yaml-native");
+  await waitForTool(editor, "browser_tool");
+  const draft = "# unsaved comment\n" + browserToolYaml("Keep my formatting");
+  await editor.evaluate((element, yaml) => element.setYamlForTest(yaml), draft);
+  await mountFreshAccountPanel(panel);
+  await expect.poll(() => editor.evaluate(element => element.lastSetValue?.spec?.description)).toBe("Keep my formatting");
+  const raw = panel.locator("#tool-yaml");
+  await expect(raw).toBeVisible();
+  await expect(raw).toBeFocused();
+  expect(await raw.inputValue()).toBe(draft);
+  expect(await saveCalls(page)).toHaveLength(0);
+  const edited = draft + "# still editing\n";
+  await raw.fill(edited);
+  await panel.locator("#tool-save").click();
+  await expect(panel.locator("#tool-dialog")).toBeHidden();
+  expect((await saveCalls(page)).map(call => call.yaml)).toEqual([edited]);
+  await expectHarnessClean(page, errors);
 });
 
 test("native editor survives repeated dialog cycles, rapid edits, and large complex YAML", async ({page}) => {

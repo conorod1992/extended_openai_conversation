@@ -90,6 +90,8 @@ async def test_real_ha_voice_broadcast_waits_for_idle_target_and_skips_origin(
 
     assert response["response"] == "Broadcast queued."
     assert response["handled_locally"] is True
+    assert response["matched_intent"] == "ExtendedBroadcast"
+    assert "matched_rule" not in response
     provider_path.assert_not_awaited()
     assert announce_calls == []
 

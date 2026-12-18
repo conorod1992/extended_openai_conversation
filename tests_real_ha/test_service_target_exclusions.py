@@ -497,8 +497,10 @@ async def test_generic_power_checks_targets_forwarded_to_an_opaque_delegate(
 
 
 async def test_broad_targets_and_unsupported_exclusions_fail_closed(
-    hass, switch_targets
+    hass, switch_targets, monkeypatch
 ):
+    from homeassistant.helpers import config_validation as cv
+
     visible, hidden, _, _, effects = switch_targets
     data = {"entity_id": "all", "exclude": {"entity_id": [hidden]}}
     with pytest.raises(HomeAssistantError, match="'all' is not supported"):
@@ -517,4 +519,8 @@ async def test_broad_targets_and_unsupported_exclusions_fail_closed(
                 resolve_action_entity_ids(
                     hass, "switch", "turn_on", {**data, "exclude": invalid}
                 )
+        # A partial HA API must not narrow the authorized set without validation.
+        monkeypatch.delattr(cv, "TARGET_EXCLUDE_SCHEMA")
+        with pytest.raises(HomeAssistantError, match="cannot validate target exclusions"):
+            resolve_action_entity_ids(hass, "switch", "turn_on", data)
     assert not effects

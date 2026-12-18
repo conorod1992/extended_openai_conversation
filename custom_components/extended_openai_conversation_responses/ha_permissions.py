@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 from homeassistant.auth import (
     EVENT_USER_ADDED,
@@ -14,12 +14,17 @@ from homeassistant.auth import (
     EVENT_USER_UPDATED,
     permissions as ha_permissions,
 )
+from homeassistant.auth.models import User
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.core import Context, Event, HomeAssistant, callback, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
 from .exceptions import EntityNotExposed
+
+
+class ActionAuthorizationError(HomeAssistantError):
+    """Authority was refused before submitting a service action."""
 
 
 class _AuthorityState(Enum):
@@ -34,7 +39,7 @@ _SETUP_KEY = f"{DOMAIN}.permission_users_setup"
 
 
 def _filter_entity_ids_compat(
-    user: Any, entity_ids: Iterable[str], policy: str
+    user: User, entity_ids: Iterable[str], policy: str
 ) -> list[str]:
     """Use the per-entity permissions API when Core lacks its batch helper."""
     return [
@@ -104,7 +109,7 @@ async def async_setup_ha_permissions(hass: HomeAssistant) -> None:
     # Request context binding belongs to the conversation entry point. Setup only
     # maintains the live permission cache used by synchronous exposure helpers.
 
-    cache: dict[str, Any] = hass.data.setdefault(_USER_CACHE_KEY, {})
+    cache: dict[str, User] = hass.data.setdefault(_USER_CACHE_KEY, {})
     users = await hass.auth.async_get_users()
     cache.clear()
     cache.update({user.id: user for user in users})
@@ -126,13 +131,18 @@ async def async_setup_ha_permissions(hass: HomeAssistant) -> None:
         # Fail closed immediately while a changed permission set is refreshed.
         cache.pop(user_id, None)
         if event.event_type != EVENT_USER_REMOVED:
-            hass.async_create_task(
+            _ = hass.async_create_task(
                 _async_refresh_user(user_id),
                 f"Refresh {DOMAIN} permissions for {user_id}",
             )
 
     for event_type in (EVENT_USER_ADDED, EVENT_USER_UPDATED, EVENT_USER_REMOVED):
         hass.bus.async_listen(event_type, _auth_changed)
+
+
+def cached_ha_user(hass: HomeAssistant, user_id: str) -> User | None:
+    """Return HA's cached user; auth change events invalidate it immediately."""
+    return cast(User | None, hass.data.get(_USER_CACHE_KEY, {}).get(user_id))
 
 
 def filter_entities_for_active_user(
@@ -149,7 +159,7 @@ def filter_entities_for_active_user(
         # Assist exposure boundary. Identity mappings are not authorization.
         return entities
 
-    user = hass.data.get(_USER_CACHE_KEY, {}).get(user_id)
+    user = cached_ha_user(hass, user_id)
     if user is None or not getattr(user, "is_active", True):
         return []
 
@@ -166,8 +176,8 @@ def entity_access_error(
     hass: HomeAssistant, entity_ids: Iterable[str]
 ) -> EntityNotExposed:
     """Explain a denied scope without assuming filtered entities are unexposed."""
+    from homeassistant.components.homeassistant.const import DATA_EXPOSED_ENTITIES
     from homeassistant.components.homeassistant.exposed_entities import (
-        DATA_EXPOSED_ENTITIES,
         async_should_expose,
     )
 
@@ -178,7 +188,7 @@ def entity_access_error(
         return EntityNotExposed("", reason="invalid_target")
     context = get_active_ha_context()
     if context is not None and context.user_id:
-        user = hass.data.get(_USER_CACHE_KEY, {}).get(context.user_id)
+        user = cached_ha_user(hass, context.user_id)
         if (
             user is None
             or not getattr(user, "is_active", True)
@@ -212,9 +222,16 @@ async def async_require_control_permission(
     if not user_id:
         return context
 
-    user = await hass.auth.async_get_user(user_id)
+    require_user_control_permission(await hass.auth.async_get_user(user_id), entity_ids)
+    return context
+
+
+def require_user_control_permission(
+    user: User | None, entity_ids: Iterable[str]
+) -> None:
+    """Apply the same control check at lookup and at synchronous submission."""
     if user is None or not getattr(user, "is_active", True):
-        raise HomeAssistantError("Home Assistant user is unavailable or inactive")
+        raise ActionAuthorizationError("Home Assistant user is unavailable or inactive")
 
     targets = sorted(set(entity_ids))
     if not targets:
@@ -222,8 +239,8 @@ async def async_require_control_permission(
         # Only users whose CONTROL policy already covers every entity can safely
         # authorize an action that cannot be resolved to concrete entity IDs.
         if user.is_admin or user.permissions.access_all_entities(POLICY_CONTROL):
-            return context
-        raise HomeAssistantError(
+            return
+        raise ActionAuthorizationError(
             "Home Assistant user cannot authorize an action without a resolvable "
             "entity target"
         )
@@ -233,9 +250,8 @@ async def async_require_control_permission(
         if not user.permissions.check_entity(entity_id, POLICY_CONTROL)
     ]
     if denied:
-        raise HomeAssistantError(
+        raise ActionAuthorizationError(
             "Home Assistant user does not have permission to control: "
             + ", ".join(denied)
             + ". Ask a Home Assistant administrator to review user permissions."
         )
-    return context

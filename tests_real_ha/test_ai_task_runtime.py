@@ -112,6 +112,13 @@ class FakeClient:
         self.chat = SimpleNamespace(completions=self.completions)
 
 
+def _task_context(context: Context) -> dict[str, Context]:
+    """HA 2026.7 creates an AI Task without a caller context parameter."""
+    if "context" in inspect.signature(ai_task.async_generate_data).parameters:
+        return {"context": context}
+    return {}
+
+
 class ContextProbeTool(llm.Tool):
     """Caller-owned HA LLM tool that records the authoritative request context."""
 
@@ -340,7 +347,7 @@ async def test_caller_llm_tool_executes_with_the_original_home_assistant_context
     user = MockUser(id="ai-task-runtime-user", name="AI Task Runtime User")
     user.mock_policy({"entities": {"entity_ids": {entity_id: {"control": True}}}})
     user.add_to_hass(hass)
-    context = Context(user_id=user.id)
+    task_context = _task_context(Context(user_id=user.id))
 
     result = await ai_task.async_generate_data(
         hass,
@@ -348,7 +355,7 @@ async def test_caller_llm_tool_executes_with_the_original_home_assistant_context
         entity_id=entity_id,
         instructions="Use the available tool once.",
         llm_api=caller_api,
-        context=context,
+        **task_context,
     )
 
     assert result.data == "Tool round trip complete"
@@ -357,8 +364,10 @@ async def test_caller_llm_tool_executes_with_the_original_home_assistant_context
     tool_input, llm_context = tool.calls[0]
     assert tool_input.tool_name == "context_probe"
     assert tool_input.tool_args == {"value": "from-model"}
-    assert llm_context.context is context
-    assert llm_context.context.user_id == user.id
+    # Core supplies no context on 2026.7. EOAI must not manufacture one.
+    assert llm_context.context is task_context.get("context")
+    if task_context:
+        assert llm_context.context.user_id == user.id
     second_messages = _flatten_text(client.completions.calls[1]["messages"])
     assert "from-model" in second_messages
 
@@ -395,6 +404,7 @@ async def test_ai_task_tool_budget_acknowledges_refused_overflow(
     user = MockUser(id="budget-user", name="Budget User")
     user.mock_policy({"entities": {"entity_ids": {entity_id: {"control": True}}}})
     user.add_to_hass(hass)
+    task_context = _task_context(Context(user_id=user.id))
 
     await ai_task.async_generate_data(
         hass,
@@ -402,7 +412,7 @@ async def test_ai_task_tool_budget_acknowledges_refused_overflow(
         entity_id=entity_id,
         instructions="Attempt too many tool calls.",
         llm_api=caller_api,
-        context=Context(user_id=user.id),
+        **task_context,
     )
 
     assert [call.id for call, _context in tool.calls] == [
@@ -410,7 +420,8 @@ async def test_ai_task_tool_budget_acknowledges_refused_overflow(
     ]
     assert all(
         call.tool_args == {"value": "budget"}
-        and llm_context.context.user_id == user.id
+        and llm_context.context is task_context.get("context")
+        and (not task_context or llm_context.context.user_id == user.id)
         for call, llm_context in tool.calls
     )
     assert len(_client.completions.calls) == 2
@@ -725,11 +736,7 @@ async def test_public_ai_task_nested_conversation_owns_its_ha_tool_snapshot(
     assert all(api is not parent_api for api in llm.async_get_apis(hass))
     parent_context = Context(user_id=hass_admin_user.id)
     parent_api.caller_context = parent_context
-    task_context = (
-        {"context": parent_context}
-        if "context" in inspect.signature(ai_task.async_generate_data).parameters
-        else {}
-    )
+    task_context = _task_context(parent_context)
     outer = ToolSnapshot(
         caller_provided=True, caller_prompt="outer", unavailable_sources=["retain"]
     )

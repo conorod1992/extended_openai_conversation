@@ -7,16 +7,18 @@ from typing import Literal
 
 from homeassistant.exceptions import HomeAssistantError
 
+type MutationOutcome = Literal["rejected", "committed", "uncertain"]
+
 
 @dataclass(frozen=True, slots=True)
 class MutationFailure:
-    outcome: Literal["rejected", "committed", "uncertain"]
+    outcome: MutationOutcome
     recovery_pending: bool = False
 
 
 def mark_mutation_failure[E: Exception](
     error: E,
-    outcome: Literal["rejected", "committed", "uncertain"],
+    outcome: MutationOutcome,
     *,
     recovery_pending: bool = False,
 ) -> E:

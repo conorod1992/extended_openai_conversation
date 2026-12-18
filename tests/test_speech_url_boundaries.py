@@ -216,6 +216,21 @@ def test_unspaced_dash_ends_overlong_bare_url(wrapper):
         "https://example.invalid#Boston–Washington",
         "https://example.invalid/path?sig=opaque—value",
         "https://example.invalid/path#part—name",
+        "https://example.invalid/path?query=test—never&lang=en",
+        "https://example.invalid/path?query=test–never&lang=en",
+        "https://example.invalid/path?query=test—**never**&lang=de",
+        "https://example.invalid/path?query=test—_never_.html",
+        "https://example.invalid/path?query=test—_value_",
+        "https://example.invalid/path?query=test—**never**/details",
+        "https://example.invalid/path#part—niemals.html",
+        "https://example.invalid/path?query=test—non&lang=it",
+        "https://example.invalid/path#part—mai.html",
+        "https://demo:sample—**never**@example.invalid/path",
+        "https://example.invalid/path#part—never.html",
+        "https://example.invalid/path?query=東京、京都",
+        "https://example.invalid/path?query=東京、京都&lang=ja",
+        "https://example.invalid/path?query=東京。京都。&lang=ja",
+        '"https://example.invalid/path?search=東京、京都"',
         "https://example.invalid/機器—never.html",
         "https://example.invalid/日本語?場所=東京–大阪#取扱説明",
         '"https://example.invalid/案内、注意"',
@@ -229,6 +244,7 @@ def test_bare_url_keeps_path_query_and_fragment_dashes_hidden(url):
     ("tail", "expected"),
     [
         ("—never press Reset.", "Read —never press Reset."),
+        ("–never press Reset.", "Read –never press Reset."),
         ("—no reset is required.", "Read —no reset is required."),
         ("—no, leave it on.", "Read —no, leave it on."),
         ("—consult the manual.", "Read —consult the manual."),
@@ -247,6 +263,44 @@ def test_bare_url_preserves_following_instruction(tail, expected, path):
     source = f"Read https://router.local:8080/{path}{tail}"
     assert process_speech_text(source, {"speech_processing_enabled": True}) == expected
     assert_all_splits(source, expected, max_buffer_chars=64)
+
+
+@pytest.mark.parametrize("marker", ["?lang=", "#"])
+@pytest.mark.parametrize("value", ["en", "a" * 160])
+@pytest.mark.parametrize("tail", [
+    "—never press Reset.", "–never press Reset.", "—NO, leave it alone.", "—don’t reset.", "—do not reset.",
+    "。リセットしないでください。", "，然后不要重置路由器。",
+])
+def test_non_path_instruction_survives_url_removal(marker, value, tail):
+    source = f"Read https://router.local/manual{marker}{value}{tail}"
+    expected = ("Read " if tail.startswith(("—", "–")) else "Read") + tail
+    assert process_speech_text(source, {"speech_processing_enabled": True}) == expected
+    assert_all_splits(source, expected, max_buffer_chars=64)
+
+
+@pytest.mark.parametrize("suffix", ["", "?lang=de", "#setup", "?q=" + "a" * 160])
+@pytest.mark.parametrize(
+    ("tail", "spoken"),
+    [
+        ("—**never** press Reset.", "—never press Reset."),
+        ("—*never* press Reset.", "—never press Reset."),
+        ("—__never__ press Reset.", "—never press Reset."),
+        ("–_never_ press Reset.", "–never press Reset."),
+        ("—**don’t** press Reset.", "—don’t press Reset."),
+        ("—**never press Reset.**", "—never press Reset."),
+        ("—“never” press Reset.", "—“never” press Reset."),
+        ('—"**never**" press Reset.', '—"never" press Reset.'),
+        ("—niemals Reset drücken.", "—niemals Reset drücken."),
+        ("—**Niemals** Reset drücken.", "—Niemals Reset drücken."),
+        ("—nunca pulses Reset.", "—nunca pulses Reset."),
+        ("—non premere Reset.", "—non premere Reset."),
+        ("–**NON** premere Reset.", "–NON premere Reset."),
+        ("—mai premere Reset.", "—mai premere Reset."),
+    ],
+)
+def test_formatted_and_multilingual_negation_after_url(suffix, tail, spoken):
+    source = f"Read https://router.local/manual{suffix}{tail}"
+    assert_all_splits(source, f"Read {spoken}", max_buffer_chars=64)
 
 
 def test_overlong_bare_url_keeps_query_dash_hidden_across_buffers():

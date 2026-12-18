@@ -13,7 +13,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
-from .operation_settlement import async_settle_owned_operation
+from .operation_settlement import (
+    async_observe_owned_operation,
+    async_settle_owned_operation,
+)
 
 if TYPE_CHECKING:
     from homeassistant.helpers.storage import Store
@@ -130,7 +133,9 @@ class AgentMaintenanceGate:
             self._recovery_owner = previous
 
     @asynccontextmanager
-    async def shared(self, *, maintenance: bool = False) -> AsyncIterator[None]:
+    async def shared(
+        self, *, maintenance: bool = False, wait_for_writer: bool = True
+    ) -> AsyncIterator[None]:
         """Enter ordinary agent work, preserving a logical lease across child tasks."""
         self.require_available()
         if maintenance and self.owns_exclusive():
@@ -147,6 +152,13 @@ class AgentMaintenanceGate:
                 # logical request so a waiting writer cannot deadlock on its parent.
                 self._reader_depth[owner] = depth + 1
             else:
+                if not wait_for_writer and (
+                    self._writer_active or self._waiting_writers
+                ):
+                    raise HomeAssistantError(
+                        "Another assistant has pending maintenance. Wait for it to "
+                        "finish and try again."
+                    )
                 await self._condition.wait_for(
                     lambda: not self._writer_active and self._waiting_writers == 0
                 )
@@ -233,12 +245,22 @@ def get_agent_maintenance_gate(
 async def _async_run_exclusive_operation[T](
     gate: AgentMaintenanceGate,
     operation: Callable[[], Awaitable[T]],
+    *,
+    after_release: Callable[[], Awaitable[None]] | None = None,
 ) -> T:
-    """Finish one exclusive operation before propagating caller cancellation."""
+    """Finish admitted work and any required follow-up before caller cancellation."""
+    # A queued request remains cancellable. Once admitted, distinguish the
+    # operation's own failure from cancellation of the caller awaiting it.
     async with gate.exclusive():
-        # Invoke only after admission. The gate's finally releases exclusivity
-        # before the caller observes the result, native failure or cancellation.
-        return await async_settle_owned_operation(operation())
+        outcome, cancellation = await async_observe_owned_operation(operation())
+        result = outcome.result()
+    # Reload may itself need the maintenance gate. Only a successful operation
+    # owns this step, and a second cancellation cannot abandon it either.
+    if after_release is not None:
+        await async_settle_owned_operation(after_release())
+    if cancellation is not None:
+        raise cancellation
+    return result
 
 
 @asynccontextmanager
@@ -297,5 +319,27 @@ async def management_command_lease(
     ):
         yield
         return
-    async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
+    from .shortcut_policy import SHORTCUT_CONFIG_FIELDS
+
+    gate = get_agent_maintenance_gate(hass, entry_id, subentry_id)
+    action = message.get("action")
+    config = message.get("config")
+    section = message.get("section")
+    saving_settings = (section == "configuration" and action in {"save", "update"}) or (
+        section == "function_repair" and action == "configuration_save"
+    )
+    needs_exclusive = (
+        (section == "configuration" and action == "import")
+        or (section == "tools" and action == "upgrade_timing")
+        or (
+            saving_settings
+            and isinstance(config, dict)
+            and bool(config.keys() & SHORTCUT_CONFIG_FIELDS)
+        )
+    )
+    async with gate.exclusive() if needs_exclusive else gate.shared():
+        # Exclusive leases also serve recovery itself. A Management save is
+        # ordinary work, even if it needs to keep readers out while it commits.
+        if needs_exclusive:
+            gate.require_available()
         yield

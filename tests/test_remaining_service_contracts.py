@@ -46,7 +46,8 @@ async def test_provider_change_rejects_concurrent_child_edits(
     monkeypatch.setattr(rr, "validate_routed_request_options", Mock())
     revision = ["before"]
     rules = SimpleNamespace(
-        revision=lambda: revision[0], snapshot=lambda: {"rules": [{"enabled": True}]}
+        revision=lambda: revision[0],
+        snapshot=lambda: {"revision": revision[0], "rules": [{"enabled": True}]},
     )
     monkeypatch.setattr(rr, "async_get_request_rules", AsyncMock(return_value=rules))
 
@@ -103,6 +104,7 @@ async def test_provider_change_validates_only_enabled_rules_and_llm_subentries(
             return_value=SimpleNamespace(
                 revision=lambda: "same",
                 snapshot=lambda: {
+                    "revision": "same",
                     "rules": [enabled, {"id": "disabled", "enabled": False}]
                 },
             )
@@ -153,3 +155,36 @@ async def test_function_service_wraps_the_complete_native_value(hass, monkeypatc
     execute.assert_awaited_once_with("read", {"room": "kitchen"})
     assert result == {"result": value}
     assert result["result"] is value
+
+
+async def test_unavailable_rules_block_endpoint_change_but_permit_key_repair(
+    hass, monkeypatch
+):
+    """Don't treat unreadable routes as an empty list when changing providers."""
+    from homeassistant.config_entries import ConfigEntryState
+    from tests.test_request_rules_management import MemoryStore
+
+    child = SimpleNamespace(subentry_type="conversation", title="Agent", data={})
+    entry = SimpleNamespace(
+        domain=DOMAIN,
+        entry_id="entry",
+        data={CONF_API_KEY: "existing"},
+        subentries={"agent": child},
+        disabled_by=None,
+        state=ConfigEntryState.LOADED,
+    )
+    hass.config_entries.async_get_entry.return_value = entry
+    rules = rr.RequestRules(MemoryStore({"wording_groups": "invalid"}))
+    await rules.async_initialize()
+    assert not rules.routing_available
+    monkeypatch.setattr(rr, "async_get_request_rules", AsyncMock(return_value=rules))
+    monkeypatch.setattr(services, "get_authenticated_client", AsyncMock())
+    handler = (await _handlers(hass))["change_config"]
+    message = {"config_entry": "entry", CONF_API_KEY: "replacement"}
+    with pytest.raises(HomeAssistantError, match="Repair Request Rules"):
+        await handler(_call({**message, "base_url": "https://example.test/v1"}))
+    hass.config_entries.async_update_entry.assert_not_called()
+    await handler(_call(message))
+    hass.config_entries.async_update_entry.assert_called_once_with(
+        entry, data={CONF_API_KEY: "replacement"}
+    )

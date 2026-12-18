@@ -469,7 +469,7 @@ for (const shape of ["nested", "bare"]) {
     const {panel} = host();
     let stored, writes = 0;
     panel._hass.callWS = async message => { writes++; stored = message.api_key; throw lost(); };
-    await assert.rejects(() => updateProviderApiKey(panel, {entry_id:"entry-1"}, "replacement"), error => {
+    await assert.rejects(() => updateProviderApiKey(panel, {entry_id:"entry-1", provider_revision:"reviewed"}, "replacement"), error => {
       assert.equal(error.mutationOutcome, "uncertain");
       assert.match(error.message, /outcome is unknown/);
       if (shape === "nested") assert.match(error.message, /Connection lost/);

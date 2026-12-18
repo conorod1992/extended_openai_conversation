@@ -317,6 +317,13 @@
   border:1px solid var(--primary-color);
 }
 .dialog-actions button.danger{border-color:var(--error-color)}
+dialog[data-eoc-recovered-editor][open]{display:flex;flex-wrap:wrap;gap:12px;padding:20px;overflow:auto}
+[data-eoc-recovered-editor] :is(h2,p,textarea){flex-basis:100%;margin:0;min-width:0}
+[data-eoc-recovered-editor] textarea{font-family:var(--code-font-family,monospace)}
+[data-eoc-recovered-editor] button.danger{margin-inline-start:auto}
+@media(max-width:550px){
+  [data-eoc-recovered-editor] button{flex-basis:100%}
+}
 #tool-error.invalid,#toast.toast-error{color:var(--primary-text-color)}
 #toast.toast-error{background:var(--card-background-color);border:1px solid var(--error-color,#db4437)}
 /* Keep wide data tables inside their grid cell rather than widening the page. */

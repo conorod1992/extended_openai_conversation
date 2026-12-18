@@ -29,6 +29,7 @@ export function invalidateImportPreview(panel, applyButton, summary) {
   panel._importDocument = null;
   panel._importRevision = null;
   panel._importShortenedRetention = null;
+  panel._importAccess = "";
   if (applyButton) applyButton.disabled = true;
   if (summary) summary.textContent = "Validate the document to preview it.";
 }
@@ -120,7 +121,6 @@ export function openConfigurationImport(panel) {
   panel._eocConfigurationImportDialog = renderConfigurationImportDialog;
   panel._ensureOwnedDialog("import-dialog");
   const root = panel.shadowRoot;
-  const actionsMenu = root.querySelector(".agent-actions-menu");
   const dialog = root.querySelector("#import-dialog");
   if (!dialog) return;
   const importDocument = root.querySelector("#import-document"), importApply = root.querySelector("#import-apply"), importSummary = root.querySelector("#import-summary");
@@ -154,8 +154,12 @@ export function openConfigurationImport(panel) {
       panel._importMode = mode;
       panel._importRevision = revision;
       panel._importShortenedRetention = result.shortened_usage_retention || null;
+      const saved = mode === "current" ? panel._configData?.config || {} : {};
+      const imported = result.config || {};
+      panel._importAccess = permissionChangeText(saved, imported);
+      const camera = cameraPermissionText(imported.camera_inspection, saved.camera_inspection);
       const retentionNotice = usageRetentionDeletionNotice(panel._importShortenedRetention);
-      importSummary.textContent = `${result.title} / ${result.summary.model} / ${result.summary.tools} tools / ${result.summary.function_groups} function groups / ${result.summary.speech_rules} speech rules${retentionNotice ? `. ${retentionNotice}` : ""}`;
+      importSummary.textContent = `${result.title} / ${result.summary.model} / ${result.summary.tools} tools / ${result.summary.function_groups} function groups / ${result.summary.speech_rules} speech rules. ${[retentionNotice, camera, shortcutGrantText(result.summary.shortcut_creation)].filter(Boolean).join(" ")}`;
       importApply.disabled = false;
     } catch (err) {
       if (!current()) return;
@@ -165,8 +169,18 @@ export function openConfigurationImport(panel) {
     }
   });
   bindOwnedEvent(root.querySelector("#import-apply"), "click", "assistant-actions", () => applyConfigurationImport(panel, root));
-  bindOwnedEvent(root.querySelector("#import-cancel"), "click", "assistant-actions",()=>{invalidateImportPreview(panel,importApply,importSummary);root.querySelector("#import-dialog").close();actionsMenu?.querySelector("summary")?.focus();});
-  bindOwnedEvent(root.querySelector("#import-dialog"), "cancel", "assistant-actions",()=>{invalidateImportPreview(panel,importApply,importSummary);requestAnimationFrame(()=>actionsMenu?.querySelector("summary")?.focus());});
+  const cancelImport = event => {
+    event.preventDefault();
+    if (!dialog.open || !dialog.isConnected) return;
+    invalidateImportPreview(panel, importApply, importSummary);
+    dialog.close();
+    // Apply recovery while dismissal still owns focus. Waiting for the queued
+    // close event could replace the next field between focus and the first key.
+    if (panel._eocDeferredEditorRender) panel._render();
+    root.querySelector(".agent-actions-menu > summary")?.focus();
+  };
+  bindOwnedEvent(root.querySelector("#import-cancel"), "click", "assistant-actions", cancelImport);
+  bindOwnedEvent(dialog, "cancel", "assistant-actions", cancelImport);
   invalidateImportPreview(panel, importApply, importSummary);
   if (!dialog.open) dialog.showModal();
 }
@@ -189,9 +203,11 @@ export async function applyConfigurationImport(panel, root) {
     return;
   }
   const retentionNotice = usageRetentionDeletionNotice(panel._importShortenedRetention);
+  const permissions = panel._importAccess;
+  if (mode === "new" && permissions && !await panel._confirm("Allow assistant access?", permissions, "Import")) return;
   if (mode === "current" && !await panel._confirm(
     `Overwrite ${panel._selectedAgent?.()?.title || "this assistant"}?`,
-    `The saved configuration will be replaced.${panel._configDirty ? " Your unsaved shared draft will be discarded." : ""}${retentionNotice ? ` ${retentionNotice}` : ""}`,
+    ["The saved configuration will be replaced.", panel._configDirty && "Your unsaved shared draft will be discarded.", permissions, retentionNotice].filter(Boolean).join(" "),
     retentionNotice ? "Overwrite and delete details" : "Overwrite",
   )) return;
   if (!matches()) return;
@@ -258,3 +274,4 @@ export async function applyConfigurationImport(panel, root) {
     button.disabled = !panel._importDocument || Boolean(panel._eocImportRecovery);
   }
 }
+import {cameraPermissionText, permissionChangeText, shortcutGrantText} from "./shortcut-settings.js";

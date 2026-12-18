@@ -31,7 +31,12 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.script import Script
 from tests.strict_provider_contract import validate_request
 from tests_real_ha.test_acceptance_lifecycle import _make_entry
-from tests_real_ha.test_ai_task_runtime import CallerAPI, ContextProbeTool, _entry
+from tests_real_ha.test_ai_task_runtime import (
+    CallerAPI,
+    ContextProbeTool,
+    _entry,
+    _task_context,
+)
 from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_text,
     _chat_sse_tool_call,
@@ -175,7 +180,7 @@ async def test_change_config_azure_task_keeps_original_number_bounds(
         entity_id=entity_id,
         instructions="Choose a score",
         structure=structure,
-        context=Context(user_id=hass_admin_user.id),
+        **_task_context(Context(user_id=hass_admin_user.id)),
     )
     assert result.data == {"score": 5}
     with pytest.raises(HomeAssistantError, match="structure"):
@@ -185,7 +190,7 @@ async def test_change_config_azure_task_keeps_original_number_bounds(
             entity_id=entity_id,
             instructions="Choose a score",
             structure=structure,
-            context=Context(user_id=hass_admin_user.id),
+            **_task_context(Context(user_id=hass_admin_user.id)),
         )
     posts = [request for request in requests if request.method == "POST"]
     assert len(posts) == 2
@@ -438,7 +443,7 @@ async def test_caller_tool_round_trip_crosses_sdk_wire_with_ha_context(
     caller.tools = [probe]
     user = MockUser(id="ai-task-wire-user", name="AI Task Wire User", is_owner=True)
     user.add_to_hass(hass)
-    context = Context(user_id=user.id)
+    task_context = _task_context(Context(user_id=user.id))
     requests: list[dict[str, Any]] = []
 
     async def send(request: httpx.Request, *args: Any, **kwargs: Any) -> httpx.Response:
@@ -487,7 +492,7 @@ async def test_caller_tool_round_trip_crosses_sdk_wire_with_ha_context(
         entity_id=entity_id,
         instructions="Call the context probe.",
         llm_api=caller,
-        context=context,
+        **task_context,
     )
     assert result.data == "Tool wire complete"
     next_task = await ai_task.async_generate_data(
@@ -504,7 +509,8 @@ async def test_caller_tool_round_trip_crosses_sdk_wire_with_ha_context(
     tool_input, llm_context = probe.calls[0]
     assert tool_input.tool_name == "context_probe"
     assert tool_input.tool_args == {"value": "from-wire"}
-    assert llm_context.context is context
+    # Preserve the exact caller where available and never invent one on older Core.
+    assert llm_context.context is task_context.get("context")
     second = requests[1]["body"]
     if mode == API_MODE_RESPONSES:
         function_call = next(
@@ -914,7 +920,7 @@ async def replay_invalid_final_task_action(hass, monkeypatch, mode, trace=None):
             instructions="Call the action then answer",
             structure=schema,
             llm_api=caller,
-            context=Context(),
+            **_task_context(Context()),
         )
     assert effects == ["already completed"]
     record("assert_failure")

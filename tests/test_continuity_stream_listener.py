@@ -294,3 +294,26 @@ def test_nested_same_text_does_not_forward_parent_assist_listener():
                 with forward_chat_log_deltas(source, child, "current question"):
                     assert child.delta_listener is None
         assert source.delta_listener is not None
+
+
+def test_closed_inherited_log_does_not_detach_an_unrelated_live_session():
+    from homeassistant.components.conversation.chat_log import current_chat_log
+    from homeassistant.helpers.chat_session import ChatSession, current_session
+
+    source = _admitted_log()
+    source.turn_active = False
+    parent = ChatSession("live-parent")
+    log_token = current_chat_log.set(source)
+    session_token = current_session.set(parent)
+    try:
+        with chat_log_admission_scope(
+            source, source.conversation_id, "current question"
+        ):
+            assert current_chat_log.get() is None
+            assert current_session.get() is parent
+        assert current_chat_log.get() is None
+        assert current_session.get() is parent
+        assert len(source.content) == 1
+    finally:
+        current_session.reset(session_token)
+        current_chat_log.reset(log_token)

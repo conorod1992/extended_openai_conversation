@@ -67,6 +67,22 @@ def _group(
     }
 
 
+def test_shortcut_admission_never_replaces_an_existing_function():
+    from custom_components.extended_openai_conversation_responses.simple_request_rules import (
+        SHORTCUT_TOOL_NAME, shortcut_creation_tool,
+    )
+
+    custom = _tool(SHORTCUT_TOOL_NAME)
+    regular = _tool("regular")
+    generated = shortcut_creation_tool()
+    later = FunctionToolAdmission(shortcut_creation_available=False)
+    assert later.admit([regular, custom]) == [regular, custom]
+    assert later.admit([regular, generated]) == [regular]
+    assert FunctionToolAdmission(max_tools=1).admit([regular, generated]) == [regular]
+    assert FunctionToolAdmission(max_tools=2).admit([regular, generated]) == [regular, generated]
+    assert FunctionToolAdmission(max_tools=2, extra_tool_count=1).admit([regular, generated]) == [regular]
+
+
 def test_legacy_config_has_no_groups_and_keeps_all_tools(hass) -> None:
     config = normalize_agent_config({"functions": [_tool("one"), _tool("two")]})
     snapshot = agent_config_snapshot(config)

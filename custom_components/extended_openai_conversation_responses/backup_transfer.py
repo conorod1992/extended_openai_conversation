@@ -51,6 +51,8 @@ from .bounded_json import JSONBudgetExceeded, check_redaction_budget, iter_bound
 from .const import DOMAIN
 from .ha_schema import websocket_command as ha_websocket_command
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
+from .private_backup import is_private_document
+from .restore_references import CONFIRM_DESTINATION_REFERENCES
 from .strict_json import (
     finite_json_loads,
     has_surrogate,
@@ -485,8 +487,6 @@ def _resolve_agent(
 
 
 def _redacted_document(snapshot: dict[str, Any]) -> dict[str, Any]:
-    from .private_backup import is_private_document
-
     if is_private_document(snapshot):
         return backup._encode_private_export(snapshot)
     if snapshot.get("format") == transfer.TRANSFER_FORMAT:
@@ -546,7 +546,7 @@ def _build_archive_file(
         ) from err
     document = _redacted_document(snapshot)
     backup._validate_export_wire(document)
-    if not transfer.is_private_document(snapshot):
+    if not is_private_document(snapshot):
         transfer._validate_transfer_configuration_unicode(document)
     fd, path = tempfile.mkstemp(
         prefix="extended-openai-backup-", suffix=".zip", dir=staging_dir
@@ -1787,7 +1787,7 @@ async def _restore_import_admitted(
                 session.preview_requires_reference_acknowledgement
                 and data.get("confirm_references") is not True
             ):
-                raise backup.BackupError(transfer.CONFIRM_DESTINATION_REFERENCES)
+                raise backup.BackupError(CONFIRM_DESTINATION_REFERENCES)
         current = await transfer._current_snapshot(
             hass,
             entry,
@@ -2018,7 +2018,7 @@ def setup_backup_transfer_websocket(hass: HomeAssistant) -> bool:
 
     @callback
     def cleanup_on_stop(_event: Any) -> None:
-        hass.async_create_task(
+        _ = hass.async_create_task(
             _async_cleanup_all(hass), "clean up full backup transfers"
         )
 

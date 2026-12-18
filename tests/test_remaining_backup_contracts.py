@@ -141,6 +141,7 @@ async def test_export_preserves_bounded_read_error(hass, tmp_path, monkeypatch):
         ("latest", "preview is stale"),
         ("target", "target changed after preview"),
         ("cancel-during-snapshot", "expired or was cancelled"),
+        ("superseded-during-snapshot", "preview is stale"),
     ],
 )
 async def test_restore_revalidates_preview_before_writing(
@@ -160,6 +161,8 @@ async def test_restore_revalidates_preview_before_writing(
     async def snapshot(*_, **_kwargs):
         if change == "cancel-during-snapshot":
             bt._imports(hass).pop("session")
+        elif change == "superseded-during-snapshot":
+            bt._latest_previews(hass)[("entry", "agent")] = ("other", "new-preview")
         return _Snapshot({"prompt": "changed" if change == "target" else "original"})
 
     monkeypatch.setattr(transfer, "_current_snapshot", snapshot)
@@ -194,6 +197,8 @@ async def test_restore_revalidates_preview_before_writing(
             data,
         )
     writes.assert_not_called()
+    if change == "superseded-during-snapshot":
+        assert bt._latest_previews(hass)[("entry", "agent")] == ("other", "new-preview")
     if change.startswith("cancel-"):
         assert not (tmp_path / "backup.json").exists()
     else:
@@ -250,3 +255,135 @@ async def test_cancelled_import_cannot_publish_new_preview(
         await bt._inspect_import(hass, "entry", "agent", {"session_id": "session"})
     assert session.preview_token == "preview"
     assert bt._latest_previews(hass)[("entry", "agent")] == ("session", "preview")
+
+
+@pytest.mark.parametrize("committed", [True, False])
+async def test_restore_with_failed_cleanup_never_reopens_consumed_upload(
+    hass, tmp_path, monkeypatch, caplog, committed
+):
+    """The cleanup retry must preserve the outcome and only retry file removal."""
+    session = _import(hass, tmp_path)
+    source = object()
+    monkeypatch.setattr(
+        bt, "_async_load_prepared_restore", AsyncMock(return_value=source)
+    )
+    monkeypatch.setattr(
+        transfer, "async_apply_user_scope_mappings", AsyncMock(return_value=source)
+    )
+    monkeypatch.setattr(
+        transfer,
+        "_current_snapshot",
+        AsyncMock(return_value=_Snapshot({"prompt": "original"})),
+    )
+    failure = backup.BackupError("destination refused")
+
+    async def restore(*args, precondition, **kwargs):
+        await precondition()
+        if not committed:
+            raise failure
+        return {"status": "restored"}
+
+    attempt = AsyncMock(side_effect=restore)
+    monkeypatch.setattr(transfer, "async_restore_transfer", attempt)
+    args = (
+        hass,
+        SimpleNamespace(entry_id="entry"),
+        SimpleNamespace(subentry_id="agent"),
+        {"session_id": "session", "preview_token": "preview"},
+    )
+    with monkeypatch.context() as fault:
+        fault.setattr(
+            bt, "_remove_file", Mock(side_effect=OSError("PRIVATE-STAGING-PATH"))
+        )
+        if committed:
+            assert await bt._restore_import(*args) == {
+                "status": "restored",
+                "cleanup_pending": True,
+            }
+        else:
+            with pytest.raises(backup.BackupError) as caught:
+                await bt._restore_import(*args)
+            assert caught.value is failure
+    assert "PRIVATE-STAGING-PATH" not in caplog.text
+    assert session.session_id not in bt._imports(hass)
+    assert ("entry", "agent") not in bt._latest_previews(hass)
+    assert session.path in bt._pending(hass)
+    assert (tmp_path / "backup.json").exists()
+    with pytest.raises(backup.BackupError, match="expired"):
+        await bt._restore_import(*args)
+    bt._pending(hass)[session.path].retry_at = 0
+    await bt._async_cleanup_expired(hass)
+    assert session.path not in bt._pending(hass)
+    assert not (tmp_path / "backup.json").exists()
+    attempt.assert_awaited_once()
+
+
+async def test_replaced_inspection_cannot_erase_the_new_waiter(
+    hass, tmp_path, monkeypatch
+):
+    """A changed choice cancels old planning while another caller awaits its replacement."""
+    session = _import(hass, tmp_path)
+    first, second, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def inspect(_hass, _session, data):
+        calls.append(data["sections"])
+        (first if len(calls) == 1 else second).set()
+        await finish.wait()
+        return {"selected": data["sections"]}
+
+    monkeypatch.setattr(bt, "_inspect_import_owned", inspect)
+
+    async def request(section):
+        return await bt._inspect_import(
+            hass,
+            "entry",
+            "agent",
+            {"session_id": session.session_id, "sections": [section]},
+        )
+
+    old = asyncio.create_task(request("knowledge"))
+    tasks = [old]
+    try:
+        await asyncio.wait_for(first.wait(), 3)
+        latest = asyncio.create_task(request("configuration"))
+        tasks.append(latest)
+        await asyncio.wait_for(second.wait(), 3)
+        with pytest.raises(backup.BackupError, match="inspection was cancelled"):
+            await old
+        assert session.inspection is not None and not session.inspection.done()
+        matching = asyncio.create_task(request("configuration"))
+        tasks.append(matching)
+        await asyncio.sleep(0)
+        finish.set()
+        assert await latest == await matching == {"selected": ["configuration"]}
+        assert calls == [["knowledge"], ["configuration"]]
+        assert session.inspection is session.inspection_data is None
+    finally:
+        finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await bt._discard_import(hass, session.session_id)
+
+
+async def test_delayed_staging_scan_reclaims_only_unregistered_uploads(hass, tmp_path):
+    """Retry a failed scan without removing a newly registered owner's file."""
+    path = tmp_path / "extended-openai-backup-orphan.zip"
+    active = tmp_path / "extended-openai-backup-active.zip"
+    session = _import(hass, tmp_path)
+    session.path = str(active)
+    active.write_bytes(b"{}")
+    path.write_bytes(b"abandoned")
+    pending = bt.PendingDeletion(bt.MAX_TRANSFER_TEMP_BYTES, retry_at=10**12)
+    bt._pending_scans(hass)[str(tmp_path)] = pending
+    try:
+        await bt._async_cleanup_expired(hass)
+        assert bt._pending_scans(hass)[str(tmp_path)] is pending
+        assert path.exists()
+        pending.retry_at = 0
+        await bt._async_cleanup_expired(hass)
+        assert not path.exists()
+        assert str(tmp_path) not in bt._pending_scans(hass)
+        assert active.read_bytes() == b"{}"
+        assert bt._imports(hass)[session.session_id] is session
+    finally:
+        await bt._discard_import(hass, session.session_id)

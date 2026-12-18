@@ -361,3 +361,20 @@ async def test_selector_walk_preserves_native_condition_shorthand_and_payload_bo
     assert prepared[0]["then"][0]["event_data"] == payload
     assert sequence[0]["if"][0] == guard
     rr._validate_script_sequence(sequence, capture_names={"device"})
+
+
+async def test_nested_logical_condition_binds_only_native_selectors(hass):
+    """Expand captures in a native guard without rewriting similar event data."""
+    state = {"condition": "state", "entity_id": "{device}", "state": "on"}
+    guard = {"condition": "and", "conditions": [{"not": [state]}]}
+    payload = {"copy": deepcopy(guard)}
+    sequence = [{"if": [guard], "then": [{"event": "checked", "event_data": payload}]}]
+    actions = rr._validate_script_sequence(sequence, capture_names={"device"})
+    prepared = rr._native_action_sequence(actions, {"device": "light.office"})
+    condition = prepared[0]["if"][0]["conditions"][0]["not"][0]
+    assert condition["entity_id"] == "light.office"
+    event_copy = prepared[0]["then"][0]["event_data"]["copy"]
+    deferred = event_copy["conditions"][0]["not"][0]["entity_id"]
+    assert rr.is_template_string(deferred)
+    assert "light.office" not in deferred
+    assert state["entity_id"] == "{device}"

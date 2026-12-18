@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -431,3 +431,38 @@ async def test_management_sensitive_content_keeps_revision_and_owner_checks(stor
         )
     with pytest.raises(HomeAssistantError, match="not available"):
         await command("list", scope_id="user:other")
+
+
+async def test_display_failure_preserves_private_memory_receipt_and_next_edit(
+    store, monkeypatch
+):
+    """The saved revision still works if HA cannot format the receipt's dates."""
+    from custom_components.extended_openai_conversation_responses import (
+        management_browser,
+    )
+
+    first = (await command("add", content="Recycling on Tuesday"))["memory"]
+    with monkeypatch.context() as fault:
+        formatter = Mock(side_effect=OverflowError)
+        fault.setattr(management_browser, "parse_datetime", formatter)
+        result = await command(
+            "update",
+            memory_id=first["memory_id"],
+            expected_revision=first["revision"],
+            content="Recycling on Friday",
+        )
+    formatter.assert_called_once()
+    saved = result["memory"]
+    assert result["status"] == "updated"
+    assert saved["content"] == "Recycling on Friday"
+    assert saved["revision"] != first["revision"]
+    assert "scope_id" not in saved and "scope" not in saved
+    assert (await command("list"))["memories"] == [saved]
+    edited = await command(
+        "update",
+        memory_id=saved["memory_id"],
+        expected_revision=saved["revision"],
+        content="Recycling on Thursday",
+    )
+    assert edited["status"] == "updated"
+    assert edited["memory"]["content"] == "Recycling on Thursday"

@@ -1,6 +1,7 @@
 // Core dialog handlers are delegated from the host so owned dialogs can be
 // created on demand and removed when their route or agent changes.
 import {clone, same} from "./unsaved-state.js";
+import {copyTextToClipboard} from "./clipboard.js";
 import {captureConfigurationOwner, captureConfigurationDraftOwner, configurationSubmissionIsCurrent} from "./configuration-acknowledgement.js";
 
 export function setDialogBaseline(panel, id, value) {
@@ -110,6 +111,7 @@ export function showRecoveredDraftCopy(panel, {
   description = "The saved definition could not be safely reopened. Copy your recovered edits before opening the current definition.",
   values,
   label = "Recovered editor values",
+  plainText, copyLabel, canCopy,
   canDiscard = () => false,
   onDiscard = () => {},
   onKeep = () => {},
@@ -117,19 +119,23 @@ export function showRecoveredDraftCopy(panel, {
   const recovery = document.createElement("dialog");
   recovery.className = "editor-dialog";
   recovery.dataset.eocRecoveredEditor = "";
+  recovery.setAttribute("aria-label", title);
   const heading = document.createElement("h2");
   heading.textContent = title;
   const explanation = document.createElement("p");
   explanation.textContent = description;
   const text = document.createElement("textarea");
-  text.value = JSON.stringify(values, null, 2);
+  text.value = plainText ?? JSON.stringify(values, null, 2);
   text.readOnly = true;
+  text.spellcheck = false;
   text.setAttribute("aria-label", label);
   const close = document.createElement("button");
   close.textContent = "Keep draft for later";
+  close.className = "secondary";
   close.onclick = () => {onKeep();recovery.close();};
   const discard = document.createElement("button");
   discard.textContent = "Discard recovered edits";
+  discard.className = "danger";
   discard.onclick = () => {
     if (recovery.open && canDiscard()) onDiscard();
     recovery.close();
@@ -138,7 +144,28 @@ export function showRecoveredDraftCopy(panel, {
     close.onclick = discard.onclick = null;
     recovery.remove();
   }, {once:true});
-  recovery.append(heading, explanation, text, close, discard);
+  recovery.append(heading, explanation, text);
+  if (copyLabel) {
+    text.rows = 8;
+    const copy = document.createElement("button");
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    copy.textContent = copyLabel;
+    const current = () => recovery.open && recovery.isConnected && canCopy();
+    copy.onclick = async () => {
+      try {
+        await copyTextToClipboard(plainText, undefined, undefined, current);
+        if (current()) status.textContent = "Copied to clipboard.";
+      } catch {
+        if (!current()) return;
+        text.focus();
+        text.select();
+        status.textContent = "Clipboard unavailable. Copy the selected text manually.";
+      }
+    };
+    recovery.append(status, copy);
+  }
+  recovery.append(close, discard);
   panel.shadowRoot.append(recovery);
   recovery.showModal();
   return recovery;

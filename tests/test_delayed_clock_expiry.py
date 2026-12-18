@@ -190,7 +190,7 @@ async def test_rejection_remains_terminal_when_originating_user_recovers(hass, m
 
     assert await manager._async_execute_due(record.call_id)
     assert manager._store.payload == {"calls": [record.as_dict()]}
-    assert await manager._async_claim_due(record.call_id) == (False, False)
+    assert await manager._async_claim_due(record.call_id) == "finished"
 
     hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True)
     manager._store.fail = None
@@ -215,7 +215,7 @@ async def test_failed_finalization_remains_accounted_for_until_assistant_removal
     execute.side_effect = perform_effect
     assert await manager._async_execute_due(record.call_id)
     assert record.call_id in manager._cleanup
-    assert await manager._async_claim_due(record.call_id) == (False, False)
+    assert await manager._async_claim_due(record.call_id) == "finished"
 
     manager._store.fail = None
     await manager.async_remove_agent(record.entry_id, record.subentry_id)

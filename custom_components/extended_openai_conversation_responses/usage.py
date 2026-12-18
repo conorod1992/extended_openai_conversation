@@ -214,10 +214,7 @@ class _UsageStore(PropagatingWriteStore):
             check()
         await super()._async_save_owned(data)
 
-    async def _async_handle_write_data(
-        self, save_data: dict[str, Any] | None = None
-    ) -> None:
-        args = () if save_data is None else (save_data,)
+    async def _async_handle_write_data(self, *args: dict[str, Any] | None) -> None:
         try:
             await super()._async_handle_write_data(*args)
         except OSError:

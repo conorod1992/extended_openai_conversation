@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from pytest_homeassistant_custom_component.common import MockUser
 
-from custom_components.extended_openai_conversation_responses import knowledge
+from custom_components.extended_openai_conversation_responses import storage_repairs
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     CONF_API_MODE,
@@ -248,7 +248,7 @@ async def test_corrupt_knowledge_store_on_fresh_setup_does_not_poison_siblings(
         raise RuntimeError("Unavailable Repairs registry")
 
     with monkeypatch.context() as fault:
-        fault.setattr(knowledge, "set_storage_repair", fail_repair_report)
+        fault.setattr(storage_repairs, "set_storage_repair", fail_repair_report)
         with pytest.raises(StorageRepairRequired):
             writer = await async_get_knowledge(hass, entry.entry_id, subentry_id)
             await writer.async_create("Unsafe retry", "", "Must not replace corruption")
@@ -417,7 +417,7 @@ async def test_knowledge_repair_reporting_keeps_authoritative_outcome(
         raise RuntimeError("PRIVATE_REPAIR_ERROR")
 
     with monkeypatch.context() as fault:
-        fault.setattr(knowledge, "set_storage_repair", fail_report)
+        fault.setattr(storage_repairs, "set_storage_repair", fail_report)
         fault.setattr(Store, "_async_write_data", write_with_fault)
         if outcome == "cancel":
             task = asyncio.create_task(library.async_replace_backup(replacement))

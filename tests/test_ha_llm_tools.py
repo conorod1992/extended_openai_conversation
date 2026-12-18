@@ -68,10 +68,18 @@ from custom_components.extended_openai_conversation_responses.request import (
 from custom_components.extended_openai_conversation_responses.tool_exchange import (
     async_execute_tool_exchange,
 )
-from homeassistant.components import conversation, llm as llm_component
+from homeassistant.components import conversation
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
+
+
+@pytest.fixture
+def llm_component():
+    """Only platform tests require Core's newer LLM component."""
+    from homeassistant.components import llm as component
+
+    return component
 
 
 class Echo(llm.Tool):
@@ -239,7 +247,7 @@ async def test_duplicate_native_api_names_fail_closed_and_partial_failure(hass):
     assert snapshot.unavailable_sources == ["offline"]
 
 
-async def test_real_platform_contract_domains_context_prompts_and_collisions(hass):
+async def test_real_platform_contract_domains_context_prompts_and_collisions(hass, llm_component):
     register(hass, llm_component.AssistAPI(hass))
     seen = []
 
@@ -872,7 +880,7 @@ async def test_selected_api_skips_unreferenced_registered_api(hass):
     assert unrelated.contexts == []
 
 
-async def test_assist_registry_unavailable_is_reported_without_raising(hass):
+async def test_assist_registry_unavailable_is_reported_without_raising(hass, llm_component):
     """A missing contributor registry marks Assist unavailable rather than remapping it."""
     register(hass, llm_component.AssistAPI(hass))
 
@@ -882,7 +890,7 @@ async def test_assist_registry_unavailable_is_reported_without_raising(hass):
     assert snapshot.unavailable_sources == ["assist"]
 
 
-async def test_platform_selection_and_empty_contribution_are_isolated(hass):
+async def test_platform_selection_and_empty_contribution_are_isolated(hass, llm_component):
     """Only selected contributor domains run, and a platform may contribute no tools."""
     register(hass, llm_component.AssistAPI(hass))
     selected = MagicMock(

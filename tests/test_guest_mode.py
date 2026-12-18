@@ -1213,3 +1213,10 @@ def test_guest_shared_memory_switch_applies_even_to_personal_scope():
     assert not resolve_effective_capabilities(
         options, memory_scope_available=True, guest_policy=policy
     ).persistent_memory
+
+
+@pytest.mark.parametrize("field", ["active_from", "active_until", "updated_at"])
+def test_invalid_stored_guest_schedule_identifies_timestamp(hass, field):
+    schedule = {"active_from": "2026-10-25T02:00:00+00:00", field: "tomorrow"}
+    with pytest.raises(ValueError, match=field):
+        _manager(hass)._decode_stored_schedule({"schedule": schedule})

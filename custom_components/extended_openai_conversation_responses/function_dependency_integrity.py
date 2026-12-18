@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, cast
 
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from . import request_rules
 from .agent_config import function_tool_enabled
+from .agent_maintenance import get_agent_maintenance_gate
 from .const import CONF_GUEST_ALLOWED_GROUP_IDS, DOMAIN
 from .function_execution import (
     async_validate_function_arguments,
@@ -96,12 +99,17 @@ def _resolve_agent(hass: HomeAssistant, reference: str) -> tuple[str, str] | Non
     return entity.config_entry_id, entity.config_subentry_id
 
 
+type _RuleLoader = Callable[
+    [HomeAssistant, str, str], Awaitable[request_rules.RequestRules]
+]
+
+
 @dataclass
 class FunctionDeleteRules:
     """Rule data checked for one deletion, with its source revisions."""
 
     document: Mapping[str, Any]
-    revisions: list[tuple[Any, str]]
+    revisions: list[tuple[request_rules.RequestRules, str]]
 
     def require_current(self) -> None:
         if any(manager.revision() != revision for manager, revision in self.revisions):
@@ -150,11 +158,11 @@ def function_delete_references(
 
 async def async_require_unreferenced_function_delete(
     hass: HomeAssistant,
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     name: str,
     *,
-    get_rules: Any,
+    get_rules: _RuleLoader,
     local_consumers: list[str],
     checked: FunctionDeleteRules,
 ) -> None:
@@ -173,14 +181,14 @@ async def async_require_unreferenced_function_delete(
 
 async def async_require_unreferenced_state_control_rename(
     hass: HomeAssistant,
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     field: str,
     old: str,
     new: str,
     *,
-    get_rules: Any,
-    rules_manager: Any = None,
+    get_rules: _RuleLoader,
+    rules_manager: request_rules.RequestRules | None = None,
 ) -> None:
     """Refuse dependent renames before any write, including cross-agent rules."""
     if old == new:
@@ -232,12 +240,12 @@ def _configuration_identifiers(config: Mapping[str, Any]) -> dict[str, set[str]]
 
 async def async_validate_disappearing_identifiers(
     hass: HomeAssistant,
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     current: Mapping[str, Any],
     proposed: Mapping[str, Any],
     *,
-    get_rules: Any,
+    get_rules: _RuleLoader,
     retained_document: Mapping[str, Any],
 ) -> None:
     """No edit may newly strand a retained state-control dependency."""
@@ -261,16 +269,16 @@ async def async_validate_disappearing_identifiers(
 
 async def _async_require_unreferenced_state_controls(
     hass: HomeAssistant,
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     removed: Mapping[str, set[str]],
     *,
-    get_rules: Any,
-    rules_manager: Any = None,
+    get_rules: _RuleLoader,
+    rules_manager: request_rules.RequestRules | None = None,
     retained_document: Mapping[str, Any] | None = None,
     operation: str,
     local_consumers: list[str] | None = None,
-    checked_revisions: list[tuple[Any, str]] | None = None,
+    checked_revisions: list[tuple[request_rules.RequestRules, str]] | None = None,
 ) -> None:
     """Inspect each consumer document once, against the intended final owner rules."""
 
@@ -298,14 +306,24 @@ async def _async_require_unreferenced_state_controls(
             if local and retained_document is not None:
                 document = retained_document
             else:
-                manager = (
-                    rules_manager
-                    if local and rules_manager is not None
-                    else await get_rules(hass, owner.entry_id, source.subentry_id)
-                )
-                if checked_revisions is not None:
-                    checked_revisions.append((manager, manager.revision()))
-                document = await manager.async_backup_data()
+                # The destination may already hold an exclusive lease. Never
+                # queue behind another assistant's writer while checking its
+                # Rules. It may be checking this destination in turn.
+                async with (
+                    nullcontext()
+                    if local
+                    else get_agent_maintenance_gate(
+                        hass, owner.entry_id, source.subentry_id
+                    ).shared(wait_for_writer=False)
+                ):
+                    manager = (
+                        rules_manager
+                        if local and rules_manager is not None
+                        else await get_rules(hass, owner.entry_id, source.subentry_id)
+                    )
+                    if checked_revisions is not None:
+                        checked_revisions.append((manager, manager.revision()))
+                    document = await manager.async_backup_data()
             names = set()
             for field, identifiers in removed.items():
                 if not identifiers:
@@ -493,7 +511,9 @@ async def async_validate_static_function_arguments(
         await _async_validate_static_descendants(hass, arguments, parameters)
 
 
-def _rule_script_actions(rule: Mapping[str, Any], *, skip_disabled: bool = False):
+def _rule_script_actions(
+    rule: Mapping[str, Any], *, skip_disabled: bool = False
+) -> Iterator[Mapping[str, Any]]:
     action = rule.get("action")
     actions = action.get("actions", []) if isinstance(action, Mapping) else []
     if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)):
@@ -507,7 +527,7 @@ def _rule_script_actions(rule: Mapping[str, Any], *, skip_disabled: bool = False
 
 
 def renamed_function_references_are_saved(
-    manager: Any,
+    manager: request_rules.RequestRules,
     old_name: str,
     new_name: str,
     original_references: Sequence[Mapping[str, Any]],
@@ -598,7 +618,7 @@ async def async_finish_function_rename(
 
 
 def recursive_function_references(
-    manager: Any, function_name: str
+    manager: request_rules.RequestRules, function_name: str
 ) -> list[dict[str, str]]:
     """Return rules that call a Function Tool anywhere in a native script tree."""
     references: list[dict[str, str]] = []
@@ -614,7 +634,7 @@ def recursive_function_references(
 
 
 async def async_rename_function_reference_recursive(
-    manager: Any,
+    manager: request_rules.RequestRules,
     old_name: str,
     new_name: str,
     *,

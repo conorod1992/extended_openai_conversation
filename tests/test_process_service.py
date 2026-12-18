@@ -34,9 +34,10 @@ from homeassistant.helpers import intent
 class FakeAgent:
     entity_id = "conversation.extended_openai"
 
-    def __init__(self, *, local=False):
+    def __init__(self, *, local=False, intent_name=None):
         self.inputs = []
         self.local = local
+        self.intent_name = intent_name
 
     async def async_process_direct(self, user_input):
         self.inputs.append(user_input)
@@ -47,7 +48,14 @@ class FakeAgent:
                 response=response,
                 conversation_id=user_input.conversation_id or "new-conversation",
             ),
-            {"handled_locally": self.local},
+            {
+                "handled_locally": self.local,
+                **(
+                    {"matched_intent": self.intent_name}
+                    if self.intent_name is not None
+                    else {}
+                ),
+            },
         )
 
 
@@ -70,12 +78,15 @@ async def _handler(hass):
     )
 
 
-async def test_process_action_calls_agent_pipeline_and_returns_response(monkeypatch):
+@pytest.mark.parametrize("intent_name", [None, "unknown", "HassTurnOn"])
+async def test_process_action_calls_agent_pipeline_and_returns_response(
+    monkeypatch, intent_name
+):
     hass = MagicMock()
     hass.config.language = "en"
     hass.services.async_register = MagicMock()
     hass.services.async_call = AsyncMock()
-    agent = FakeAgent(local=True)
+    agent = FakeAgent(local=True, intent_name=intent_name)
     monkeypatch.setattr(conversation, "async_get_agent", lambda _hass, _id: agent)
     handler = await _handler(hass)
     call = ServiceCall(
@@ -105,6 +116,7 @@ async def test_process_action_calls_agent_pipeline_and_returns_response(monkeypa
         "response": "Processed normally",
         "conversation_id": "existing-id",
         "handled_locally": True,
+        **({"matched_intent": "HassTurnOn"} if intent_name == "HassTurnOn" else {}),
     }
     assert agent.inputs[0].text == "good night"
     assert agent.inputs[0].context.user_id == "owner"

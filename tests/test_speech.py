@@ -459,9 +459,9 @@ def test_streaming_common_markdown_formatting() -> None:
     )
 
 
-async def test_chat_log_retains_original_while_listener_gets_safe_deltas() -> None:
+async def test_chat_log_retains_original_while_listener_gets_safe_deltas(hass) -> None:
     heard: list[dict] = []
-    chat_log = conversation.ChatLog(SimpleNamespace(data={}), "conversation-id")
+    chat_log = conversation.ChatLog(hass, "conversation-id")
     chat_log.delta_listener = lambda _chat_log, delta: heard.append(delta)
 
     async def stream():
@@ -480,10 +480,10 @@ async def test_chat_log_retains_original_while_listener_gets_safe_deltas() -> No
     assert heard == [{"role": "assistant"}, {"content": "Answer."}]
 
 
-async def test_speech_listener_preserves_negation_after_url_path() -> None:
+async def test_speech_listener_preserves_negation_after_url_path(hass) -> None:
     raw = "Router instructions: http://router.local:8080/manual—never press Reset."
     heard = []
-    chat_log = conversation.ChatLog(SimpleNamespace(data={}), "conversation-id")
+    chat_log = conversation.ChatLog(hass, "conversation-id")
     chat_log.delta_listener = lambda _chat_log, delta: heard.append(delta)
 
     async def stream():
@@ -521,9 +521,14 @@ async def test_speech_listener_preserves_negation_after_url_path() -> None:
         ("[# Heading](https://example.com/docs)", "# Heading"),
         ("[1) literal](https://example.com/docs)", "1) literal"),
         ("Before http://router.local/manual—no reset is required.", "Before —no reset is required."),
+        ("Instructions: https://router.local/manual?lang=en—never press Reset.", "Instructions: —never press Reset."),
+        ("Instructions: https://router.local/manual#setup—never press Reset.", "Instructions: —never press Reset."),
+        ("Instructions: https://router.local/manual?lang=en—**never** press Reset.", "Instructions: —never press Reset."),
+        ("Instructions: https://router.local/manual—_never_ press Reset.", "Instructions: —never press Reset."),
+        ("Anleitung: https://router.local/manual?lang=de—niemals Reset drücken.", "Anleitung: —niemals Reset drücken."),
     ],
 )
-async def test_public_speech_preserves_literal_meaning_at_every_split(raw, expected):
+async def test_public_speech_preserves_literal_meaning_at_every_split(hass, raw, expected):
     config = _config()
     assert process_speech_text(raw, config) == expected
     # Trigger the completed label index as well as the short-input scanner.
@@ -533,7 +538,7 @@ async def test_public_speech_preserves_literal_meaning_at_every_split(raw, expec
 
     async def present(parts):
         heard = []
-        chat_log = conversation.ChatLog(SimpleNamespace(data={}), "typed-speech")
+        chat_log = conversation.ChatLog(hass, "typed-speech")
         chat_log.delta_listener = lambda _log, delta: heard.append(delta.get("content", ""))
 
         async def stream():
@@ -1502,7 +1507,7 @@ async def test_known_complete_speech_presentation_preserves_original_chat_log(
 ) -> None:
     original = "Start *unfinished " + ("ordinary words " * 420) + "\n## Status\n- **Ready**."
     heard: list[dict] = []
-    chat_log = conversation.ChatLog(SimpleNamespace(data={}), "speech-complete")
+    chat_log = conversation.ChatLog(hass, "speech-complete")
     chat_log.delta_listener = lambda _log, delta: heard.append(delta)
 
     async def completed_adapted_stream():

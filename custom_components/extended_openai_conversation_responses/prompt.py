@@ -48,6 +48,7 @@ from .exposed_attributes import (
     _has_selected_values,
     _render_grouped_default,
     _render_legacy_default,
+    async_load_exposed_state_translations,
     enrich_exposed_entities,
 )
 from .guest_mode import GuestCapabilityPolicy
@@ -73,7 +74,9 @@ from .temporary_memory import TemporaryMemoryRecord
 from .voice_identity_runtime import voice_mapping_source_id
 
 _DEFAULT_CURRENT_DATETIME_CONTEXT = """## Current date and time
-{{ now().isoformat(timespec='seconds') }}
+{% set current_time = now() -%}
+{{ current_time.isoformat(timespec='seconds') }}
+Weekday: {{ current_time.strftime('%A') }}
 """
 
 _DEFAULT_PROMPT_STABLE_PREFIX = DEFAULT_PROMPT.split("## Context", 1)[0].rstrip()
@@ -229,6 +232,19 @@ def _default_exposed_entities_context(
         exposed_entities,
         include_attributes=_has_selected_values(exposed_entities),
     )
+
+
+async def async_prepare_exposed_entity_context(
+    hass: Any, options: Any, exposed_entities: list[dict[str, Any]]
+) -> None:
+    """Prepare translations for the maintained context before synchronous rendering."""
+    if not options.get(CONF_EXPOSED_ENTITIES_ENABLED, False):
+        return
+    configured = options.get(
+        CONF_EXPOSED_ENTITIES_TEMPLATE, DEFAULT_EXPOSED_ENTITIES_TEMPLATE
+    )
+    if isinstance(configured, str) and not configured.strip():
+        await async_load_exposed_state_translations(hass, exposed_entities)
 
 
 def _skills_instructions(skills: list[Any], *, via_group: bool) -> str:

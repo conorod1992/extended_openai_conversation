@@ -1,6 +1,6 @@
 import {requiresGroupCollectionRepair, renderGroupCollectionRepair, bindGroupCollectionRepair} from "./function-group-collection-repair.js";
 import {UnsavedState} from "./unsaved-state.js";
-import {captureConfigurationOwner, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement} from "./configuration-acknowledgement.js";
+import {captureConfigurationOwner, captureConfigurationSubmission, configurationReadOvertookSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement} from "./configuration-acknowledgement.js";
 import {getToolYamlEditor, captureToolEditorOwner, captureToolEditorOperation, acknowledgeToolEditor} from "./tool-yaml-editor-adapter.js";
 
 function repairIssue(panel) {
@@ -56,6 +56,10 @@ function invalidToolGroups(repair, item) {
     .filter(Boolean);
 }
 
+function invalidToolLabel(item) {
+  return item.name || `Function Tool ${Number(item.index) + 1}`;
+}
+
 function invalidToolCards(panel, repair) {
   const invalidTools = Array.isArray(repair?.invalid_tools) ? repair.invalid_tools : [];
   if (!invalidTools.length) return "";
@@ -63,7 +67,7 @@ function invalidToolCards(panel, repair) {
     <div class="function-group-heading"><div><div class="tool-title"><h3>Needs attention</h3><span class="availability-badge">${invalidTools.length} ${invalidTools.length === 1 ? "function" : "functions"}</span></div><p>These Function Tools are temporarily unavailable. Other valid functions and groups continue to work normally.</p></div></div>
     <details class="eoc-details-base" open><summary>Show functions needing repair</summary><div class="list tool-list">
       ${invalidTools.map((item) => {
-        const label = item.name || `Function Tool ${Number(item.index) + 1}`;
+        const label = invalidToolLabel(item);
         const groups = invalidToolGroups(repair, item);
         const groupText = groups.length ? `Assigned to: ${groups.join(", ")}. Assignment is retained while this tool is unavailable.` : "Not currently assigned to a Function Group.";
         return `<article class="list-card tool-card tool-card-invalid" data-repair-index="${escapeHtml(panel, item.index)}" data-tool-search="${escapeHtml(panel, `${label} invalid needs repair ${item.validation_error || ""}`.toLowerCase())}">
@@ -78,12 +82,13 @@ function invalidToolCards(panel, repair) {
 
 function ownRepairDraft(panel, initial = null) {
   const previous = panel._functionRepairDraft;
-  if (initial || !previous || previous.agent !== panel._agentId
+  if (initial) {
+    panel._functionRepairDraft = initial;
+  } else if (!previous || previous.agent !== panel._agentId
       || (previous.text === previous.baseline && previous.revision !== panel._result?.revision)) {
-    panel._functionRepairDraft = initial || {
-      agent:panel._agentId, text:editableToolsText(repairMetadata(panel)?.tools_yaml ?? panel._result?.tools_yaml ?? repairMetadata(panel)?.tools ?? panel._result?.tools),
-      baseline:editableToolsText(repairMetadata(panel)?.tools_yaml ?? panel._result?.tools_yaml ?? repairMetadata(panel)?.tools ?? panel._result?.tools), revision:panel._result?.revision,
-    };
+    const repair = repairMetadata(panel);
+    const text = editableToolsText(repair?.tools_yaml ?? panel._result?.tools_yaml ?? repair?.tools ?? panel._result?.tools);
+    panel._functionRepairDraft = {agent:panel._agentId, text, baseline:text, revision:panel._result?.revision};
   }
   const draft = panel._functionRepairDraft;
   const state = panel._unsavedState ||= new UnsavedState();
@@ -273,34 +278,47 @@ async function saveInvalidTool(panel, button) {
   return true;
 }
 
-const repairDeleteKey = ({entryId, agentId, user, revision, item}) =>
-  JSON.stringify([entryId, agentId, user, revision, item?.index]);
+// All quarantined rows share one indexed collection. Removing any row can
+// change every later index, even when a healthy tool sits between two rows.
+const repairDeleteKey = ({entryId, agentId, userId}) => JSON.stringify([entryId, agentId, userId]);
 
-function setRepairDeletePending(button, pending) {
-  if (button.disabled === pending && button.hasAttribute("aria-busy") === pending) return;
-  button.disabled = pending;
-  button.textContent = pending ? "Deleting…" : "Delete";
-  if (pending) button.setAttribute("aria-busy", "true");
-  else button.removeAttribute("aria-busy");
+function syncRepairDeletes(panel, owner = captureConfigurationOwner(panel)) {
+  const pending = panel._eocDeletingRepairTools;
+  const key = repairDeleteKey(owner);
+  const deletion = pending?.get(key);
+  // A failed refresh leaves old cards on screen. A redraw alone cannot
+  // certify their indices. Wait for the next accepted configuration read.
+  if (deletion?.refreshAfter !== undefined && panel._eocConfigurationReadEpoch > deletion.refreshAfter
+      && !panel._configDataStale && panel._result === panel._configData) pending.delete(key);
+  const blocked = Boolean(pending?.has(key));
+  panel.shadowRoot?.querySelectorAll(".delete-invalid-tool").forEach(button => {
+    const snapshot = button.__eocRepairSnapshot;
+    if (!snapshot?.item || !configurationSubmissionIsCurrent(panel, snapshot)) return;
+    const selected = deletion?.index === snapshot.item.index && deletion?.revision === snapshot.revision;
+    button.toggleAttribute("disabled", blocked || snapshot.revision !== panel._configData?.revision);
+    const busy = selected ? "true" : null;
+    if (button.ariaBusy === busy) return;
+    button.textContent = selected ? "Deleting…" : "Delete";
+    button.ariaBusy = busy;
+  });
 }
 
 async function deleteInvalidTool(panel, snapshot, button) {
-  const {item, revision, user} = snapshot;
+  const {item, revision} = snapshot;
   const key = repairDeleteKey(snapshot);
-  const pending = panel._eocDeletingRepairTools ||= new Set();
+  const pending = panel._eocDeletingRepairTools ||= new Map();
   if (button.disabled || pending.has(key)) return;
   const submission = captureConfigurationSubmission(panel);
-  const label = item.name || `Function Tool ${Number(item.index) + 1}`;
+  const label = invalidToolLabel(item);
   const confirmed = typeof panel._confirm === "function"
     ? await panel._confirm(`Delete ${label}?`, "Its retained Function Group assignment will also be removed.")
     : globalThis.confirm?.(`Delete ${label}?`) !== false;
-  if (!confirmed || panel.isConnected === false || panel.hass?.user?.id !== user
+  if (!confirmed || panel.isConnected === false
       || !configurationSubmissionIsCurrent(panel, submission) || pending.has(key)) return;
-  pending.add(key);
-  if (button.__eocRepairSnapshot && repairDeleteKey(button.__eocRepairSnapshot) === key) {
-    setRepairDeletePending(button, true);
-  }
+  pending.set(key, {index:item.index, revision});
+  let refreshAfter;
   try {
+    syncRepairDeletes(panel);
     const saved = await panel._call("function_repair", "delete_one", {
       index: Number(item.index),
       revision,
@@ -308,36 +326,40 @@ async function deleteInvalidTool(panel, snapshot, button) {
     // The complete repair acknowledgement owns this deletion. A catalogue
     // refresh can otherwise replace an independently opened sibling editor,
     // including after a transient read failure. Keep its authoring revision.
+    if (configurationReadOvertookSubmission(panel, submission)) refreshAfter = panel._eocConfigurationReadEpoch;
     await refreshAfterRepair(panel, "Function Tool deleted", saved, submission, {reload:false, refresh:() => {
       // Remove only the confirmed card while the full redraw waits for an
       // independent dialog. The other cards keep their original revisions.
       if (panel._viewKey() === submission.view && panel._configData?.revision === saved.revision
           && panel.shadowRoot?.querySelector("dialog[open]")
-          && button.__eocRepairSnapshot && repairDeleteKey(button.__eocRepairSnapshot) === key) {
+          && button.__eocRepairSnapshot?.revision === revision) {
         button.closest(".tool-card-invalid")?.remove();
       }
     }});
   } catch (err) {
     if (!configurationSubmissionIsCurrent(panel, submission)) return;
-    if (err?.mutationOutcome === "uncertain" && panel._viewKey() === submission.view) {
-      // The serialized Function mutation lane requires an authoritative read
-      // before another write can proceed. Keep any editor or draft through it.
+    // Even a definite rejection can mean another client shifted the rows.
+    // Discard cached and in-flight reads, but preserve independent drafts.
+    refreshAfter = panel._eocConfigurationReadEpoch || 0;
+    panel._invalidateAfterMutation(submission.agentId, "function_repair", "delete_one");
+    // The server can also report a committed write with a failed reply.
+    const detail = `Deleting ${label} — ${err.message || String(err)}`;
+    panel._toast(detail, true);
+    if (panel._viewKey() === submission.view) {
       const visit = panel._loadToken;
+      const current = () => panel._loadToken === visit && configurationSubmissionIsCurrent(panel, submission)
+        && panel._viewKey() === submission.view;
       try {
         await panel._loadConfigDraft({preserveResult:true});
-        if (configurationSubmissionIsCurrent(panel, submission) && panel._viewKey() === submission.view
-            && panel._loadToken === visit && panel._result === panel._configData) panel._render();
-      } catch { /* The next authoritative read can still settle the write. */ }
-    }
-    if (configurationSubmissionIsCurrent(panel, submission)) {
-      const message = err?.mutationOutcome === "uncertain" ? "Could not confirm Function Tool deletion" : "Unable to delete Function Tool";
-      panel._toast(`${message}: ${err.message || String(err)}`, true);
+        if (current() && panel._result === panel._configData) panel._render();
+      } catch {
+        if (current()) panel._toast(`${detail}. Reload Function Tools before deleting again.`, true);
+      }
     }
   } finally {
-    pending.delete(key);
-    panel.shadowRoot?.querySelectorAll(".delete-invalid-tool[aria-busy]").forEach(candidate => {
-      if (candidate.__eocRepairSnapshot && repairDeleteKey(candidate.__eocRepairSnapshot) === key) setRepairDeletePending(candidate, false);
-    });
+    if (refreshAfter === undefined) pending.delete(key);
+    else pending.set(key, {refreshAfter});
+    syncRepairDeletes(panel);
   }
 }
 
@@ -350,6 +372,7 @@ function bindIsolatedRepair(panel) {
   // Refreshes can shift indices while a confirmation or another editor is open.
   const revision = panel._result?.revision;
   const root = panel.shadowRoot;
+  const owner = captureConfigurationOwner(panel);
   const published = !panel._busy && !panel._error && !panel._eocDeferredEditorRender
     && (!panel._eocRenderedRoute || panel._eocRenderedRoute === `${panel._agentId}|${panel._viewKey()}`);
   const bindRepairAction = (selector, edit) => root?.querySelectorAll?.(selector).forEach((button) => {
@@ -358,16 +381,13 @@ function bindIsolatedRepair(panel) {
     // old cards must not acquire a newer raw collection's revision.
     if (published) button.__eocRepairSnapshot = {
       item:byIndex.get(Number(button.dataset.repairIndex)), revision,
-      agentId:panel._agentId, entryId:panel._selectedAgent?.()?.entry_id, user:panel.hass?.user?.id,
+      ...owner,
     };
-    if (!edit && button.__eocRepairSnapshot) {
-      setRepairDeletePending(button, Boolean(panel._eocDeletingRepairTools?.has(repairDeleteKey(button.__eocRepairSnapshot))));
-    }
     if (!button.__eocRepairSnapshot || button.dataset.eocBound === "true") return;
     button.dataset.eocBound = "true";
     button.addEventListener("click", () => {
       const snapshot = button.__eocRepairSnapshot;
-      if (!snapshot?.item || button.isConnected === false || panel.hass?.user?.id !== snapshot.user
+      if (!snapshot?.item || button.isConnected === false
           || !configurationSubmissionIsCurrent(panel, snapshot)) return;
       if (edit) openInvalidToolEditor(panel, snapshot.item, snapshot.revision);
       else void deleteInvalidTool(panel, snapshot, button);
@@ -375,6 +395,7 @@ function bindIsolatedRepair(panel) {
   });
   bindRepairAction(".edit-invalid-tool", true);
   bindRepairAction(".delete-invalid-tool", false);
+  syncRepairDeletes(panel, owner);
   const save = root?.querySelector?.("#tool-save");
   if (save && save.dataset.eocRepairCapture !== "true") {
     save.dataset.eocRepairCapture = "true";

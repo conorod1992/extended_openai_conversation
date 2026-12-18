@@ -400,7 +400,7 @@ async def test_config_flow_success_errors_reauth_and_type_registration() -> None
     missing = await ExtendedOpenAIConversationConfigFlow.async_step_reauth_confirm(flow)
     assert missing == {"reason": "reauth_failed"}
 
-    entry = SimpleNamespace(data={CONF_API_KEY: "old", CONF_ORGANIZATION: "org"},
+    entry = SimpleNamespace(domain=config_flow.DOMAIN, data={CONF_API_KEY: "old", CONF_ORGANIZATION: "org"},
                             state=ConfigEntryState.LOADED, entry_id="entry-1", disabled_by=None)
     flow.hass.config_entries.async_get_entry.return_value = entry
     reauth_form = await ExtendedOpenAIConversationConfigFlow.async_step_reauth(flow, {})
@@ -748,3 +748,20 @@ async def test_ai_task_handler_covers_basic_and_advanced_lifecycle_paths() -> No
         )
     assert CONF_TEMPERATURE not in updated["data"]
     assert CONF_TOP_P not in updated["data"]
+
+
+def test_ai_task_reconfigure_fields_preserve_required_and_unset_values():
+    """Only callable defaults become suggestions for optional fields."""
+    import voluptuous as vol
+
+    source = {
+        vol.Required("name"): str,
+        vol.Optional("empty"): str,
+        vol.Optional("model", default="demo"): str,
+    }
+    fields = config_flow._ai_task_form_fields(source, create=False)
+    required, empty, model = fields
+    assert isinstance(required, vol.Required)
+    assert not empty.description
+    assert model.description == {"suggested_value": "demo"}
+    assert vol.Schema(fields)({"name": "task"}) == {"name": "task"}

@@ -2,7 +2,7 @@
 
 from collections.abc import Generator, Mapping
 from dataclasses import dataclass, replace
-from enum import StrEnum
+from enum import Enum, StrEnum
 from itertools import islice
 from typing import Any
 
@@ -46,7 +46,15 @@ _MAX_LOOKUP_CHOICES = 64
 _ABSENT = object()
 _SERVICE_FIELDS = frozenset({"domain", "service", "service_data", "data", "entity_id"})
 
-type TimingEffects = tuple[NativeTimingEffect, ...] | None
+
+class TimingEffectScope(Enum):
+    # The projection cannot determine which writes may occur.
+
+    UNKNOWN = "unknown"
+
+
+NO_TIMING_WRITES: tuple[()] = ()
+type TimingEffects = tuple[NativeTimingEffect, ...] | TimingEffectScope
 type _ArgumentPath = tuple[str | int, ...]
 
 
@@ -604,13 +612,13 @@ def unavailable_action_timing(
 ) -> tuple[bool, TimingEffects]:
     """Only treat immediate child mappings shaped like native calls as evidence."""
     if isinstance(arguments, Mapping) and _native_timing_evidence(arguments):
-        return True, None
+        return True, TimingEffectScope.UNKNOWN
     if not isinstance(arguments, Mapping) or not _native_timing_evidence(
         {}, arguments.get("list"), recognizable=True
     ):
-        return False, None
+        return False, TimingEffectScope.UNKNOWN
     if hass is None:
-        return True, None
+        return True, TimingEffectScope.UNKNOWN
     access = action_timing_access(
         hass, {"function": {"type": "native", "name": "execute_service"}}, arguments
     )
@@ -780,10 +788,10 @@ async def async_classify_model_timing(
         # The explicit contract owns ordering and effect scope. Authored,
         # named business fields may resemble timing without becoming timing.
         declared = tool["spec"].get("parameters", {}).get("properties", {})
-        return bool(fields - declared.keys()), set(), None
+        return bool(fields - declared.keys()), set(), TimingEffectScope.UNKNOWN
     composite = function.get("type") == "composite"
     if not fields and not composite and not isinstance(arguments.get("list"), list):
-        return False, set(), None
+        return False, set(), TimingEffectScope.UNKNOWN
     leaves: tuple[_FunctionInputs, ...] = ()
     if not is_ha_tool(tool):
         if composite:
@@ -827,7 +835,7 @@ async def async_classify_model_timing(
             ):
                 return reject(coerced)
     if not fields:
-        return False, set(), None
+        return False, set(), TimingEffectScope.UNKNOWN
     native = bool(native_leaves)
     if native:
         eligible: set[str] = set()
@@ -836,7 +844,7 @@ async def async_classify_model_timing(
         if not fields <= eligible:
             return reject()
     elif timing_spec is not None:
-        return False, set(), None
+        return False, set(), TimingEffectScope.UNKNOWN
     parameters = tool["spec"].get("parameters")
     if not isinstance(parameters, Mapping):
         return reject()
@@ -864,7 +872,7 @@ async def async_classify_model_timing(
             if not matches_pattern
         ]
     if not remaining:
-        return False, fields if native else set(), None
+        return False, fields if native else set(), TimingEffectScope.UNKNOWN
     prepared = arguments
     if not is_ha_tool(tool):
         try:
@@ -882,7 +890,7 @@ async def async_classify_model_timing(
     )
     if set(remaining) != accepted:
         return reject()
-    return False, fields if native else set(), None
+    return False, fields if native else set(), TimingEffectScope.UNKNOWN
 
 
 @dataclass(frozen=True, slots=True)
@@ -896,8 +904,8 @@ class TimingAccess:
         # A read-only contract proves no writes. It says nothing about which
         # state the tool reads, so preserve its order relative to held writes.
         return (
-            (self.reads and earlier.writes != ())
-            or (earlier.reads and self.writes != ())
+            (self.reads and earlier.writes != NO_TIMING_WRITES)
+            or (earlier.reads and self.writes != NO_TIMING_WRITES)
             or _timing_effects_share_targets(self.writes, earlier.writes)
         )
 
@@ -912,14 +920,14 @@ def action_timing_access(
     if composite_scheduling_mode(function) is not None:
         # Prepared plans override this fallback with their real effects.
         # Deferred workflows can read live state and make arbitrary writes.
-        return TimingAccess(None, reads=True)
+        return TimingAccess(TimingEffectScope.UNKNOWN, reads=True)
     if is_ha_tool(tool):
         live = current_snapshot().tools.get(reference_key(function))
         annotations = getattr(live.tool, "annotations", None) if live else None
         return (
-            TimingAccess((), reads=True)
+            TimingAccess(NO_TIMING_WRITES, reads=True)
             if getattr(annotations, "read_only", None) is True
-            else TimingAccess(None)
+            else TimingAccess(TimingEffectScope.UNKNOWN)
         )
     try:
         if function.get("type") == "composite":
@@ -940,13 +948,13 @@ def action_timing_access(
         reads = False
         for leaf in _function_inputs(hass, function, {}):
             access = _function_access(hass, leaf, arguments)
-            if access.writes is None:
-                return TimingAccess(None)
+            if access.writes is TimingEffectScope.UNKNOWN:
+                return TimingAccess(TimingEffectScope.UNKNOWN)
             effects.extend(access.writes)
             reads = reads or access.reads
         return TimingAccess(tuple(effects), reads)
     except HomeAssistantError, RecursionError:
-        return TimingAccess(None)
+        return TimingAccess(TimingEffectScope.UNKNOWN)
 
 
 def _function_access(
@@ -957,16 +965,16 @@ def _function_access(
     function = leaf.function
     aliases = leaf.aliases
     if is_integration_owned_read_only_tool({"function": function}):
-        return TimingAccess((), reads=True)
+        return TimingAccess(NO_TIMING_WRITES, reads=True)
     if isinstance(arguments, Mapping):
         evaluation = _InputEvaluation(arguments)
         value = evaluation.project(leaf.template.exact, aliases, leaf.template.globals)
         if _known_input(value):
             # Forwarding known model data neither writes nor observes HA state.
-            return TimingAccess(())
+            return TimingAccess(NO_TIMING_WRITES)
     name = native_service_name(function)
     if name is None or not isinstance(arguments, Mapping):
-        return TimingAccess(None)
+        return TimingAccess(TimingEffectScope.UNKNOWN)
     if name == "execute_service":
         actions = _validate_execute_service_request(
             {"list": evaluation.project(_argument_origin(aliases, "list").exact)}
@@ -976,7 +984,7 @@ def _function_access(
         for field in _SERVICE_FIELDS.intersection(aliases):
             value = evaluation.project(aliases[field].exact)
             if not _known_input(value):
-                return TimingAccess(None)
+                return TimingAccess(TimingEffectScope.UNKNOWN)
             action[field] = value
         actions = [action]
     effects: list[NativeTimingEffect] = []
@@ -984,35 +992,35 @@ def _function_access(
         if not isinstance(action, Mapping) or not _known_input(
             {key: action[key] for key in _SERVICE_FIELDS.intersection(action)}
         ):
-            return TimingAccess(None)
+            return TimingAccess(TimingEffectScope.UNKNOWN)
         prepared = prepare_service_arguments(action, replay=True)
         service_effects = native_service_timing_effects(
             hass, prepared["domain"], prepared["service"], prepared["service_data"]
         )
         if service_effects is None:
-            return TimingAccess(None)
+            return TimingAccess(TimingEffectScope.UNKNOWN)
         effects.extend(service_effects)
     return TimingAccess(tuple(effects))
 
 
 def timing_effects_may_substitute(left: TimingEffects, right: TimingEffects) -> bool:
     """Compare possible substitutions, treating unknown write effects conservatively."""
-    if left == () or right == ():
+    if left == NO_TIMING_WRITES or right == NO_TIMING_WRITES:
         return False
     return (
-        left is None
-        or right is None
+        left is TimingEffectScope.UNKNOWN
+        or right is TimingEffectScope.UNKNOWN
         or any(effect.may_substitute_for(other) for effect in left for other in right)
     )
 
 
 def _timing_effects_share_targets(left: TimingEffects, right: TimingEffects) -> bool:
     """Check ordering dependencies, including different writes to the same target."""
-    if left == () or right == ():
+    if left == NO_TIMING_WRITES or right == NO_TIMING_WRITES:
         return False
     return (
-        left is None
-        or right is None
+        left is TimingEffectScope.UNKNOWN
+        or right is TimingEffectScope.UNKNOWN
         or any(
             not effect.entities.isdisjoint(other.entities)
             for effect in left
@@ -1034,7 +1042,12 @@ class TimingRestriction:
     ) -> ActionTimingError | None:
         if self.intent in (intent, TimingIntent.FUTURE) and intent in FUTURE_TIMING:
             return None
-        if intent is TimingIntent.IMMEDIATE and effects and self.established_now:
+        if (
+            intent is TimingIntent.IMMEDIATE
+            and effects is not TimingEffectScope.UNKNOWN
+            and effects
+            and self.established_now
+        ):
             unconfirmed = []
             for effect in effects:
                 entities = effect.entities.difference(

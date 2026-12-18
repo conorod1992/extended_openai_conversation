@@ -10,6 +10,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
+from . import provider_credentials
 from .agent_config import (
     AGENT_CONFIG_FIELDS,
     PERSISTED_AGENT_DEFAULT_OVERRIDES,
@@ -30,11 +31,13 @@ from .const import (
     CONF_GUEST_POLICY_VERSION,
     CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS,
     CONF_KNOWLEDGE_ENABLED,
+    CONF_SKIP_AUTHENTICATION,
     CONF_TEMPORARY_MEMORY,
     DEFAULT_API_PROVIDER,
     DEFAULT_ARCHIVE_ENABLED,
     DEFAULT_CHAT_MODEL,
     DEFAULT_FUNCTION_GROUPS,
+    DEFAULT_SKIP_AUTHENTICATION,
     DEFAULT_TEMPORARY_MEMORY,
     DOMAIN,
     GUEST_POLICY_VERSION,
@@ -274,6 +277,13 @@ async def async_agent_catalog(
 ) -> dict[str, Any]:
     """Return startup navigation metadata without loading memory/archive scopes."""
     del user_id
+    # This module may first load after an update while HA still holds the
+    # previous credential handler. Only the admin catalogue needs its revision.
+    if is_admin and not hasattr(provider_credentials, "provider_revision"):
+        raise HomeAssistantError(
+            "Restart Home Assistant to finish updating Extended OpenAI Conversation, "
+            "then reopen Management."
+        )
     started = perf_counter()
     agents: list[dict[str, Any]] = []
     snapshot_timings: list[dict[str, float]] = []
@@ -311,6 +321,17 @@ async def async_agent_catalog(
                     "function_count": None,
                     "feature_status": {},
                 }
+            if is_admin:
+                # Only the admin catalogue owns the key editor. Keep these out
+                # of the other views that also use the assistant snapshot.
+                snapshot["provider_revision"] = provider_credentials.provider_revision(
+                    entry
+                )
+                snapshot["provider_validation_skipped"] = bool(
+                    entry.data.get(
+                        CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION
+                    )
+                )
             agents.append(overview_agent_projection(snapshot, is_admin=is_admin))
             snapshot_timings.append(timing)
     timings: dict[str, Any] = {

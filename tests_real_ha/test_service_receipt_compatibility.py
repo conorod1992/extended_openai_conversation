@@ -926,3 +926,34 @@ async def test_explicit_feature_refusal_does_not_alias_corrected_effect(
         with pytest.raises(HomeAssistantError, match="not acknowledged"):
             await exchange(corrected)
     assert effects == [(capable.entity_id, 25)]
+
+
+async def test_staged_arguments_cannot_reach_a_replacement_service(hass):
+    """The service may be replaced after validation while authorization awaits."""
+    from custom_components.extended_openai_conversation_responses.ha_service_compat import (
+        prepare_native_service_data,
+        prepare_service_dispatch,
+    )
+
+    effects = []
+
+    async def accept(call):
+        effects.append(call.data["value"])
+
+    hass.services.async_register(
+        "probe", "apply", accept, schema=vol.Schema({"value": vol.Coerce(int)})
+    )
+    raw = {"value": "007"}
+    prepared = prepare_native_service_data(hass, "probe", "apply", raw)
+    assert prepared.processed["value"] == 7
+    # Even the same Python callback can acquire different input semantics.
+    hass.services.async_register(
+        "probe", "apply", accept, schema=vol.Schema({"value": str})
+    )
+    with pytest.raises(HomeAssistantError, match="changed after preparation"):
+        await prepare_service_dispatch(
+            hass, "probe", "apply", {"service_data": raw}, prepared_data=prepared
+        )
+    assert effects == []
+    await hass.services.async_call("probe", "apply", raw, blocking=True)
+    assert effects == ["007"]

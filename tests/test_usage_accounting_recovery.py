@@ -112,6 +112,16 @@ async def test_idle_aggregate_checkpoint_saves_the_latest_live_generation(monkey
     mirror, daily, details = FakeStorage(), FailingCheckpointStorage(), FakeStorage()
     manager = UsageManager(mirror, daily, details)
     await manager.async_initialize()
+    # A busy worker can run the retry timer before the foreground writes
+    # settle. Hold the retry at entry until both failures have been observed.
+    release_retry = asyncio.Event()
+    retry = manager._async_retry_checkpoints
+
+    async def gated_retry():
+        await release_retry.wait()
+        await retry()
+
+    monkeypatch.setattr(manager, "_async_retry_checkpoints", gated_retry)
     daily.remaining_failures = 2
     for tokens in (9, 17):
         await manager.async_record_request(
@@ -120,7 +130,8 @@ async def test_idle_aggregate_checkpoint_saves_the_latest_live_generation(monkey
     assert daily.data is None
     assert manager.persistence_status()["aggregate_checkpoint_retry_pending"]
     assert len(details.data["requests"]) == 2
-    await _wait_for_checkpoint(lambda: daily.data is not None)
+    release_retry.set()
+    await _wait_for_checkpoint(lambda: daily.data is not None and manager._checkpoint_retry_task is None)
     assert daily.data["totals"]["total_tokens"] == 26
     assert mirror.data["totals_revision"] == daily.data["totals_revision"]
     assert manager.persistence_status()["survives_restart"]

@@ -327,7 +327,8 @@ async def test_stalled_announcement_times_out_and_releases_target_queue(
         manager, "resolve_targets", lambda **_kwargs: ["assist_satellite.kitchen"]
     )
     monkeypatch.setattr(manager, "_schedule_drain", lambda _entity_id: None)
-    monkeypatch.setattr(intercom, "ANNOUNCE_TIMEOUT_SECONDS", 0.01)
+    # Cap the whole timeout, including playback time, inside the drain watchdog.
+    monkeypatch.setattr(intercom, "MAX_ANNOUNCE_TIMEOUT_SECONDS", 0.01)
     hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     monkeypatch.setattr(intercom.asyncio, "sleep", AsyncMock(return_value=None))
     announced: list[str] = []

@@ -35,6 +35,10 @@ const hass = {
         throw new Error("Initial assistant catalogue unavailable");
       }
       const primary = backend.agent();
+      if (isAdmin) {
+        primary.provider_revision = "fixture-revision";
+        primary.provider_validation_skipped = params.get("skip_provider_probe") === "1";
+      }
       return {is_admin: isAdmin, agents: Array.from({length:agentCount}, (_, index) => index === 0 ? primary : {
         ...primary, entry_id:`scale-entry-${index}`, subentry_id:`scale-agent-${index}`, title:`Scale agent ${index}`,
       }), scopes: backend.scopes()};
@@ -72,7 +76,7 @@ const hass = {
     }
     if (message.type === credentialType) {
       if (!isAdmin || typeof message.entry_id !== "string" || !String(message.api_key || "").trim()) throw new Error("Invalid EOAI credential fixture request");
-      return {status: "updated", entry_id: message.entry_id, updated:true, validation_performed:true, reload_requested:true};
+      return {status: "updated", entry_id: message.entry_id, updated:true, validation_performed:params.get("skip_provider_probe") !== "1", reload_requested:true, provider_revision:"updated-revision"};
     }
     if (message.type !== managementType) {
       if (message.type?.startsWith("extended_openai_conversation_responses/")) throw new Error(`Unsupported EOAI fixture WebSocket type: ${JSON.stringify(message)}`);

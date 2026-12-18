@@ -316,3 +316,39 @@ def test_publication_migration_only_allows_the_reviewed_effective_model(
         }
         with pytest.raises(ValueError, match=message[scenario]):
             guard_publication(*args, **kwargs)
+
+
+def test_publication_preserves_recognition_of_implicit_o3_pro_snapshot(monkeypatch):
+    """The historical alias recognized an exact ID even without a distributed row."""
+    snapshot = "o3-pro-2025-06-10"
+    alias_only = deepcopy(catalog.BUNDLED_CATALOG)
+    alias_only["models"].remove(_record(alias_only, snapshot))
+    before_alias = deepcopy(alias_only)
+    before_alias["models"].remove(_record(before_alias, "o3-pro"))
+    before_alias["catalog_version"] -= 1
+    monkeypatch.setattr(
+        catalog, "BUNDLED_CATALOG", catalog.validate_catalog(alias_only)
+    )
+    guard_publication(catalog, json.dumps(before_alias).encode())
+
+    updated = deepcopy(alias_only)
+    updated["catalog_version"] += 1
+    explicit = {
+        **_record(updated, "o3-pro"),
+        "id": snapshot,
+        "kind": "snapshot",
+        "display_name": "Exact",
+    }
+    updated["models"].append(explicit)
+    previous = json.dumps(alias_only).encode()
+    monkeypatch.setattr(catalog, "BUNDLED_CATALOG", catalog.validate_catalog(updated))
+    guard_publication(catalog, previous)
+
+    explicit["status"] = "unknown"
+    explicit.pop("shutdown_at", None)
+    explicit.pop("deprecated_at", None)
+    monkeypatch.setattr(catalog, "BUNDLED_CATALOG", catalog.validate_catalog(updated))
+    with pytest.raises(
+        ValueError, match=f"cannot remove model recognition for {snapshot}"
+    ):
+        guard_publication(catalog, previous)

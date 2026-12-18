@@ -1092,3 +1092,50 @@ def test_dispatch_bookkeeping_failure_does_not_create_effect_provenance(monkeypa
         assert not attempt.dispatch_recorded
     assert entity._execution_tool_outcomes[id(call)] == "rejected"
     assert id(call) not in getattr(entity, "_dispatched_tool_inputs", {})
+
+
+@pytest.mark.parametrize("lost_ack", [False, True])
+async def test_later_script_error_preserves_earlier_service_uncertainty(
+    tmp_path, lost_ack
+):
+    """A missing second service must not invite replay after a lost first reply."""
+    from custom_components.extended_openai_conversation_responses.functions import (
+        ScriptFunction,
+    )
+    from homeassistant.core import HomeAssistant
+    from homeassistant.exceptions import ServiceNotFound
+
+    hass = HomeAssistant(str(tmp_path))
+    submitted = []
+
+    async def apply(call):
+        submitted.append(call.service)
+        if lost_ack:
+            raise HomeAssistantError("Acknowledgement lost")
+
+    try:
+        hass.services.async_register("receipt_probe", "apply", apply)
+        function = ScriptFunction()
+        config = function.validate_schema(
+            {
+                "type": "script",
+                "sequence": [
+                    {"action": "receipt_probe.apply", "continue_on_error": True},
+                    {"action": "receipt_probe.missing"},
+                ],
+            }
+        )
+        entity, call = SimpleNamespace(), _call("first", "effect", {})
+        state = ToolRecoveryState(enabled=True, report_uncertain_effects=True)
+        with (
+            bind_tool_recovery_state(state),
+            receipts.execution_attempt(entity, call, _tool(config)),
+            pytest.raises(EffectOutcomeUnknown if lost_ack else ServiceNotFound),
+        ):
+            await function.execute(hass, config, {}, None, [])
+        assert submitted == ["apply"]
+        assert entity._execution_tool_outcomes[id(call)] == (
+            "uncertain" if lost_ack else "completed"
+        )
+    finally:
+        await hass.async_stop(force=True)

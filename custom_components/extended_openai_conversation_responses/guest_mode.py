@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 import logging
@@ -410,6 +411,12 @@ class GuestModeManager:
         """Identify this interval without exposing or persisting a session identifier."""
         if not self.authoritative_available or not self.is_active():
             return None
+        return self._continuity_epoch
+
+    @property
+    def access_epoch(self) -> object:
+        """Invalidate in-flight private reads across a Guest Mode transition."""
+        self.is_active()
         return self._continuity_epoch
 
     def is_active(self, now: Any | None = None) -> bool:
@@ -1299,6 +1306,41 @@ def _resolve_legacy_entity_ids(
     return allowed
 
 
+_PENDING_GUEST_ROLLBACKS = f"{DOMAIN}.pending_guest_rollbacks"
+
+
+@contextmanager
+def follow_guest_renames_for_rollback(
+    hass: HomeAssistant, rollback: dict[str, Any]
+) -> Iterator[None]:
+    """Track renames even if a pending configuration removed the old selectors."""
+    pending: dict[int, dict[str, Any]] = hass.data.setdefault(
+        _PENDING_GUEST_ROLLBACKS, {}
+    )
+    pending[id(rollback)] = rollback
+    try:
+        yield
+    finally:
+        del pending[id(rollback)]
+
+
+def _rename_guest_selectors(candidate: dict[str, Any], old: str, new: str) -> bool:
+    changed = False
+    for key in (
+        CONF_GUEST_EXCLUDED_ENTITIES,
+        CONF_GUEST_CONTROL_EXCLUDED_ENTITIES,
+        CONF_GUEST_READABLE_ENTITIES,
+        CONF_GUEST_CONTROLLABLE_ENTITIES,
+    ):
+        selectors = candidate.get(key)
+        if isinstance(selectors, (list, tuple)) and old in selectors:
+            candidate[key] = [
+                new if selector == old else selector for selector in selectors
+            ]
+            changed = True
+    return changed
+
+
 def async_setup_guest_entity_renames(hass: HomeAssistant) -> None:
     """Follow Home Assistant entity renames for saved individual exclusions."""
     from .live_subentry_updates import update_live_subentry
@@ -1319,24 +1361,12 @@ def async_setup_guest_entity_renames(hass: HomeAssistant) -> None:
             or old == new
         ):
             return
+        for rollback in hass.data.get(_PENDING_GUEST_ROLLBACKS, {}).values():
+            _rename_guest_selectors(rollback, old, new)
         for entry in hass.config_entries.async_entries(DOMAIN):
             for subentry in tuple(entry.subentries.values()):
                 candidate = dict(subentry.data)
-                changed = False
-                for key in (
-                    CONF_GUEST_EXCLUDED_ENTITIES,
-                    CONF_GUEST_CONTROL_EXCLUDED_ENTITIES,
-                    CONF_GUEST_READABLE_ENTITIES,
-                    CONF_GUEST_CONTROLLABLE_ENTITIES,
-                ):
-                    selectors = candidate.get(key)
-                    if isinstance(selectors, (list, tuple)) and old in selectors:
-                        candidate[key] = [
-                            new if selector == old else selector
-                            for selector in selectors
-                        ]
-                        changed = True
-                if changed:
+                if _rename_guest_selectors(candidate, old, new):
                     update_live_subentry(hass, entry, subentry, data=candidate)
 
     hass.data[listener_key] = hass.bus.async_listen(

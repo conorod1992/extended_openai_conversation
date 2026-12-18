@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
 import csv
 from io import StringIO
 import json
+import math
 from typing import Any
 
-from homeassistant.helpers import area_registry as ar, entity_registry as er
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, EntityStateAttribute
+from homeassistant.core import HomeAssistant, State
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import (
+    area_registry as ar,
+    entity_registry as er,
+    floor_registry as fr,
+    translation,
+)
 from homeassistant.helpers.template.helpers import resolve_area_id
 
 from . import agent_config
@@ -294,6 +304,66 @@ def _attributes_json(entity: dict[str, Any]) -> str:
     return _attributes_json_value(entity.get("attributes") or {})
 
 
+async def async_load_exposed_state_translations(
+    hass: HomeAssistant,
+    entities: list[dict[str, Any]],
+) -> None:
+    """Prime HA's state translation cache for permitted entities on cold startup."""
+    if not entities or not isinstance(hass, HomeAssistant):
+        return
+    registry = er.async_get(hass)
+    components: set[str] = set()
+    for entity in entities:
+        entity_id = entity["entity_id"]
+        if entity.get("state") in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            continue
+        components.add(entity_id.partition(".")[0])
+        entry = registry.async_get(entity_id)
+        if entry is not None and entry.translation_key is not None:
+            components.add(entry.platform)
+    components &= hass.config.top_level_components
+    if components and not translation.async_translations_loaded(hass, components):
+        with suppress(OSError, HomeAssistantError):
+            await translation.async_load_integrations(hass, components)
+
+
+def _prompt_state(hass: HomeAssistant, entity: dict[str, Any]) -> Any:
+    """Render the raw value with the same metadata used by state_translated."""
+    raw = entity.get("state", "")
+    if (
+        not isinstance(hass, HomeAssistant)
+        or not isinstance(raw, str)
+        or raw in (STATE_UNKNOWN, STATE_UNAVAILABLE)
+    ):
+        return raw
+    state = hass.states.get(entity["entity_id"])
+    if not isinstance(state, State) or state.state != raw:
+        return raw
+    entry = er.async_get(hass).async_get(state.entity_id)
+    label = translation.async_translate_state(
+        hass,
+        raw,
+        state.domain,
+        entry.platform if entry is not None else None,
+        entry.translation_key if entry is not None else None,
+        state.attributes.get(EntityStateAttribute.DEVICE_CLASS),
+    )
+    display = raw
+    unit_key = EntityStateAttribute.UNIT_OF_MEASUREMENT
+    unit = state.attributes.get(unit_key)
+    if (
+        isinstance(unit, str)
+        and unit.strip()
+        and unit_key not in (entity.get("attributes") or {})
+    ):
+        with suppress(ValueError):
+            if math.isfinite(float(raw)):
+                display = f"{raw} {unit}"
+    if label and label.casefold() != raw.casefold():
+        return f"{display} ({label})"
+    return display
+
+
 def _render_grouped_default(
     hass: Any,
     exposed_entities: list[dict[str, Any]],
@@ -324,6 +394,10 @@ def _render_grouped_default(
             if area is not None and isinstance(area.name, str):
                 # Read labels live: renames do not change the cached stable ID.
                 lines.append(_csv_row(["area_name", area.name]))
+                if floor_id := getattr(area, "floor_id", None):
+                    floor = fr.async_get(hass).async_get_floor(floor_id)
+                    if floor is not None:
+                        lines.append(_csv_row(["floor_name", floor.name]))
                 aliases = getattr(area, "aliases", ())
                 if isinstance(aliases, (set, list, tuple)) and aliases:
                     lines.append(
@@ -343,7 +417,7 @@ def _render_grouped_default(
             row: list[Any] = [
                 entity.get("entity_id", ""),
                 entity.get("prompt_name", ""),
-                entity.get("state", ""),
+                _prompt_state(hass, entity),
                 "/".join(alias for alias in aliases if alias.strip() != trimmed_name),
             ]
             if include_attributes:

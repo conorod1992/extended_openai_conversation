@@ -404,6 +404,7 @@ async def test_provider_stream_cleanup_closes_both_layers() -> None:
     [
         ("gpt-6.2-sol", True, DEFAULT_PROMPT, [], True),
         ("gpt-6.2-astra", True, DEFAULT_PROMPT, [], True),
+        ("gpt-6.3-astra", True, DEFAULT_PROMPT, [], True),
         ("gpt-6.1-terra", True, DEFAULT_PROMPT, [], True),
         ("gpt-5.6", True, DEFAULT_PROMPT, [], True),
         ("gpt-6.2-sol", True, "Count lights from Home Assistant.", [], True),
@@ -427,6 +428,7 @@ async def test_provider_stream_cleanup_closes_both_layers() -> None:
     ids=[
         "sol",
         "astra",
+        "astra-63",
         "terra",
         "already-enabled",
         "literal",

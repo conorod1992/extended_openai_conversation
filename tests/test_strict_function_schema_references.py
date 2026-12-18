@@ -62,3 +62,44 @@ def test_strict_schema_resolves_only_valid_local_pointers(reference, valid):
             wire = wire["function"]
         assert wire["strict"] is True
         assert wire["parameters"] == schema
+
+
+def test_timing_field_discovery_respects_resource_scope_and_reference_cycles():
+    from custom_components.extended_openai_conversation_responses.schema_references import (
+        unconditional_schema_nodes,
+    )
+
+    nested = {
+        "$id": "device",
+        "$defs": {"fields": {"properties": {"delay": {}}}},
+        "allOf": [{"$ref": "#/$defs/fields"}, {"$ref": "#"}],
+    }
+    schema = {
+        "$defs": {
+            "fields": {"properties": {"schedule_at": {}}},
+            "elsewhere": {"$id": "other", "properties": {"local_time": {}}},
+            "opaque": True,
+        },
+        "allOf": [
+            nested,
+            {"$ref": "#/$defs/elsewhere"},
+            {"$ref": "#/$defs/opaque"},
+            {"$ref": "#/$defs/missing"},
+        ],
+    }
+    nodes = list(unconditional_schema_nodes(schema))
+    # A pointer crossing an $id boundary cannot prove the caller owns the field.
+    assert [key for node in nodes for key in node.get("properties", {})] == ["delay"]
+    assert sum(node is nested for node in nodes) == 1
+
+
+def test_timing_field_discovery_stops_at_its_work_limit():
+    from custom_components.extended_openai_conversation_responses.schema_references import (
+        unconditional_schema_nodes,
+    )
+
+    node = {"required": ["delay"]}
+    for _ in range(1024):
+        node = {"allOf": [node]}
+    # Unexamined descendants must not be used as evidence of a business field.
+    assert not any("required" in part for part in unconditional_schema_nodes(node))

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import re
 from textwrap import indent
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 import voluptuous as vol
@@ -22,7 +22,7 @@ from homeassistant.config import AUTOMATION_CONFIG_PATH
 from homeassistant.const import SERVICE_RELOAD
 from homeassistant.core import Context, HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
-from homeassistant.helpers import llm, target as target_helpers
+from homeassistant.helpers import target as target_helpers
 from homeassistant.util.yaml import Secrets, parse_yaml
 
 from ..broadcast_input import validate_native_broadcast
@@ -32,6 +32,7 @@ from ..execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import backend_failure
 from ..ha_actions import (
+    ActionTargetCheck,
     _async_call_ha_action_unchecked,
     _service_participants,
     action_requires_available_entities,
@@ -55,9 +56,10 @@ from ..native_action_plan import (
     async_authorize_prepared_action,
     prepared_dispatch_plan,
 )
-from ..native_read_scope import current_native_read_entities
+from ..native_read_scope import current_native_read_entities, record_history_read
 from ..operational_errors import log_handled_failure
 from ..recorder_budget import bounded_history, bounded_statistics
+from ..recorder_state_history import async_state_history
 from ..request_origin import get_request_satellite
 from ..safety_hardening import (
     _async_require_admin,
@@ -65,8 +67,12 @@ from ..safety_hardening import (
     _validate_execute_service_request,
     _validate_history_request,
 )
+from ..state_history_contract import STATE_HISTORY_TOOLS, state_history_request
 from ..yaml_serialization import SecretReference, dump_yaml, validate_yaml_structure
 from .base import Function
+
+if TYPE_CHECKING:
+    from ..delayed_tools import FunctionExecutionContext
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -531,7 +537,7 @@ class NativeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         if not isinstance(arguments, Mapping):
@@ -577,6 +583,21 @@ class NativeFunction(Function):
             return await self.get_history(
                 hass, function_config, arguments, llm_context, exposed_entities
             )
+        if name in STATE_HISTORY_TOOLS:
+            request = state_history_request(name, arguments)
+
+            def authorize() -> None:
+                self.validate_entity_ids(
+                    hass,
+                    [request.entity_id],
+                    current_native_read_entities(hass, exposed_entities),
+                    require_available=False,
+                )
+
+            authorize()
+            evidence = await async_state_history(hass, name, request, authorize)
+            record_history_read(request.entity_id)
+            return evidence
         if name == "get_energy":
             return await self.get_energy(
                 hass, function_config, arguments, llm_context, exposed_entities
@@ -597,7 +618,7 @@ class NativeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Send a targeted or whole-home Assist Satellite announcement."""
@@ -616,10 +637,10 @@ class NativeFunction(Function):
 
         def validate_admission() -> None:
             require_broadcast_non_guest()
-            if isinstance(llm_context, DelayedExecutionContext) and (
-                llm_context.function_type == "native"
-            ):
-                llm_context.require_due()
+            if isinstance(llm_context, DelayedExecutionContext):
+                llm_context.require_current_access()
+                if llm_context.function_type == "native":
+                    llm_context.require_due()
 
         result = await manager.async_send(
             request.message,
@@ -725,6 +746,7 @@ class NativeFunction(Function):
         context: Context | None,
         exposed_entities: list[dict[str, Any]] | None,
         *,
+        admission_checks: list[ActionTargetCheck],
         single: bool = False,
     ) -> None:
         """Check native targets, HA access and schema before accepting a delayed action."""
@@ -742,7 +764,12 @@ class NativeFunction(Function):
                     hass, action, exposed
                 )
                 await async_authorize_ha_action(
-                    hass, domain, service, data=data, context=context
+                    hass,
+                    domain,
+                    service,
+                    data=data,
+                    context=context,
+                    admission_checks=admission_checks,
                 )
                 validate_scheduled_service_data(hass, domain, service, data)
 
@@ -751,7 +778,7 @@ class NativeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         service_argument: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         from ..timing_dispatch import check_materialized_native_timing
@@ -774,7 +801,7 @@ class NativeFunction(Function):
         self,
         hass: HomeAssistant,
         plan: PreparedNativePlan,
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> list[dict[str, Any]] | dict[str, Any]:
         from ..execution_outcomes import execution_child
@@ -884,7 +911,7 @@ class NativeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         actions = _validate_execute_service_request(arguments)
@@ -913,7 +940,7 @@ class NativeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> str:
         await _async_require_admin(hass, llm_context)
@@ -1002,6 +1029,7 @@ class NativeFunction(Function):
             if isinstance(llm_context, DelayedExecutionContext):
                 # YAML validation and the write lock may both outlast this grant.
                 await _async_require_admin(hass, llm_context)
+                llm_context.require_current_access()
                 if llm_context.function_type == "native":
                     llm_context.require_due()
             definition = {key: value for key, value in config.items() if key != "id"}
@@ -1023,7 +1051,7 @@ class NativeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> list[list[dict[str, Any]]]:
         start_time, end_time = _validate_history_request(arguments)
@@ -1063,7 +1091,7 @@ class NativeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         energy_manager: energy.data.EnergyManager = await energy.async_get_manager(hass)
@@ -1079,7 +1107,7 @@ class NativeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         if (
@@ -1101,7 +1129,7 @@ class NativeFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         arguments = _normalized_statistics_arguments(arguments)

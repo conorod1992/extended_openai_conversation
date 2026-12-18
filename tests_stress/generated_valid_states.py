@@ -6,6 +6,7 @@ large collections have their own tests and are classified in the field contract.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -401,6 +402,38 @@ def prepare_covering_inputs(
     )
 
 
+def _compact_model_cases(cases: list[dict[str, Any]]) -> None:
+    """Keep the catalog matrix bounded without dropping any required combination."""
+    coverage = [obligations(case) for case in cases]
+    counts = Counter(item for covered in coverage for item in covered)
+    for index in reversed(range(len(cases))):
+        counts.subtract(coverage[index])
+        # A later greedy choice may already cover this entire case. Otherwise
+        # try moving its remaining requirements into another case for this model.
+        needed = {item for item in coverage[index] if not counts[item]}
+        if needed:
+            fixed = dict(pair for item in needed for pair in item)
+            for other, case in enumerate(cases):
+                if other == index or case["chat_model"] != cases[index]["chat_model"]:
+                    continue
+                candidate = case | fixed
+                covered = obligations(candidate)
+                if any(counts[item] == 1 for item in coverage[other] - covered):
+                    continue
+                if not _valid(candidate)[0]:
+                    continue
+                counts.subtract(coverage[other])
+                counts.update(covered)
+                cases[other] = candidate
+                coverage[other] = covered
+                break
+            else:
+                counts.update(coverage[index])
+                continue
+        cases.pop(index)
+        coverage.pop(index)
+
+
 def generate(
     seed: int,
     *,
@@ -459,7 +492,6 @@ def generate(
     phase_started = perf_counter()
     uncovered = (1 << len(obligation_ids)) - 1
     selected: list[dict[str, Any]] = []
-    selected_masks: list[int] = []
     rng.shuffle(pool)
     while uncovered:
         best_index = max(
@@ -472,23 +504,12 @@ def generate(
                 f"Uncovered generated obligations: {uncovered.bit_count()}"
             )
         selected.append(best)
-        selected_masks.append(best_cover)
         uncovered &= ~gain
         if budget is not None and len(selected) > budget:
             raise AssertionError(
                 f"Covering budget {budget} exhausted with {uncovered.bit_count()} obligations left"
             )
-    # Later choices can make an earlier greedy witness redundant. Remove those
-    # cases while preserving the entire reviewed coverage boundary and run budget.
-    full_mask = (1 << len(obligation_ids)) - 1
-    for index in reversed(range(len(selected))):
-        other_mask = 0
-        for other_index, mask in enumerate(selected_masks):
-            if other_index != index:
-                other_mask |= mask
-        if other_mask == full_mask:
-            selected.pop(index)
-            selected_masks.pop(index)
+    _compact_model_cases(selected)
     timings["greedy_cover_seconds"] = perf_counter() - phase_started
     exploratory_count = 0
     if heavy:

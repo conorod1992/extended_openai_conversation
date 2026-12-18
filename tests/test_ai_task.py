@@ -365,3 +365,102 @@ async def test_nested_ai_task_owns_debug_trace_and_invocation(
         debug._ACTIVE_DEBUG_TRACE.reset(trace_token)
     assert parent.provider_requests == []
     assert child.status()["count"] == int(debug_enabled)
+
+
+@pytest.mark.parametrize("delayed", [None, "error", "success"])
+async def test_retired_ai_task_model_uses_the_native_settings_and_recovers(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, delayed: str | None
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from custom_components.extended_openai_conversation_responses import model_lifecycle
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError,
+        provider_authentication_snapshot,
+    )
+
+    entity = _entity()
+    entity.hass = hass
+    entity.entry.entry_id = "entry"
+    entity.entry.data["base_url"] = "https://api.openai.com/v1"
+    entity.subentry.data["chat_model"] = "retired-model"
+    monkeypatch.setattr(
+        model_lifecycle,
+        "lifecycle_snapshot",
+        lambda model: {
+            "model": model,
+            "status": "deprecated",
+            "shutdown_reached": True,
+            "shutdown_at": "2026-01-01",
+        },
+    )
+    create = Mock()
+    delete = Mock()
+    monkeypatch.setattr(model_lifecycle.ir, "async_create_issue", create)
+    monkeypatch.setattr(model_lifecycle.ir, "async_delete_issue", delete)
+    error = ProviderStreamError("private detail", code="model_not_found", status_code=404)
+    monkeypatch.setattr(entity, "_async_handle_chat_log", AsyncMock(side_effect=error))
+    task = SimpleNamespace(name="plain", structure=None)
+    log = SimpleNamespace(llm_api=None, content=[], conversation_id="task-retired")
+    if delayed == "error":
+        stale = ProviderStreamError("private detail", code="model_not_found", status_code=404)
+        stale._eoai_authentication_snapshot = provider_authentication_snapshot(entity.entry)
+        entity.entry.data = {**entity.entry.data, "api_key": "replacement"}
+        monkeypatch.setattr(entity, "_async_handle_chat_log", AsyncMock(side_effect=stale))
+        with pytest.raises(HomeAssistantError) as old_failure:
+            await entity._async_generate_data(task, log)
+        create.assert_not_called()
+        assert "previous provider connection" in str(old_failure.value)
+        assert "Reconfigure" not in str(old_failure.value)
+        monkeypatch.setattr(entity, "_async_handle_chat_log", AsyncMock(side_effect=error))
+
+    with pytest.raises(HomeAssistantError) as raised:
+        await entity._async_generate_data(task, log)
+
+    assert "retired-model" in str(raised.value)
+    assert "AI Task agent" in str(raised.value) and "Reconfigure" in str(raised.value)
+    assert "private detail" not in str(raised.value)
+    create.assert_called_once()
+
+    async def succeed(*args, **kwargs):
+        log.content.append(conversation.AssistantContent(agent_id="task", content="OK"))
+
+    if delayed == "success":
+        async def change_while_answering(*args, **kwargs):
+            entity.entry.data = {**entity.entry.data, "api_key": "replacement"}
+            # The replacement has independently failed while the old turn waited.
+            assert model_lifecycle.record_entity_retirement_failure(entity, error)
+            await succeed()
+
+        monkeypatch.setattr(entity, "_async_handle_chat_log", change_while_answering)
+        assert (await entity._async_generate_data(task, log)).data == "OK"
+        assert create.call_count == 2
+        delete.assert_not_called()
+        log.content.clear()
+
+    monkeypatch.setattr(entity, "_async_handle_chat_log", succeed)
+    assert (await entity._async_generate_data(task, log)).data == "OK"
+    delete.assert_called_once()
+
+
+async def test_structured_output_capability_error_reaches_automation(
+    monkeypatch, caplog
+):
+    from unittest.mock import AsyncMock
+
+    entity = _entity()
+    entity.entity_id = "ai_task.kitchen"
+    task = ai_task.GenDataTask(
+        name="Extract",
+        instructions="Read the value",
+        structure=vol.Schema({vol.Required("value"): int}),
+    )
+    chat = SimpleNamespace(llm_api=None, content=[], conversation_id="task")
+    error = ai_task_platform.StructuredOutputsUnavailable("unsupported")
+    monkeypatch.setattr(entity, "_async_handle_chat_log", AsyncMock(side_effect=error))
+    with pytest.raises(ai_task_platform.StructuredOutputsUnavailable) as caught:
+        await entity._async_generate_data(task, chat)
+    assert caught.value is error
+    assert (
+        "ai_task.kitchen requires a model with native Structured Outputs" in caplog.text
+    )

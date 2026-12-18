@@ -31,7 +31,11 @@ from homeassistant.helpers import (
 from .const import DOMAIN, SERVICE_PROCESS
 from .exceptions import EffectOutcomeUnknown, NestedConversationRejected
 from .function_tool_recovery import should_report_uncertain_effects
-from .ha_permissions import async_require_control_permission, get_active_ha_context
+from .ha_permissions import (
+    ActionAuthorizationError,
+    async_require_control_permission,
+    get_active_ha_context,
+)
 from .ha_service_compat import (
     _entity_dispatcher,
     _generic_power,
@@ -47,6 +51,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 ActionTargetRevalidator = Callable[[HomeAssistant, set[str]], None]
+type ActionTargetCheck = tuple[set[str], Callable[[], None]]
 _ACTIVE_ACTION_TARGET_REVALIDATOR: ContextVar[ActionTargetRevalidator | None] = (
     ContextVar("extended_openai_action_target_revalidator", default=None)
 )
@@ -105,36 +110,63 @@ async def async_authorize_ha_action(
     data: Mapping[str, Any] | None = None,
     target: Mapping[str, Any] | None = None,
     context: Context | None = None,
+    admission_checks: list[ActionTargetCheck] | None = None,
 ) -> set[str]:
     """Authorize the exact dispatch without replacing native service responses."""
     domain, service = domain.lower(), service.lower()
     context = context or get_active_ha_context()
+    entity_ids, recheck = _action_target_guard(
+        hass,
+        domain,
+        service,
+        data,
+        target,
+        queue_admission=admission_checks is not None,
+    )
+    await async_require_control_permission(hass, entity_ids, context=context)
+    recheck()
+    if admission_checks is not None:
+        # A queue writer starts on a later loop turn. Keep the original
+        # identities and scope so it need not run any service schema again.
+        admission_checks.append((entity_ids, recheck))
+    return entity_ids
+
+
+def _action_target_guard(
+    hass: HomeAssistant,
+    domain: str,
+    service: str,
+    data: Mapping[str, Any] | None,
+    target: Mapping[str, Any] | None,
+    *,
+    queue_admission: bool = False,
+) -> ActionTargetCheck:
+    """Keep the original selectors, participants and owners across an await."""
     entity_ids = resolve_action_entity_ids(hass, domain, service, data, target)
     target_identity = _target_identity(hass, entity_ids)
     service_identity = _service_identity(hass, domain, service)
-    await async_require_control_permission(hass, entity_ids, context=context)
+    revalidator = _ACTIVE_ACTION_TARGET_REVALIDATOR.get()
 
-    # A visible entity_id can be reused by a different registry entry. Registry
-    # entries are replaced on updates, so identity also catches A -> B -> A
-    # membership changes that a second textual resolution would miss.
-    # Even explicit IDs can gain participants in a live component while the
-    # permission lookup awaits, without replacing the service registration.
-    if (
-        resolve_action_entity_ids(hass, domain, service, data, target) != entity_ids
-        or not _same_target_identity(
-            _target_identity(hass, entity_ids), target_identity
-        )
-        or _service_identity(hass, domain, service) is not service_identity
-    ):
-        raise HomeAssistantError(
-            "Home Assistant target changed while authorization was in progress; "
-            "please retry"
-        )
+    def recheck() -> None:
+        # A visible entity_id can be reused by a different registry entry. Even
+        # explicit IDs can gain participants without replacing the service.
+        if (
+            resolve_action_entity_ids(hass, domain, service, data, target) != entity_ids
+            or not _same_target_identity(
+                _target_identity(hass, entity_ids),
+                target_identity,
+                queue_admission=queue_admission,
+            )
+            or _service_identity(hass, domain, service) is not service_identity
+        ):
+            raise ActionAuthorizationError(
+                "Home Assistant target changed while authorization was in progress; "
+                "please retry"
+            )
+        if revalidator is not None:
+            revalidator(hass, entity_ids)
 
-    if revalidator := _ACTIVE_ACTION_TARGET_REVALIDATOR.get():
-        revalidator(hass, entity_ids)
-
-    return entity_ids
+    return entity_ids, recheck
 
 
 async def async_dispatch_ha_service(
@@ -144,6 +176,7 @@ async def async_dispatch_ha_service(
     kwargs: dict[str, Any],
     *,
     native_action: PreparedNativeAction | None = None,
+    recheck_rule: Callable[[], None] | None = None,
 ) -> Any:
     """Dispatch an already authorized call with a shared, prepared effect receipt.
 
@@ -162,21 +195,43 @@ async def async_dispatch_ha_service(
     )
 
     try:
+        revalidator = _ACTIVE_ACTION_TARGET_REVALIDATOR.get()
         if native_action is None:
+            # Legacy native actions and Script have no prepared plan. Receipt
+            # preparation can wait again after the original authorization.
+            recheck = None
+            targets = None
+            if revalidator is not None or recheck_rule is not None:
+                targets, recheck = _action_target_guard(
+                    hass, domain, service, kwargs["service_data"], kwargs.get("target")
+                )
             registry, prepared = await prepare_service_dispatch(
-                hass, domain, service, kwargs
+                hass, domain, service, kwargs, control_targets=targets
             )
+            if recheck is not None:
+                try:
+                    recheck()
+                    if recheck_rule is not None:
+                        recheck_rule()
+                except HomeAssistantError:
+                    # A Script can continue after a denied service call.
+                    execution_refused()
+                    raise
         else:
             from .native_action_plan import require_current_action
 
+            targets = {entity_id for entity_id, _ in native_action.action.scope}
             registry, prepared = await prepare_service_dispatch(
-                hass, domain, service, kwargs, prepared_data=native_action.service_data
+                hass,
+                domain,
+                service,
+                kwargs,
+                prepared_data=native_action.service_data,
+                control_targets=targets if revalidator is not None else None,
             )
             require_current_action(hass, native_action)
-            if revalidator := _ACTIVE_ACTION_TARGET_REVALIDATOR.get():
-                revalidator(
-                    hass, {entity_id for entity_id, _ in native_action.action.scope}
-                )
+            if revalidator is not None:
+                revalidator(hass, targets)
     except _SERVICE_SCHEMA_ERRORS as err:
         execution_refused()
         raise HomeAssistantError(str(err)) from err
@@ -268,11 +323,7 @@ async def _async_call_ha_action_unchecked(
     if request_response:
         kwargs.update(return_response=True, blocking=True)
     response = await async_dispatch_ha_service(
-        hass,
-        domain,
-        service,
-        kwargs,
-        **({"native_action": native_action} if native_action else {}),
+        hass, domain, service, kwargs, native_action=native_action
     )
     if include_response:
         result: dict[str, Any] = {}
@@ -540,6 +591,8 @@ def _resolve_action_targets(
         # An opaque handler can interpret an "exclude" field as ordinary data.
         return _resolve_target_entity_ids(hass, data, target), explicit
 
+    if not hasattr(cv, "TARGET_EXCLUDE_SCHEMA"):
+        raise HomeAssistantError("Home Assistant cannot validate target exclusions")
     try:
         exclusion = cv.TARGET_EXCLUDE_SCHEMA(merged[CONF_EXCLUDE])
     except _SERVICE_SCHEMA_ERRORS as err:
@@ -597,13 +650,32 @@ def _target_identity(
 def _same_target_identity(
     current: tuple[tuple[str, Any, Any, Any], ...],
     previous: tuple[tuple[str, Any, Any, Any], ...],
+    *,
+    queue_admission: bool = False,
 ) -> bool:
-    """Compare ownership by object generation rather than entry field equality."""
-    return len(current) == len(previous) and all(
-        left[0] == right[0]
-        and all(now is then for now, then in zip(left[1:], right[1:], strict=True))
-        for left, right in zip(current, previous, strict=True)
-    )
+    """Keep the original owners and state generation through authorization."""
+    if len(current) != len(previous):
+        return False
+    for now, then in zip(current, previous, strict=True):
+        if now[0] != then[0] or now[1] is not then[1] or now[2] is not then[2]:
+            return False
+        state, old = now[3], then[3]
+        if state is old:
+            continue
+        # The queue writer can run after a brightness or other attribute update.
+        # HA carries the same last_changed object across those updates. Equal
+        # timestamps alone would also match a removed and recreated entity.
+        if (
+            not queue_admission
+            or not isinstance(state, State)
+            or not isinstance(old, State)
+            or state.state != old.state
+            or state.last_changed is not old.last_changed
+            or state.attributes.get(ATTR_ENTITY_ID)
+            != old.attributes.get(ATTR_ENTITY_ID)
+        ):
+            return False
+    return True
 
 
 def _service_identity(hass: HomeAssistant, domain: str, service: str) -> Any:
@@ -658,7 +730,7 @@ def _is_entity_service_dispatcher(handler: Any) -> bool:
 
 def _registered_entity_service(
     hass: HomeAssistant, domain: str, service: str
-) -> tuple[partial, Mapping[str, Any]] | None:
+) -> tuple[partial[object], Mapping[str, Any]] | None:
     """Read known HA entity-service registrations across Core versions."""
     domain, service = domain.lower(), service.lower()
     target = _registered_service_target(hass, domain, service)

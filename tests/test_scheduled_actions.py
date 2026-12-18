@@ -446,7 +446,7 @@ async def test_cancel_and_claim_share_the_execution_boundary(
     release.set()
     results = await asyncio.gather(task_one, task_two)
     assert results == (
-        [(True, False), "not_pending"] if claim_first else ["cancelled", (False, False)]
+        ["claimed", "not_pending"] if claim_first else ["cancelled", "finished"]
     )
     assert waiter.cancelling() == int(not claim_first)
     assert (await manager.async_list_scheduled_actions(owner))["actions"] == []
@@ -547,6 +547,12 @@ async def test_unsigned_scheduled_job_follows_registry_identity_after_rename(
         replacement = voice_owner("assist_satellite.kitchen")
         assert (await manager.async_list_scheduled_actions(replacement))["actions"] == []
         assert (await manager.async_cancel_scheduled_action(replacement, job.call_id))["status"] == "not_pending"
+        # A partial registry record cannot fall back to the original entity name.
+        aliases["assist_satellite.kitchen"].unique_id = ""
+        incomplete = voice_owner("assist_satellite.kitchen")
+        assert incomplete.satellite_identity is None
+        assert (await manager.async_list_scheduled_actions(incomplete))["actions"] == []
+        assert (await manager.async_cancel_scheduled_action(incomplete, job.call_id))["status"] == "not_pending"
         renamed = voice_owner("assist_satellite.renamed")
         listed = await manager.async_list_scheduled_actions(renamed)
         assert [item["action_id"] for item in listed["actions"]] == [job.call_id]
@@ -951,6 +957,8 @@ async def test_execution_rechecks_guest_and_uses_physical_origin(
     auth = AsyncMock(return_value=SimpleNamespace(is_active=True))
     monkeypatch.setattr(agent.hass.auth, "async_get_user", auth)
     job = await _schedule(manager, agent)
+    auth.assert_awaited_once_with("alice")
+    auth.reset_mock()
     voice = SimpleNamespace(
         context=Context(), device_id="kitchen", voice_user_id="alice"
     )
@@ -1109,6 +1117,17 @@ async def test_native_timer_restriction_preserves_schema_and_authoritative_valid
         await restricted.tools[key].async_call(
             timer_call(seconds=60, conversation_command="later")
         )
+    # Even if the projected schema omits properties, the dispatch check still
+    # applies. Removing a required command must leave ordinary slots intact.
+    sparse = {"parameters": {"required": ["seconds", "conversation_command"]}}
+    sparse_timer = LiveTool(
+        ref, tool, instance, "HA", "", sparse
+    ).restrict_delayed_commands()
+    assert sparse_timer.spec["parameters"]["required"] == ["seconds"]
+    with pytest.raises(HomeAssistantError, match="ordinary timers"):
+        await sparse_timer.async_call(
+            timer_call(seconds=60, conversation_command="later")
+        )
     with pytest.raises(HomeAssistantError, match="requested schema"):
         await restricted.tools[key].async_call(timer_call(seconds="invalid"))
     instance.async_call_tool.assert_not_awaited()
@@ -1255,7 +1274,7 @@ async def test_unknown_cancel_does_not_interrupt_another_executing_waiter(
     waiter = manager._tasks[other.call_id]
     await asyncio.sleep(0)
     monkeypatch.setattr(dt_util, "utcnow", lambda: datetime.fromisoformat(other.due_at))
-    assert await manager._async_claim_due(other.call_id) == (True, False)
+    assert await manager._async_claim_due(other.call_id) == "claimed"
     monkeypatch.setattr(manager._store, "async_save", AsyncMock(side_effect=OSError))
     monkeypatch.setattr(manager._store, "async_load", AsyncMock(side_effect=OSError))
     try:

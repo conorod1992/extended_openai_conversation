@@ -5,7 +5,7 @@ from collections.abc import Mapping
 import logging
 import mimetypes
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from urllib.parse import urlparse
 
 from openai._exceptions import OpenAIError
@@ -61,7 +61,6 @@ from .guest_mode import async_get_guest_mode
 from .ha_schema import schema_for_ha
 from .helpers import (
     api_provider_from_data,
-    configured_api_provider,
     get_api_mode,
     get_authenticated_client,
     is_native_openai_connection,
@@ -76,11 +75,16 @@ from .provider_chat_filter import (
     validate_chat_completion_filters,
 )
 from .provider_errors import (
+    PREVIOUS_CONNECTION_FAILURE,
     clear_provider_authentication_rejection,
+    current_authentication_rejection,
     ensure_successful_responses_result,
     log_provider_failure,
+    normalize_provider_transport,
     provider_authentication_snapshot,
+    provider_failure_is_current,
     provider_user_message,
+    raise_for_provider_error,
     request_reauthentication,
 )
 from .provider_output_budget import ProviderOutputBudget
@@ -223,6 +227,14 @@ PROCESS_SCHEMA = vol.Schema(
 _LOGGER = logging.getLogger(__package__)
 
 
+class _DirectAgent(Protocol):
+    """The direct processing interface used by the process service."""
+
+    async def async_process_direct(
+        self, user_input: ConversationInput
+    ) -> tuple[conversation.ConversationResult, dict[str, Any]]: ...
+
+
 def resolve_memory_agent(
     hass: HomeAssistant, entry_id: str, agent_reference: str
 ) -> tuple[str, str]:
@@ -356,6 +368,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         """Query an image."""
         await _async_require_service_admin(hass, call)
         entry = None
+        authentication = None
         try:
             if "max_tokens" in call.data and call.data["max_tokens"] in (None, ""):
                 raise HomeAssistantError("Output token limit is required")
@@ -404,6 +417,12 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             image_params = await hass.async_add_executor_job(
                 prepare_image_params, hass, call.data["images"]
             )
+            require_provider_restore_complete(hass, call.data["config_entry"])
+            if authentication != provider_authentication_snapshot(entry):
+                raise HomeAssistantError(
+                    "Provider connection changed while preparing images"
+                )
+            rejection = current_authentication_rejection(hass, entry)
 
             if api_mode == API_MODE_RESPONSES:
                 moderate_azure = (
@@ -431,12 +450,13 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                     api_mode,
                     len(image_params),
                 )
-                response = await client.responses.create(
-                    model=model,
-                    input=messages,
-                    **request_settings,
-                    store=False,
-                )
+                with normalize_provider_transport():
+                    response = await client.responses.create(
+                        model=model,
+                        input=messages,
+                        **request_settings,
+                        store=False,
+                    )
                 if moderate_azure:
                     validate_azure_responses_filters(response, ProviderOutputBudget())
                 _ensure_complete_image_result(response, api_mode)
@@ -460,23 +480,28 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                     api_mode,
                     len(image_params),
                 )
-                response = await client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    **request_settings,
-                )
+                with normalize_provider_transport():
+                    response = await client.chat.completions.create(
+                        model=model,
+                        messages=messages,
+                        **request_settings,
+                    )
+                raise_for_provider_error(response)
                 _ensure_complete_image_result(response, api_mode)
-            response_dict: dict = response.model_dump()
+            response_dict: dict[str, Any] = response.model_dump()
             _LOGGER.debug("Image query completed using %s", model)
         except OpenAIError as err:
-            log_provider_failure(_LOGGER, "Image query provider request failed", err)
-            if entry is not None:
+            if provider_failure_is_current(entry, err, authentication=authentication):
+                log_provider_failure(
+                    _LOGGER, "Image query provider request failed", err
+                )
                 request_reauthentication(hass, entry, err)
-            provider_failure = HomeAssistantError(
-                f"Error generating image: {provider_user_message(err)}"
-            )
+                message = provider_user_message(err)
+            else:
+                message = PREVIOUS_CONNECTION_FAILURE
+            provider_failure = HomeAssistantError(f"Error generating image: {message}")
         else:
-            clear_provider_authentication_rejection(hass, entry, authentication)
+            clear_provider_authentication_rejection(hass, entry, rejection)
             return response_dict
         raise provider_failure from None
 
@@ -488,7 +513,6 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         if not entry or entry.domain != DOMAIN:
             raise HomeAssistantError(f"Config entry {entry_id} not found")
 
-        original_data = dict(getattr(entry, "data", {}))
         updates = {}
         for key in (
             CONF_API_KEY,
@@ -504,20 +528,11 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         if not updates:
             return
 
-        new_data = dict(original_data)
+        new_data = dict(entry.data)
         new_data.update(updates)
         if CONF_API_PROVIDER in updates:
             save_explicit_apim_provider(new_data)
-        from .provider_credentials import (
-            async_validate_agent_provider_request,
-            incompatible_provider_agent,
-            request_provider_reload_after_update,
-            require_provider_restore_complete,
-            validate_provider_connection,
-        )
-
-        require_provider_restore_complete(hass, entry_id)
-        provider = validate_provider_connection(new_data)
+        from .provider_credentials import ProviderChange
 
         _LOGGER.debug(
             "Updating config entry %s fields: %s",
@@ -525,19 +540,12 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             ", ".join(sorted(updates)),
         )
 
-        if provider == "azure":
-            new_data[CONF_API_PROVIDER] = provider
-
-        validation_error = None
         try:
-            await get_authenticated_client(
-                hass=hass,
-                api_key=new_data[CONF_API_KEY],
-                base_url=new_data.get(CONF_BASE_URL),
-                api_version=new_data.get(CONF_API_VERSION),
-                organization=new_data.get(CONF_ORGANIZATION),
-                skip_authentication=new_data.get(CONF_SKIP_AUTHENTICATION, False),
-                api_provider=configured_api_provider(new_data),
+            await ProviderChange(entry, entry_id).async_apply(
+                hass,
+                new_data,
+                authenticate=get_authenticated_client,
+                user_id=call.context.user_id,
             )
         except OpenAIError as err:
             log_provider_failure(
@@ -546,69 +554,9 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             validation_error = HomeAssistantError(
                 f"Provider configuration validation failed: {provider_user_message(err)}"
             )
-        if validation_error is not None:
-            raise validation_error from None
-
-        from .request_rules import async_get_request_rules
-
-        children = dict(getattr(entry, "subentries", {}))
-        child_data = {key: dict(child.data) for key, child in children.items()}
-        rule_revisions = []
-        endpoint_changed = configured_api_provider(
-            original_data
-        ) != configured_api_provider(new_data) or any(
-            original_data.get(key) != new_data.get(key)
-            for key in (CONF_BASE_URL, CONF_API_VERSION)
-        )
-        for child_id, child in children.items():
-            if child.subentry_type not in {"conversation", "ai_task_data"}:
-                continue
-            options = child_data[child_id]
-            try:
-                saved_rules = []
-                if child.subentry_type == "conversation":
-                    rules = await async_get_request_rules(hass, entry_id, child_id)
-                    rule_revisions.append((rules, rules.revision()))
-                    saved_rules = rules.snapshot()["rules"]
-                await async_validate_agent_provider_request(
-                    hass,
-                    child.subentry_type,
-                    options,
-                    new_data,
-                    rules=saved_rules,
-                    user_id=call.context.user_id,
-                    discover_ha_tools=endpoint_changed,
-                    previous_provider_data=original_data if endpoint_changed else None,
-                )
-            except HomeAssistantError as err:
-                raise incompatible_provider_agent(child.title, err) from err
-        if dict(getattr(entry, "subentries", {})) != children or any(
-            dict(child.data) != child_data[key] for key, child in children.items()
-        ):
-            raise HomeAssistantError(
-                "Agent configuration changed during provider validation; retry with the latest settings"
-            )
-
-        if any(rules.revision() != revision for rules, revision in rule_revisions):
-            raise HomeAssistantError(
-                "Request Rules changed during provider validation; retry with the latest settings"
-            )
-
-        if dict(getattr(entry, "data", {})) != original_data:
-            raise HomeAssistantError(
-                "Provider settings changed while this configuration was being "
-                "validated. No changes were saved by this operation. Try again."
-            )
-
-        state_before = entry.state
-        changed = hass.config_entries.async_update_entry(entry, data=new_data)
-        request_provider_reload_after_update(
-            hass,
-            entry,
-            state_before,
-            changed=changed,
-            retry_unchanged=not new_data.get(CONF_SKIP_AUTHENTICATION, False),
-        )
+        else:
+            return
+        raise validation_error from None
 
     async def reload_skills(call: ServiceCall) -> ServiceResponse:
         """Reload skills from the user skill directory."""
@@ -752,14 +700,14 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             except ValueError as err:
                 raise HomeAssistantError(str(err)) from err
 
-    def _process_agent(agent_id: str | None):
+    def _process_agent(agent_id: str | None) -> _DirectAgent:
         if agent_id:
             agent = conversation.async_get_agent(hass, agent_id)
             if agent is None or not hasattr(agent, "async_process_direct"):
                 raise HomeAssistantError("Extended OpenAI conversation agent not found")
             return agent
         registry = er.async_get(hass)
-        agents = []
+        agents: list[_DirectAgent] = []
         for registry_entry in registry.entities.values():
             if (
                 registry_entry.platform == DOMAIN
@@ -830,6 +778,10 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             "conversation_id": result.conversation_id,
             "handled_locally": bool(metadata.get("handled_locally")),
         }
+        # A local response can arrive without HA identifying the intent.
+        matched_intent = metadata.get("matched_intent")
+        if isinstance(matched_intent, str) and matched_intent not in ("", "unknown"):
+            response["matched_intent"] = matched_intent
         if metadata.get("matched_rule") is not None:
             response["matched_rule"] = metadata["matched_rule"]
             response["captured_values"] = metadata.get("captured_values", {})
@@ -996,8 +948,8 @@ def _ensure_complete_image_result(response: Any, api_mode: str) -> None:
 
 
 def _convert_image_param(
-    hass: HomeAssistant, image: dict, total_bytes: int
-) -> tuple[dict, int]:
+    hass: HomeAssistant, image: Mapping[str, str], total_bytes: int
+) -> tuple[dict[str, str], int]:
     """Convert one local image to a bounded data URL, or preserve a remote URL."""
     result = dict(image)
     url = result["url"]
@@ -1029,14 +981,16 @@ def _convert_image_param(
     return result, len(content)
 
 
-def prepare_image_params(hass: HomeAssistant, images: list[dict]) -> list[dict]:
+def prepare_image_params(
+    hass: HomeAssistant, images: list[dict[str, str]]
+) -> list[dict[str, str]]:
     """Prepare a bounded set of image parameters outside the event loop."""
     if len(images) > MAX_ATTACHMENT_COUNT:
         raise HomeAssistantError(
             f"At most {MAX_ATTACHMENT_COUNT} images can be sent in one request"
         )
 
-    prepared: list[dict] = []
+    prepared: list[dict[str, str]] = []
     total_bytes = 0
     for image in images:
         converted, size = _convert_image_param(hass, image, total_bytes)
@@ -1045,7 +999,7 @@ def prepare_image_params(hass: HomeAssistant, images: list[dict]) -> list[dict]:
     return prepared
 
 
-def to_image_param(hass: HomeAssistant, image: dict) -> dict:
+def to_image_param(hass: HomeAssistant, image: Mapping[str, str]) -> dict[str, str]:
     """Convert a single URL to a bounded base64 encoded image if local."""
     return _convert_image_param(hass, image, 0)[0]
 

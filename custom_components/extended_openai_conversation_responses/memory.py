@@ -57,6 +57,7 @@ from .record_timestamps import parse_datetime, stored_timestamp_instant
 from .retrieval_text import _stem, bounded_phrase, ordered_term_phrase, word_tokens
 from .scope import LEGACY_ANONYMOUS_SCOPE_ID
 from .storage_namespaces import MEMORY_PREFIX as STORAGE_KEY_PREFIX
+from .storage_repairs import StorageRepairReporter, report_storage_repair
 from .strict_store import (
     AcknowledgedWriteStore,
     PropagatingWriteStore,
@@ -289,25 +290,24 @@ _RECALL_FRAMING_ONLY = re.compile(
 )
 
 
-def _strip_recall_edges(query: str) -> tuple[str, bool]:
-    """Return the remainder and whether an additional clause was removed."""
+def _strip_recall_edges(query: str) -> str:
+    """Strip one layer of recognized reminder clauses."""
     # Strip the trailing clauses first so their sentence boundary is present
     # even when the request consists entirely of reminder clauses.
     without_suffix = _RECALL_STANDALONE_SUFFIX.sub("", query)
     legacy_topic = _RECALL_REQUEST_FRAMING.sub("", without_suffix)
-    topic = _RECALL_STANDALONE_PREFIX.sub("", legacy_topic)
-    return topic, without_suffix != query or topic != legacy_topic
+    return _RECALL_STANDALONE_PREFIX.sub("", legacy_topic)
 
 
 def _recall_topic(query: str) -> str:
     """Extract a substantive topic for lexical fallback."""
-    topic, stripped_standalone = _strip_recall_edges(query)
-    if not stripped_standalone:
+    topic = _strip_recall_edges(query)
+    if topic == query:
         return topic
     # Stacked clauses can expose more known framing as the new topic.
     # Each successful pass removes text from the bounded query.
     while topic and not _RECALL_FRAMING_ONLY.fullmatch(topic):
-        remainder, _ = _strip_recall_edges(topic)
+        remainder = _strip_recall_edges(topic)
         if remainder == topic:
             return topic
         topic = remainder
@@ -437,6 +437,9 @@ class HomeAssistantMemoryStorage:
             atomic_writes=True,
             serialize_in_event_loop=False,
         ).bind_agent(entry_id, subentry_id)
+        self.repairs = StorageRepairReporter(
+            hass, entry_id, subentry_id, "memory", self._store
+        )
 
     async def async_load(self) -> dict[str, Any] | None:
         """Load data."""
@@ -460,7 +463,8 @@ class _EmbeddingCacheStore(AcknowledgedWriteStore):
         ):
             # The manager treats invalid cache payloads as empty and rewrites them.
             return {"embeddings": None}
-        return await super()._async_load_data()
+        load: Callable[[], Awaitable[object]] = super()._async_load_data
+        return await load()
 
     async def async_remove(self) -> None:
         await super().async_remove()
@@ -556,6 +560,7 @@ class PersistentMemory:
         """Load usable facts; normalize legacy data without discarding damage."""
         async with async_storage_lock(self._storage, self._lock):
             if self._initialized:
+                report_storage_repair(self._storage)
                 return
             try:
                 data = await self._storage.async_load()
@@ -586,14 +591,17 @@ class PersistentMemory:
                 )
                 self._remember_committed_state()
                 self._initialized = True
-            except BaseException:
+            except BaseException as err:
                 self._memories.clear()
                 self._key_index.clear()
                 self._embedding_cache.clear()
                 self._embedding_cache_dirty = False
                 self._initialized = False
                 self._committed_state = None
+                if isinstance(err, StorageRepairRequired):
+                    report_storage_repair(self._storage, True)
                 raise
+            report_storage_repair(self._storage, self._repair_required)
 
     def set_embedding_provider(
         self,
@@ -2218,6 +2226,7 @@ class PersistentMemory:
             self._remember_committed_state()
             if replacing:
                 self._repair_required = False
+                report_storage_repair(self._storage, False)
 
         await _async_settle_transactional_save(
             self._async_persist_locked(),
@@ -2451,11 +2460,6 @@ async def async_get_memory(
         )
     manager = managers[key]
     await manager.async_initialize()
-    from .storage_repairs import set_storage_repair
-
-    set_storage_repair(
-        hass, entry_id, subentry_id, "memory", manager.needs_storage_repair
-    )
     return manager
 
 

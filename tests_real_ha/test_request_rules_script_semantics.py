@@ -50,6 +50,124 @@ def _record_action(message):
     return {"action": "rule_probe.record", "data": {"message": message}}
 
 
+@pytest.mark.parametrize("continue_on_error", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "already_denied",
+        "read_only",
+        "removed_user",
+        "deactivated",
+        "target_replaced",
+        "guest",
+        "unsigned_guest",
+        "unchanged",
+        "unsigned",
+        "service_error",
+    ],
+)
+async def test_script_rule_rechecks_the_invoker_at_service_submission(
+    hass, monkeypatch, change, continue_on_error
+):
+    """Only ordinary service failures can be recovered by continue_on_error."""
+    from custom_components.extended_openai_conversation_responses import (
+        ha_service_compat,
+    )
+    from custom_components.extended_openai_conversation_responses.guest_mode import (
+        GUEST_MODE_UNAVAILABLE,
+    )
+    from custom_components.extended_openai_conversation_responses.ha_schema import (
+        schema_for_ha,
+    )
+    from tests_real_ha.test_delayed_tool_due_reauthorization import (
+        _ENTITY_ID,
+        _restricted_user,
+        _set_control_permission,
+    )
+    from tests_real_ha.test_user_permission_acceptance import _say_as_user
+
+    user = _restricted_user()
+    user.add_to_hass(hass)
+    agent = await _agent(hass, guest_excluded_entities=[_ENTITY_ID])
+    sent = _provider(monkeypatch, agent, [])
+    validations, calls = [], []
+
+    def schema(data):
+        validations.append(dict(data))
+        if change == "read_only":
+            _set_control_permission(user, allowed=False)
+        return data
+
+    async def turn_off(call):
+        calls.append(call.context.user_id)
+        if change == "service_error":
+            raise HomeAssistantError("Recoverable service failure")
+
+    hass.states.async_set(_ENTITY_ID, "on")
+    hass.services.async_register(
+        "light", "turn_off", turn_off, schema=schema_for_ha(schema)
+    )
+    await agent._request_rules.async_create(
+        _local(
+            [
+                {
+                    "action": "light.turn_off",
+                    "target": {"entity_id": [_ENTITY_ID]},
+                    "continue_on_error": continue_on_error,
+                },
+                {"set_conversation_response": "Reached the next step"},
+            ]
+        )
+    )
+    if change == "already_denied":
+        _set_control_permission(user, allowed=False)
+
+    if change in {
+        "guest",
+        "unsigned_guest",
+        "removed_user",
+        "deactivated",
+        "target_replaced",
+    }:
+        prepare = ha_service_compat._entity_target_identity
+
+        async def change_during_preparation(*args, **kwargs):
+            result = await prepare(*args, **kwargs)
+            if args[3:5] == ("light", "turn_off"):
+                if change in {"guest", "unsigned_guest"}:
+                    await agent._guest_mode.async_update_trusted(indefinite=True)
+                elif change == "removed_user":
+                    await hass.auth.async_remove_user(user)
+                elif change == "deactivated":
+                    await hass.auth.async_update_user(user, is_active=False)
+                else:
+                    hass.states.async_remove(_ENTITY_ID)
+                    hass.states.async_set(_ENTITY_ID, "on")
+            return result
+
+        monkeypatch.setattr(
+            ha_service_compat, "_entity_target_identity", change_during_preparation
+        )
+    unsigned = change in {"unsigned", "unsigned_guest"}
+    result = (
+        await _say(hass, agent, "run rule")
+        if unsigned
+        else await _say_as_user(hass, agent, user, "run rule")
+    )
+    assert sent == []
+    assert validations == (
+        [] if change == "already_denied" else [{"entity_id": [_ENTITY_ID]}]
+    )
+    submitted = change in {"unchanged", "unsigned", "service_error"}
+    assert calls == ([None if unsigned else user.id] if submitted else [])
+    if submitted and (change != "service_error" or continue_on_error):
+        assert _speech(result) == "Reached the next step"
+    elif change in {"guest", "unsigned_guest"}:
+        assert _speech(result, successful=False) == GUEST_MODE_UNAVAILABLE
+    else:
+        assert _speech(result, successful=False) == "Failed safely"
+
+
 async def test_captured_selector_text_cannot_redirect_a_native_condition(hass, monkeypatch):
     agent = await _agent(hass)
     sent = _provider(monkeypatch, agent, [])
@@ -1451,3 +1569,59 @@ async def test_apostrophe_sentence_rule_consumes_without_provider(hass, monkeypa
     await agent._request_rules.async_create(_local([{"variables": {"local": True}}], phrase=pattern, match_type="sentence_pattern", success="Local answer"))
     assert _speech(await _say(hass, agent, text)) == "Local answer"
     assert sent == []
+
+
+async def test_native_worker_render_preserves_slot_text_and_guest_check(hass):
+    """HA's synchronous Template.render passes parse_result and limited positionally."""
+    from custom_components.extended_openai_conversation_responses import (
+        request_rules as rr,
+    )
+    from homeassistant.helpers.template import Template
+
+    slots = {"code": "123456"}
+    actions = rr._native_action_sequence([{"variables": {"capture": "{code}"}}], slots)
+    source = Template(actions[0]["variables"]["capture"], hass)
+    policy = rr.GuestCapabilityPolicy(True, readable_entity_ids=frozenset())
+    wrapped = rr._preserve_slot_text(rr._guard_template_reads(source, lambda: policy))
+    variables = {"request": {"slots": slots}}
+    assert (
+        await hass.async_add_executor_job(wrapped.render, variables, True, False)
+        == "123456"
+    )
+    assert wrapped.async_render_to_info(variables, False, None).result() == "123456"
+    assert variables == {"request": {"slots": slots}}
+
+    # A nested capture must still consult the live Guest policy at render time.
+    entity = "sensor.rule_suffix"
+    hass.states.async_set(entity, "ok")
+    policy = rr.GuestCapabilityPolicy(True, readable_entity_ids=frozenset({entity}))
+    combined = Template(source.template + " {{ states('sensor.rule_suffix') }}", hass)
+    wrapped = rr._preserve_slot_text(rr._guard_template_reads(combined, lambda: policy))
+    assert await hass.async_add_executor_job(wrapped.render, variables) == "123456 ok"
+    policy = rr.GuestCapabilityPolicy(True, readable_entity_ids=frozenset())
+    with pytest.raises(rr._GuestTemplateDenied):
+        await hass.async_add_executor_job(wrapped.render, variables)
+
+
+async def test_native_worker_render_preserves_limited_environment(hass):
+    """An allowed Guest read is still unavailable inside a limited HA template."""
+    from custom_components.extended_openai_conversation_responses import (
+        request_rules as rr,
+    )
+    from homeassistant.exceptions import TemplateError
+    from homeassistant.helpers.template import Template
+
+    entity = "sensor.rule_render_test"
+    hass.states.async_set(entity, "42")
+    policy = rr.GuestCapabilityPolicy(True, readable_entity_ids=frozenset({entity}))
+    source = "{{ states('sensor.rule_render_test') }}"
+
+    def guarded():
+        return rr._guard_template_reads(Template(source, hass), lambda: policy)
+
+    with pytest.raises(TemplateError):
+        await hass.async_add_executor_job(Template(source, hass).render, {}, True, True)
+    with pytest.raises(TemplateError):
+        await hass.async_add_executor_job(guarded().render, {}, True, True)
+    assert await hass.async_add_executor_job(guarded().render, {}, False, False) == "42"
+    assert await hass.async_add_executor_job(guarded().render, {}, True, False) == 42

@@ -639,7 +639,7 @@ class TemporaryMemory:
                 {"records": [asdict(record) for record in self._records.values()]}
             ),
             self._restore_committed_state,
-            commit if on_commit is not None else self._remember_committed_state,
+            commit,
             self._async_reconcile_failed_save if reconcile_failure else None,
             self._invalidate_after_unreadable_store,
             record_execution=not housekeeping,
@@ -1045,7 +1045,7 @@ def _parse_expiry(value: str) -> datetime:
         raise ValueError("expires_at must be within the supported date range") from err
 
 
-def _parse_future_expiry(value: str):
+def _parse_future_expiry(value: str) -> datetime:
     parsed = _parse_expiry(value)
     _validate_future_expiry(parsed)
     return parsed

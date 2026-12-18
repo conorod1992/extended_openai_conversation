@@ -17,11 +17,43 @@ from custom_components.extended_openai_conversation_responses.functions import n
 from custom_components.extended_openai_conversation_responses.guest_mode import (
     GuestCapabilityPolicy,
 )
+from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
+    ToolResultPayload,
+    make_tool_result_content,
+    tool_result_data,
+    tool_result_has_execution_error,
+)
 from custom_components.extended_openai_conversation_responses.native_read_scope import (
     native_read_scope,
+    withhold_hidden_history,
 )
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import llm
+
+
+def test_recheck_each_history_result_against_the_same_current_scope():
+    def result(call_id, *entities):
+        payload = ToolResultPayload(value="private reading")
+        payload.history_entities = frozenset(entities)
+        return make_tool_result_content(
+            agent_id="assistant",
+            tool_call_id=call_id,
+            tool_name="history",
+            tool_result=payload,
+        )
+
+    kept = result("visible", "sensor.public")
+    mixed = result("mixed", "sensor.public", "sensor.hidden")
+    hidden = result("hidden", "sensor.hidden")
+    log = SimpleNamespace(content=[kept, mixed, hidden])
+    visible = Mock(return_value=[{"entity_id": "sensor.public"}])
+    assert withhold_hidden_history(log, visible)
+    visible.assert_called_once_with()
+    assert log.content[0] is kept
+    assert [item.tool_call_id for item in log.content] == ["visible", "mixed", "hidden"]
+    for item in log.content[1:]:
+        assert tool_result_has_execution_error(item)
+        assert tool_result_data(item) == {"error": "History access changed. Result withheld."}
 
 
 @pytest.mark.parametrize("depth", [0, 1, 2])

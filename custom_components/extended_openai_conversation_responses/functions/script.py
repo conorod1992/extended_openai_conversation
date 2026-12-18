@@ -7,22 +7,26 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from copy import deepcopy
 import logging
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from homeassistant.components.script import config as script_config
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import llm, trace
+from homeassistant.exceptions import HomeAssistantError, TemplateError
+from homeassistant.helpers import trace
 from homeassistant.helpers.script import Script, async_validate_actions_config
 
 from .. import ha_actions
 from ..const import DOMAIN
 from ..exceptions import EffectOutcomeUnknown
 from ..execution_outcomes import execution_refused
+from ..ha_permissions import ActionAuthorizationError
 from ..script_lifecycle import async_cleanup_script, async_run_script
 from ..script_structure import iter_unvalidated_script_actions
 from ..template_diagnostics import private_template_diagnostics
 from .base import Function, copy_runtime_function_config
+
+if TYPE_CHECKING:
+    from ..delayed_tools import DelayedExecutionContext, FunctionExecutionContext
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,20 +100,28 @@ class _AuthorizedScriptServices:
                         domain, service
                     ),
                 )
-        except HomeAssistantError:
+        except HomeAssistantError as err:
             if self._delayed:
                 execution_refused()
+            if self._function is None and isinstance(err, ActionAuthorizationError):
+                # Like a Guest denial, a Request Rule authorization refusal
+                # must abort even inside a continue_on_error sequence.
+                raise TemplateError(err) from err
             raise
-        if self._authorize_action is not None:
-            # HA has already rendered the native action. Authorize those exact
-            # execution inputs after permission lookup, immediately before dispatch.
-            self._authorize_action(
-                {
-                    "action": f"{domain}.{service}",
-                    "data": service_data or {},
-                    "target": target or {},
-                }
-            )
+
+        def recheck_rule() -> None:
+            if self._authorize_action is not None:
+                self._authorize_action(
+                    {
+                        "action": f"{domain}.{service}",
+                        "data": service_data or {},
+                        "target": target or {},
+                    }
+                )
+
+        # Check rendered inputs before HA schema preparation and again at
+        # submission. Internal services perform their own final authorization.
+        recheck_rule()
         # Preserve HA's response variables, blocking and cancellation semantics.
         kwargs = {
             "service_data": service_data or {},
@@ -123,30 +135,50 @@ class _AuthorizedScriptServices:
             return await self._hass.services.async_call(domain, service, **kwargs)
         try:
             return await ha_actions.async_dispatch_ha_service(
-                self._hass, domain, service, kwargs
+                self._hass,
+                domain,
+                service,
+                kwargs,
+                recheck_rule=recheck_rule if self._function is None else None,
             )
+        except ActionAuthorizationError as err:
+            if self._function is None:
+                raise TemplateError(err) from err
+            raise
         except EffectOutcomeUnknown:
             self.effect_outcome_unknown = True
             raise
 
 
 class _AuthorizedDelayedScriptBus:
-    """Keep the live account check next to HA's synchronous event submission."""
+    """Keep live access checks next to HA's synchronous event submission."""
 
-    def __init__(self, hass: HomeAssistant, user_id: str) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        delayed: DelayedExecutionContext,
+    ) -> None:
         self._hass = hass
-        self._user_id = user_id
+        self._delayed = delayed
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._hass.bus, name)
 
     def _require_active_origin(self) -> None:
+        try:
+            self._delayed.require_current_access()
+        except HomeAssistantError:
+            execution_refused()
+            raise
+        user_id = self._delayed.context.user_id
+        if user_id is None:
+            return
         # HA Script cannot await inside EventBus.async_fire_internal. Read the
         # same live in-memory mapping as HA's async auth lookup. A cached User
         # can remain active after removal from that mapping.
         store = getattr(self._hass.auth, "_store", None)
         users = getattr(store, "_users", None)
-        user = users.get(self._user_id) if isinstance(users, Mapping) else None
+        user = users.get(user_id) if isinstance(users, Mapping) else None
         if getattr(user, "is_active", False) is not True:
             execution_refused()
             raise HomeAssistantError(
@@ -173,8 +205,7 @@ class _AuthorizedScriptHass:
         internal_services: frozenset[tuple[str, str]] = frozenset(),
         authorize_action: Callable[[Mapping[str, Any]], None] | None = None,
         *,
-        delayed: bool = False,
-        delayed_event_user_id: str | None = None,
+        delayed: DelayedExecutionContext | None = None,
     ) -> None:
         self._hass = hass
         self.services = _AuthorizedScriptServices(
@@ -183,10 +214,10 @@ class _AuthorizedScriptHass:
             exposed_entities,
             internal_services,
             authorize_action,
-            delayed=delayed,
+            delayed=delayed is not None,
         )
-        if delayed_event_user_id is not None:
-            self.bus = _AuthorizedDelayedScriptBus(hass, delayed_event_user_id)
+        if delayed is not None:
+            self.bus = _AuthorizedDelayedScriptBus(hass, delayed)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._hass, name)
@@ -217,7 +248,7 @@ class ScriptFunction(Function):
         hass: HomeAssistant,
         function_config: dict[str, Any],
         arguments: dict[str, Any],
-        llm_context: llm.LLMContext | None,
+        llm_context: FunctionExecutionContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         # SCRIPT_ENTITY_SCHEMA performs the static validation and template hydration
@@ -235,19 +266,16 @@ class ScriptFunction(Function):
         delayed_context = (
             llm_context if isinstance(llm_context, DelayedExecutionContext) else None
         )
-        delayed_event_user_id = None
         if delayed_context is not None:
             if delayed_context.function_type == "script":
                 await delayed_context.async_require_active_origin(hass)
             else:
                 await delayed_context.async_require_active_user(hass)
-            delayed_event_user_id = delayed_context.context.user_id
         script_hass = _AuthorizedScriptHass(
             hass,
             self,
             exposed_entities,
-            delayed=delayed_context is not None,
-            delayed_event_user_id=delayed_event_user_id,
+            delayed=delayed_context,
         )
         script = Script(
             cast(HomeAssistant, script_hass),

@@ -954,3 +954,69 @@ async def test_query_image_resolves_omitted_model_after_entry_selection(
     if expected == "gpt-6-luna":
         assert wire["max_output_tokens"] > 300
         assert wire["input"][0]["content"][1]["type"] == "input_image"
+
+
+@pytest.mark.parametrize(
+    ("user_id", "account"),
+    [
+        ("user:other", None),
+        ("gone", None),
+        ("inactive", SimpleNamespace(is_active=False, system_generated=False)),
+        ("system", SimpleNamespace(is_active=True, system_generated=True)),
+    ],
+)
+async def test_personal_memory_clear_rejects_an_ineligible_caller_before_storage(
+    hass, monkeypatch, user_id, account
+):
+    hass.auth.async_get_user.return_value = account
+    handlers, get_memory = await _memory_handlers(hass, monkeypatch, None)
+    with pytest.raises(HomeAssistantError, match="active Home Assistant user"):
+        await handlers[SERVICE_MEMORY_CLEAR](
+            _call(
+                {"config_entry": "entry", "agent_id": "agent", "confirm": True}, user_id
+            )
+        )
+    get_memory.assert_not_awaited()
+    if user_id.startswith("user:"):
+        hass.auth.async_get_user.assert_not_awaited()
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, "chat_completions"])
+async def test_query_image_does_not_dispatch_after_connection_changes_during_preparation(
+    hass, api_mode
+):
+    client = SimpleNamespace(
+        responses=SimpleNamespace(create=AsyncMock()),
+        chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock())),
+    )
+    entry = SimpleNamespace(
+        entry_id="entry",
+        domain=DOMAIN,
+        data={CONF_API_KEY: "synthetic-old"},
+        state=ConfigEntryState.LOADED,
+        runtime_data=client,
+    )
+    hass.config_entries.async_get_entry.return_value = entry
+    handlers = await _handlers(hass)
+
+    async def prepare_then_reconfigure(prepare, *args):
+        assert prepare is prepare_image_params
+        result = prepare(*args)
+        entry.data = {CONF_API_KEY: "synthetic-new"}
+        return result
+
+    hass.async_add_executor_job = AsyncMock(side_effect=prepare_then_reconfigure)
+    with pytest.raises(HomeAssistantError, match="connection changed while preparing"):
+        await handlers[SERVICE_QUERY_IMAGE](
+            _call(
+                {
+                    "config_entry": "entry",
+                    "model": "gpt-4.1",
+                    CONF_API_MODE: api_mode,
+                    "prompt": "Describe this",
+                    "images": [{"url": "https://example.test/sky.png"}],
+                }
+            )
+        )
+    client.responses.create.assert_not_awaited()
+    client.chat.completions.create.assert_not_awaited()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+import re
 from typing import Any, Literal
 
 from homeassistant.components import conversation
@@ -21,8 +22,76 @@ type ProviderOutputKind = Literal[
     "answer", "commentary", "reasoning", "hosted_tool", "replay_only"
 ]
 
+OUTPUT_LIMIT_MESSAGE = "I hit the response limit."
+OUTPUT_CUTOFF_NOTICE = f"{OUTPUT_LIMIT_MESSAGE} Say 'continue' if you want the rest."
 _FINAL_ANSWER_DELTA = "_eoc_final_answer"
 _OUTPUT_KIND_DELTA = "_eoc_output_kind"
+# Full-width terminators need no separating space. Include closing quotation
+# marks and brackets in the retained sentence, even when they are nested.
+_CLOSERS = (
+    r"""["')\]}\u2019\u201d\u00bb\u203a\u3009\u300b\u300d\u300f\u3011\uff09\uff3d]*"""
+)
+_COMPLETE_TEXT = re.compile(rf"[。\uff01\uff1f]{_CLOSERS}|[.!?]{_CLOSERS}(?=\s|$)|\n")
+_LIST_MARKER = re.compile(r"(?m)^[ \t]*[0-9]{1,9}[.)]\Z")
+
+
+def completed_cutoff_prefix(text: str) -> str:
+    """Keep complete prose or lines before the provider stopped mid-answer."""
+    end = 0
+    for boundary in _COMPLETE_TEXT.finditer(text):
+        end = boundary.end()
+    answer = text[:end].strip()
+    # A cut-off Markdown fence is not a completed text or code block.
+    if answer.count("```") % 2:
+        answer = answer[: answer.rfind("```")].rstrip()
+    if marker := _LIST_MARKER.search(answer):
+        answer = answer[: marker.start()].rstrip()
+    return answer
+
+
+class CutoffSpeech:
+    """Track only delivered, cleaned speech for this provider round."""
+
+    def __init__(self, listener: Callable[[Any, dict[str, Any]], None]) -> None:
+        self.listener = listener
+        self.spoken: list[str] = []
+        self.notice: str | None = None
+
+    def __call__(self, log: Any, delta: dict[str, Any]) -> None:
+        if isinstance(text := delta.get("content"), str) and text:
+            if self.notice is None:
+                self.spoken.append(text)
+            elif self.spoken:
+                # This is a continuation, possibly in the middle of a word.
+                # A fresh assistant role would insert a paragraph break.
+                delta = {
+                    "content": remaining_cutoff_speech(text, self.spoken, self.notice),
+                }
+        self.listener(log, delta)
+
+
+def remaining_cutoff_speech(text: str, spoken: list[str], notice: str) -> str:
+    """Compare two cleaned presentations, ignoring separator whitespace.
+
+    A completed snapshot may add sentences to an already streamed answer.
+    If they disagree, never guess which words were heard or repeat the claim.
+    """
+    fallback = f"\n\n{notice}"
+    if not text.endswith(notice):
+        return fallback
+    answer_end = len(text) - len(notice)
+    offset = 0
+    for part in spoken:
+        for char in part:
+            if char.isspace():
+                continue
+            while offset < answer_end and text[offset].isspace():
+                offset += 1
+            if offset == answer_end or text[offset] != char:
+                return fallback
+            offset += 1
+    suffix = text[offset:]
+    return suffix.lstrip() if spoken and spoken[-1][-1].isspace() else suffix
 
 
 def classify_provider_output(item: Any) -> ProviderOutputKind:

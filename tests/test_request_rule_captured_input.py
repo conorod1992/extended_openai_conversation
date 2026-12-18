@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses.ha_typing_compat import (
+    UNDEFINED,
+)
 from custom_components.extended_openai_conversation_responses.request_rule_match_preview import (
     async_request_rule_match_preview,
 )
@@ -16,7 +19,6 @@ from custom_components.extended_openai_conversation_responses.request_rules impo
     validate_rule,
 )
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.typing import UNDEFINED
 from tests.test_request_rules import FakeServices, MemoryStore, local_rule
 
 

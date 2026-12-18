@@ -264,7 +264,7 @@ export function renderUsageDiagnostics(panel, result = {}) {
         <section class="usage-diagnostic-panel"><h3>Activity</h3><div class="usage-facts">
           <div class="usage-fact"><span>Conversation runs</span><strong>${formatUsageNumber(summary.run_count)}</strong></div>
           <div class="usage-fact"><span>Provider requests</span><strong>${formatUsageNumber(summary.api_request_count)}</strong></div>
-          <div class="usage-fact"><span>Tool calls</span><strong>${formatUsageNumber(summary.tool_call_count)}</strong></div>
+          <div class="usage-fact"><span>Tool calls requested</span><strong>${formatUsageNumber(summary.tool_call_count)}</strong><small>Includes calls the model requested even if they never ran.</small></div>
           <div class="usage-fact"><span>Web-search runs</span><strong>${formatUsageNumber(summary.web_search_run_count)}</strong></div>
           <div class="usage-fact"><span>Retained runs without provider requests</span><strong>${localRunCount}</strong><small>Selected period; individual run retention may exclude older runs.</small></div>
           <div class="usage-fact"><span>Failed provider requests</span><strong>${formatUsageNumber(summary.failed_request_count)}</strong></div>
@@ -394,14 +394,17 @@ export function renderUsagePage(panel, result = {}) {
 export function bindUsageDiagnostics(panel) {
   const root = panel.shadowRoot;
   root.querySelectorAll("[data-usage-retry]").forEach(button => { button.onclick = () => panel._loadSection(true); });
-  const window = root.querySelector("#usage-window");
-  if (window) window.onchange = async (event) => {
+  const selector = root.querySelector("#usage-window");
+  if (selector) selector.onchange = async () => {
     const previous = normalizeUsageWindow(panel._usageHistoryWindow || DEFAULT_USAGE_WINDOW);
-    const next = normalizeUsageWindow(event.target.value);
+    const next = normalizeUsageWindow(selector.value);
     if (next === previous) return;
     const agentId = panel._agentId;
     const generation = panel._usageWindowGeneration = (panel._usageWindowGeneration || 0) + 1;
-    event.target.disabled = true;
+    const visit = panel._loadToken;
+    const current = () => visit === panel._loadToken && generation === panel._usageWindowGeneration
+      && panel._agentId === agentId && panel._viewKey?.() === "usage-maintenance/usage";
+    selector.disabled = true;
     try {
       // Only All can require multiple WebSocket pages. Its short-lived snapshot
       // uses the route cache and is independent of today's local date.
@@ -410,7 +413,7 @@ export function bindUsageDiagnostics(panel) {
       const cached = allDaysKey ? readSectionCache(panel, "usage-maintenance/usage", allDaysKey) : null;
       const reuse = cached?.fresh && usageDaysMatchWindow(panel, cached.result, next);
       const days = reuse ? cached.result : await loadUsageWindow(panel, next);
-      if (generation !== panel._usageWindowGeneration || panel._agentId !== agentId || panel._viewKey?.() !== "usage-maintenance/usage") return;
+      if (!current()) return;
       if (allDaysKey && !reuse) writeSectionCache(panel, allDaysKey, days);
       panel._usageHistoryWindow = next;
       panel._result = {
@@ -421,9 +424,9 @@ export function bindUsageDiagnostics(panel) {
       };
       panel._render();
     } catch (err) {
-      if (generation === panel._usageWindowGeneration && panel._agentId === agentId && panel._viewKey?.() === "usage-maintenance/usage") {
-        event.target.disabled = false;
-        event.target.value = previous;
+      if (current()) {
+        selector.disabled = false;
+        selector.value = previous;
         panel._toast?.(`Unable to load usage history: ${err?.message || String(err)}`, true);
       }
     }
@@ -440,7 +443,8 @@ export function bindUsageDiagnostics(panel) {
     panel._usageRequestGeneration = (panel._usageRequestGeneration || 0) + 1;
     dialog.close();
   };
-  const loadRequests = async (runId, offset = 0, previousOffsets = []) => {
+  const loadRequests = async (runId, position = {offset:0}, previous = []) => {
+    const {offset} = position;
     const dialog = root.querySelector("#usage-request-dialog");
     const body = root.querySelector("#usage-request-body");
     if (!dialog || !body) return;
@@ -450,17 +454,26 @@ export function bindUsageDiagnostics(panel) {
     body.innerHTML = panel._loading();
     if (!dialog.open) dialog.showModal();
     try {
-      const response = await panel._call("usage", "requests", { ...(runId ? {run_id: runId} : {all_requests: true}), limit: 100, offset });
+      const response = await panel._call("usage", "requests", { ...(runId ? {run_id: runId} : {all_requests: true}), limit: 100, ...position });
       if (!current()) return;
       const requests = response?.requests || [];
       const nextOffset = response?.next_offset ?? offset + requests.length;
-      body.innerHTML = `${requests.length ? `<p id="usage-request-range" role="status">Requests ${offset + 1}–${offset + requests.length}</p>` : ""}${renderRequestDetails(panel, requests, offset, !runId)}<div class="dialog-actions"><button type="button" class="secondary" id="usage-request-previous" ${previousOffsets.length ? "" : "disabled"}>Previous</button><button type="button" class="secondary" id="usage-request-next" ${response?.has_more && nextOffset > offset ? "" : "disabled"}>Next</button></div>`;
-      body.querySelector("#usage-request-previous").onclick = () => { void loadRequests(runId, previousOffsets.at(-1), previousOffsets.slice(0,-1)); };
-      body.querySelector("#usage-request-next").onclick = () => { void loadRequests(runId, nextOffset, [...previousOffsets,offset]); };
+      body.innerHTML = `${requests.length ? `<p id="usage-request-range" role="status">Requests ${offset + 1}–${offset + requests.length}</p>` : ""}${renderRequestDetails(panel, requests, offset, !runId)}<div class="dialog-actions"><button type="button" class="secondary" id="usage-request-previous" ${previous.length ? "" : "disabled"}>Previous</button><button type="button" class="secondary" id="usage-request-next" ${response?.has_more && nextOffset > offset ? "" : "disabled"}>Next</button></div>`;
+      body.querySelector("#usage-request-previous").onclick = () => { void loadRequests(runId, previous.at(-1), previous.slice(0,-1)); };
+      body.querySelector("#usage-request-next").onclick = () => {
+        // Older backends only accept offset. Send anchors when advertised.
+        const next = {offset:nextOffset};
+        const back = {offset};
+        if (response.next_request_anchor) {
+          next.request_anchor = response.next_request_anchor;
+          back.request_anchor = requests[0].request_id;
+        }
+        void loadRequests(runId, next, [...previous, back]);
+      };
     } catch (err) {
       if (current()) {
         body.innerHTML = `<div class="error" role="alert">${panel._e(err.message || String(err))}</div><button type="button" class="secondary" id="usage-request-retry">Retry</button>`;
-        body.querySelector("#usage-request-retry").onclick = () => { void loadRequests(runId, offset, previousOffsets); };
+        body.querySelector("#usage-request-retry").onclick = () => { void loadRequests(runId, position, previous); };
       }
     }
   };

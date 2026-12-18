@@ -47,7 +47,7 @@ from .const import CONF_FUNCTION_GROUPS, CONF_FUNCTION_TOOLS, DOMAIN
 from .conversation_archive import (
     ArchiveSession,
     ArchiveTurn,
-    ConversationArchive,
+    ConversationArchive as ConversationArchive,
     async_get_archive,
 )
 from .function_yaml import json_safe_function_fields
@@ -70,7 +70,13 @@ from .temporary_memory import (
     async_get_temporary_memory,
     temporary_memory_record_counts,
 )
-from .usage import UsageManager, UsageRequest, UsageRun, UsageTotals, async_get_usage
+from .usage import (
+    UsageManager,
+    UsageRequest,
+    UsageRun,
+    UsageTotals as UsageTotals,
+    async_get_usage,
+)
 from .yaml_serialization import (
     InvalidSerializedUnicode,
     SerializedDocumentLimit,
@@ -856,14 +862,13 @@ async def async_restore_backup(
     )
     if confirm_destination_references:
         ownership_options["confirm_destination_references"] = True
-    result = await _async_run_exclusive_operation(
+    return await _async_run_exclusive_operation(
         gate,
         lambda: async_restore_backup_recoverably(
             hass, entry, subentry, value, **ownership_options
         ),
+        after_release=lambda: async_finish_restore_reload(hass, entry, subentry),
     )
-    await async_finish_restore_reload(hass, entry, subentry)
-    return result
 
 
 async def _managers(

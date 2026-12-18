@@ -75,6 +75,20 @@ export function modelFieldPresentation(panel, key, value) {
   const data = catalog?.requested_model === capabilityModelForPanel(panel, config)
     && (!catalog.requested_provider || catalog.requested_provider === modelProviderForPanel(panel)) ? catalog : null;
   const metadata = modelCapabilitiesForDraft(panel);
+  if (key === "response_verbosity") {
+    const effort = config.reasoning_effort ?? metadata.recommended_profile?.reasoning_effort ?? "null";
+    const route = config.api_mode === "auto"
+      ? metadata.auto_paths?.[`${effort}:${Number(toolsRequired(config))}:${Number(Boolean(config.web_search))}`]
+      : config.api_mode;
+    const direct = panel?._result?.hosted_web_search_provider_supported
+      ?? panel?._configData?.hosted_web_search_provider_supported;
+    const supported = direct === true
+      && metadata.supports_response_verbosity === true && route === "responses";
+    return supported ? {} : {
+      disabled: true,
+      note: "Available on supported models using direct OpenAI Responses. Your saved preference is kept.",
+    };
+  }
   if (key === "chat_model" && data) {
     const note = metadata.status === "deprecated"
       ? `Deprecated model. It remains selected for this existing configuration and will not be changed automatically.${metadata.lifecycle_note ? ` ${metadata.lifecycle_note}` : ""}`
@@ -146,23 +160,72 @@ export function modelFieldNotes(panel, presentation) {
   return `${list}${note ? `<small class="${noteClass}">${panel._e(note)}</small>` : ""}`;
 }
 
+function updateCapabilityNote(control, field, text) {
+  let note = field.querySelector(".capability-note");
+  if (!note && !text) return;
+  const ids = new Set((control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
+  if (text) {
+    if (!note) {
+      note = control.ownerDocument.createElement("small");
+      note.className = "capability-note";
+      (field.querySelector(".eoc-field-detail") || field).append(note);
+    }
+    note.id ||= `${control.id}-capability`;
+    ids.add(note.id);
+    note.textContent = text;
+  } else {
+    ids.delete(note.id);
+    note.remove();
+  }
+  if (ids.size) control.setAttribute("aria-describedby", [...ids].join(" "));
+  else control.removeAttribute("aria-describedby");
+}
+
+// Keep mounted inputs and their values intact while the full render waits
+// for blur. As in field/select, malformed values must remain repairable.
+export function refreshMountedParameters(panel) {
+  const metadata = modelCapabilitiesForDraft(panel);
+  for (const key of ["temperature", "top_p", "reasoning_effort"]) {
+    const control = panel.shadowRoot.querySelector(`[data-config="${key}"]`);
+    const supported = metadata[`supports_${key}`];
+    if (!control || typeof supported !== "boolean") continue;
+    const field = control.closest("[data-setting]");
+    const state = modelFieldPresentation(panel, key, panel._draft?.[key]);
+    const unavailable = !supported || state.visible === false || Boolean(state.disabled);
+    const repairable = key === "reasoning_effort" ? state.repairable : control.type === "text";
+    const disabled = unavailable && !repairable;
+    // A cold lookup can enable a selector still showing fallback choices.
+    // Leave authored selections and invalid saved-value placeholders alone.
+    if (key === "reasoning_effort" && control.disabled && supported && state.options.length
+        && !control.querySelector("[data-invalid-saved-value]")) {
+      refreshReasoningEffortPresentation(panel);
+    }
+    field.classList.toggle("is-disabled", unavailable);
+    field.classList.toggle("eoc-unavailable-model-setting", unavailable);
+    updateCapabilityNote(control, field, state.note);
+    if (disabled && panel.shadowRoot.activeElement === control) {
+      field.tabIndex = -1;
+      field.focus({preventScroll:true});
+    }
+    control.disabled = disabled;
+  }
+}
+
 // Catalogue work can finish after focus moves to another editable field. Keep
 // the mounted API selector current without replacing controls or moving focus.
 export function refreshApiModePresentation(panel) {
+  const verbosity = panel.shadowRoot?.querySelector?.('[data-config="response_verbosity"]');
+  if (verbosity) {
+    const state = modelFieldPresentation(panel, "response_verbosity", verbosity.value);
+    verbosity.disabled = Boolean(state.disabled);
+    updateCapabilityNote(verbosity, verbosity.closest("[data-setting]"), state.note);
+  }
   const control = panel.shadowRoot?.querySelector?.('[data-config="api_mode"]');
   if (!control) return;
   const presentation = modelFieldPresentation(panel, "api_mode", control.value);
   for (const option of control.options) option.disabled = presentation.disabledOption(option.value);
   const field = control.closest('[data-field="api_mode"]');
-  let note = field?.querySelector(".capability-note");
-  if (!presentation.note) { note?.remove(); return; }
-  if (!field) return;
-  if (!note) {
-    note = document.createElement("small");
-    note.className = "capability-note";
-    field.append(note);
-  }
-  note.textContent = presentation.note;
+  if (field) updateCapabilityNote(control, field, presentation.note);
 }
 
 // A model recommendation changes the draft without a native input event. Keep

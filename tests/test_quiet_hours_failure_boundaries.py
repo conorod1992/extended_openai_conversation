@@ -370,3 +370,40 @@ async def test_timed_out_quiet_service_keeps_dispatch_ownership_until_settled(
         await asyncio.gather(
             *manager._pending_service_calls.values(), return_exceptions=True
         )
+
+
+def test_unexpected_registry_failure_cannot_publish_or_claim_entity_is_enabled(
+    hass, monkeypatch
+):
+    manager = _stateful_public_manager(hass)
+    entity_id = manager._registered_state_entity_id
+    registry = Mock()
+    registry.async_get_entity_id.return_value = entity_id
+    monkeypatch.setattr(quiet_hours.er, "async_get", lambda _: registry)
+    registry.async_get.side_effect = AttributeError(name="broken_lookup")
+    with pytest.raises(AttributeError) as publish:
+        manager._publish_state(None)
+    assert publish.value.name == "broken_lookup"
+    assert hass.states.get(entity_id) is None
+    with pytest.raises(AttributeError) as snapshot:
+        manager.snapshot()
+    assert snapshot.value.name == "broken_lookup"
+
+    registry.async_get.side_effect = None
+    registry.async_get.return_value = SimpleNamespace(disabled_by="user")
+    manager._publish_state(None)
+    assert hass.states.get(entity_id) is None
+    assert manager.snapshot()["state_entity_enabled"] is False
+
+
+def test_failed_retry_registration_is_recoverable(hass, monkeypatch):
+    unsubscribe = Mock()
+    track = Mock(side_effect=[RuntimeError("scheduler unavailable"), unsubscribe])
+    monkeypatch.setattr(quiet_hours, "async_track_time_interval", track)
+    quiet_hours._schedule_restoration_retry(hass)
+    assert quiet_hours._RESTORATION_RETRY not in hass.data
+    quiet_hours._schedule_restoration_retry(hass)
+    quiet_hours._schedule_restoration_retry(hass)
+    assert track.call_count == 2
+    quiet_hours.async_cancel_quiet_hours_restoration_retry(hass)
+    unsubscribe.assert_called_once_with()

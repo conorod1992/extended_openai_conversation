@@ -29,6 +29,9 @@ from custom_components.extended_openai_conversation_responses.request import (
 from custom_components.extended_openai_conversation_responses.scheduled_action_tools import (
     scheduled_action_tools,
 )
+from custom_components.extended_openai_conversation_responses.simple_request_rules import (
+    shortcut_creation_tool,
+)
 from custom_components.extended_openai_conversation_responses.temporary_memory import (
     temporary_memory_tools,
 )
@@ -93,13 +96,16 @@ def test_generated_tool_definitions_match_runtime_policy() -> None:
         *memory_tools(),
         *temporary_memory_tools(),
         *scheduled_action_tools(),
+        shortcut_creation_tool(),
         guest_mode_restrict_tool(),
         build_loader_tool([]),
         START_FRESH_CONVERSATION_TOOL,
     ]
     names = {tool["spec"]["name"] for tool in tools}
     assert len(names) == len(tools)
-    assert RESERVED_FUNCTION_TOOL_NAMES == names | {CONTINUE_CONVERSATION_TOOL_NAME}
+    assert RESERVED_FUNCTION_TOOL_NAMES == (names - {"create_request_rule"}) | {
+        CONTINUE_CONVERSATION_TOOL_NAME
+    }
     assert RUNTIME_FUNCTION_TOOL_TYPES == {tool["function"]["type"] for tool in tools}
     assert {
         tool["spec"]["name"]

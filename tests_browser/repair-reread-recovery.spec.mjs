@@ -91,17 +91,13 @@ for (const bundled of [false, true]) for (const revertOriginal of [false, true])
       replacement.hass = hass;
     });
     await expect(panel.locator("#function-add")).toBeVisible();
-    const recovered = panel.getByLabel("Recovered editor values");
+    const recovered = panel.getByLabel("Recovered Function YAML");
     await expect(recovered).toBeVisible();
-    const recoveredYaml = async () => {
-      const values = JSON.parse(await recovered.inputValue());
-      return values.find(value => value.id === "tool-yaml")?.value;
-    };
-    expect(await recoveredYaml()).toBe(draft);
+    expect(await recovered.inputValue()).toBe(draft);
     await page.evaluate(() => window.repairReread.releaseRead());
     await expect.poll(() => page.evaluate(() => window.repairReread.rereadFinished)).toBe(true);
     await panel.evaluate(host => host._loadSection(true));
-    expect(await recoveredYaml()).toBe(draft);
+    expect(await recovered.inputValue()).toBe(draft);
     expect(await page.evaluate(() => window.repairReread.writes)).toBe(1);
     await panel.getByRole("button", {name:"Discard recovered edits", exact:true}).click();
     await expect(recovered).toHaveCount(0);

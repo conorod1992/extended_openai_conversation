@@ -524,3 +524,134 @@ async def test_shared_owner_cannot_upgrade_from_a_child_task():
     await asyncio.wait_for(rebuild(), timeout=1)
     async with asyncio.timeout(1), gate.shared():
         assert entered.is_set()
+
+
+async def test_cancelled_queued_restore_never_consumes_the_preview_or_reloads():
+    gate = AgentMaintenanceGate()
+    calls = []
+
+    async def work():
+        calls.append("applied")
+
+    async def reload():
+        calls.append("reloaded")
+
+    async with gate.shared():
+        task = asyncio.create_task(
+            _async_run_exclusive_operation(gate, work, after_release=reload),
+            context=Context(),
+        )
+        await asyncio.sleep(0)
+        assert not task.done()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    async with gate.shared():
+        assert calls == []
+
+
+@pytest.mark.parametrize("fail_reload", [False, True])
+async def test_admitted_restore_settles_reload_outside_lease_despite_cancellation(
+    fail_reload,
+):
+    gate = AgentMaintenanceGate()
+    applying, applied = asyncio.Event(), asyncio.Event()
+    started, finish = asyncio.Event(), asyncio.Event()
+    events = []
+
+    async def work():
+        assert gate.owns_exclusive()
+        applying.set()
+        await applied.wait()
+        events.append("committed")
+
+    async def reload():
+        assert not gate.owns_exclusive()
+        async with gate.shared():
+            started.set()
+            await finish.wait()
+            events.append("reload")
+            if fail_reload:
+                raise BackupError("reload failed")
+
+    task = asyncio.create_task(
+        _async_run_exclusive_operation(gate, work, after_release=reload)
+    )
+    try:
+        await asyncio.wait_for(applying.wait(), 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        applied.set()
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        finish.set()
+        with pytest.raises(BackupError if fail_reload else asyncio.CancelledError):
+            await task
+        assert events == ["committed", "reload"]
+    finally:
+        applied.set()
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("section", "action", "options"),
+    [
+        (
+            "function_repair",
+            "configuration_save",
+            {"config": {"shortcut_creation": "anyone"}},
+        ),
+        ("configuration", "save", {"config": {"shortcut_creation": "anyone"}}),
+        ("configuration", "import", {}),
+        ("tools", "upgrade_timing", {}),
+    ],
+)
+async def test_exclusive_management_operations_cannot_bypass_quarantine(
+    hass, section, action, options
+):
+    gate = get_agent_maintenance_gate(hass, "entry", "agent")
+    message = dict(
+        entry_id="entry", subentry_id="agent", section=section, action=action, **options
+    )
+    gate.recovery_required = True
+    with pytest.raises(agent_maintenance.AgentRestoreRecoveryRequired):
+        async with agent_maintenance.management_command_lease(hass, message):
+            pytest.fail("Only a recovery owner can work through quarantine")
+    gate.recovery_required = False
+    async with agent_maintenance.management_command_lease(hass, message):
+        assert gate.owns_exclusive()
+
+
+async def test_dependency_reader_cannot_queue_behind_a_waiting_peer_writer():
+    """A pending writer can itself be waiting for our current reader to drain."""
+    gate = AgentMaintenanceGate()
+    writer_entered = asyncio.Event()
+
+    async def dependency_check():
+        async with gate.shared(wait_for_writer=False):
+            return True
+
+    async with gate.shared():
+        writer = asyncio.create_task(
+            _enter_writer(gate, writer_entered), context=Context()
+        )
+        try:
+            await asyncio.sleep(0)
+            assert not writer_entered.is_set()
+            peer = asyncio.create_task(dependency_check(), context=Context())
+            with pytest.raises(
+                agent_maintenance.HomeAssistantError, match="maintenance"
+            ):
+                await asyncio.wait_for(peer, 2)
+            # Work already covered by this reader may finish, as usual.
+            assert await asyncio.wait_for(dependency_check(), 2)
+        except BaseException:
+            writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
+            raise
+    await asyncio.wait_for(writer, 2)
+    assert writer_entered.is_set()
+    assert await dependency_check()

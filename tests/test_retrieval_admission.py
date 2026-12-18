@@ -18,6 +18,7 @@ from tests.test_hybrid_memory_cold_path import FakeStorage, _memory
 @pytest.mark.parametrize(
     ("query", "text", "expected"),
     [
+        ("", "living room", False),
         ("living room", "living roommate", False),
         ("car park", "oscar parker", False),
         ("living room", "living roommate then living room", True),

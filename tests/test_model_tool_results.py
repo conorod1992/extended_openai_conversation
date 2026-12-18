@@ -176,3 +176,19 @@ def test_knowledge_search_bounds_both_filter_lists_after_search(guest):
     assert len(model_tool_results.compact_tool_json(metadata)) < 4300
     assert result["results"] == original["results"]
     assert original["source_filter"]["applied_source_ids"] == applied
+
+
+async def test_legacy_list_result_keeps_local_data_but_bounds_provider_output():
+    """A legacy array cannot carry the prepared wire cache on the value itself."""
+    data = ["private" * runtime_hardening.MAX_MODEL_TOOL_RESULT_CHARACTERS]
+    content = SimpleNamespace(
+        agent_id="agent", tool_call_id="call", tool_name="lookup", tool_result=data
+    )
+    history = [content]
+    await model_tool_results.async_prepare_tool_results(history)
+    assert history[0] is content
+    assert content.tool_result is data
+    projected = model_tool_results.model_tool_result_data(history[0])
+    assert projected["status"] == "output_overflow"
+    assert projected["execution_completed"] is True
+    assert "private" not in repr(projected)

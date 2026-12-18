@@ -469,6 +469,10 @@ async def test_component_bootstrap_defers_saved_restoration_until_entry_outcome(
         manager = await integration.async_get_quiet_hours(hass)
         assert manager.active["controls"][media]["original_value"] == 0.8
         assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert calls == [0.2, 0.8, 0.8]
+        assert hass.states.get(media).attributes["volume_level"] == 0.8
+        assert (await previous._store.async_load())["active"] is None
     else:
         assert calls == [0.2, 0.8, 0.8]
         assert hass.states.get(media).attributes["volume_level"] == 0.8

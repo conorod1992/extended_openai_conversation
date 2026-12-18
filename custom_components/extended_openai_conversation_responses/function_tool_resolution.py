@@ -23,9 +23,8 @@ def current_configuration_data(agent: Any) -> Any:
     subentry_id = getattr(subentry, "subentry_id", None)
     if entry_id is None or subentry_id is None:
         return getattr(subentry, "data", None)
-    getter = getattr(
-        getattr(agent.hass, "config_entries", None), "async_get_entry", None
-    )
+    entries = getattr(getattr(agent, "hass", None), "config_entries", None)
+    getter = getattr(entries, "async_get_entry", None)
     latest_entry = getter(entry_id) if callable(getter) else None
     latest_subentry = (
         latest_entry.subentries.get(subentry_id) if latest_entry is not None else None

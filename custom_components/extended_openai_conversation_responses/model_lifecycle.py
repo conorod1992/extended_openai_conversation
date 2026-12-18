@@ -22,7 +22,11 @@ from .helpers import (
 )
 from .model_catalog import model_metadata
 from .operational_errors import log_handled_failure
-from .provider_errors import log_provider_failure, provider_error_metadata
+from .provider_errors import (
+    log_provider_failure,
+    provider_authentication_snapshot,
+    provider_failure_category,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _DATA_FAILURES = f"{DOMAIN}.model_lifecycle_failures"
@@ -204,27 +208,15 @@ def _publish_retirement_failures(
 
 def retirement_provider_error(error: BaseException) -> bool:
     """Recognize provider failures that can plausibly mean a model is unavailable."""
-    metadata = provider_error_metadata(error)
-    # Classification may inspect remote text privately. Public metadata contains
-    # only fixed categories, so it cannot provide the legacy wording fallback.
-    code = str(getattr(error, "code", "") or "").casefold()
-    error_type = str(
-        getattr(error, "error_type", None) or getattr(error, "type", "") or ""
-    ).casefold()
+    category = provider_failure_category(error)
+    if category != "provider_error":
+        return category == "model_unavailable"
+    # Keep the legacy wording fallback limited to otherwise unexplained 404s.
+    if getattr(error, "status_code", None) != 404:
+        return False
     message = str(error).casefold()
-    status = metadata.get("status_code")
-    if code in {
-        "model_not_found",
-        "model_deprecated",
-        "model_unavailable",
-        "unsupported_model",
-    }:
-        return True
-    if error_type in {"model_not_found", "model_deprecated", "model_unavailable"}:
-        return True
     return bool(
-        status == 404
-        and "model" in message
+        "model" in message
         and any(
             phrase in message
             for phrase in (
@@ -239,15 +231,17 @@ def retirement_provider_error(error: BaseException) -> bool:
     )
 
 
-def retirement_message(lifecycle: dict[str, Any]) -> str:
+def retirement_message(lifecycle: dict[str, Any], *, ai_task: bool = False) -> str:
     """Return the actionable user-facing retirement message."""
     model = lifecycle["model"]
     shutdown = lifecycle.get("shutdown_at")
     when = f" on {shutdown}" if shutdown else ""
-    return (
-        f"The configured model {model} appears to have been retired by OpenAI{when}. "
-        "Select a different model for this assistant in Model & provider."
+    guidance = (
+        "Choose Reconfigure on the AI Task agent in Home Assistant and select a different model."
+        if ai_task
+        else "Select a different model for this assistant in Assistant → Model & provider."
     )
+    return f"The configured model {model} appears to have been retired by OpenAI{when}. {guidance}"
 
 
 def record_retirement_failure(
@@ -259,6 +253,7 @@ def record_retirement_failure(
     model: str,
     error: BaseException,
     configured_model: str | None = None,
+    ai_task: bool = False,
     logger: logging.Logger | None = None,
     entry_data: Mapping[str, Any] | None = None,
     client: Any = None,
@@ -287,8 +282,8 @@ def record_retirement_failure(
     records[model] = failure
     _publish_retirement_failures(hass, entry_id, subentry_id, records, title=title)
 
-    message = retirement_message(lifecycle)
-    if configured_model is not None and configured_model != model:
+    message = retirement_message(lifecycle, ai_task=ai_task)
+    if not ai_task and configured_model is not None and configured_model != model:
         message = f"Request Rule selected retired model {model}. Update or disable the rule's model override in Request Rules."
     if first:
         log_provider_failure(
@@ -334,6 +329,7 @@ def log_deprecation_once(
     title: str,
     lifecycle: dict[str, Any],
     rule_id: str | None = None,
+    ai_task: bool = False,
 ) -> None:
     """Log once when a configured route enters a deprecation state."""
     logged = hass.data.setdefault(_DATA_LOGGED, {}).setdefault(entry_id, {})
@@ -354,7 +350,11 @@ def log_deprecation_once(
     replacement = "Select a replacement before shutdown."
     if lifecycle.get("shutdown_reached"):
         suffix = f"; the announced API shutdown date was {shutdown}"
-        replacement = "Select a current model in Model & provider."
+        replacement = (
+            "Choose Reconfigure on the AI Task agent and select a current model."
+            if ai_task
+            else "Select a current model in Assistant → Model & provider."
+        )
     if rule_id is not None:
         _LOGGER.warning(
             'Request Rule %s for assistant "%s" routes to deprecated model %s%s. Update or disable the model override in Request Rules.',
@@ -446,6 +446,7 @@ def sync_entry_model_lifecycle(hass: Any, entry: Any) -> None:
             subentry_id=subentry.subentry_id,
             title=subentry.title,
             lifecycle=lifecycle,
+            ai_task=subentry.subentry_type == "ai_task_data",
         )
         routes: dict[str, str] | None = {}
         if subentry.subentry_type == "conversation":
@@ -564,6 +565,7 @@ def record_entity_retirement_failure(
         title=getattr(subentry, "title", subentry.subentry_id),
         model=model,
         error=error,
+        ai_task=getattr(subentry, "subentry_type", None) == "ai_task_data",
         configured_model=str(
             subentry.data.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL)
         ).strip(),
@@ -573,12 +575,19 @@ def record_entity_retirement_failure(
     )
 
 
-def clear_entity_retirement_failure(entity: Any) -> None:
-    """Resolve any retirement failure associated with one conversation entity."""
+def clear_entity_retirement_failure(
+    entity: Any, *, authentication: tuple[str, str] | None = None
+) -> None:
+    """A successful turn can only resolve a Repair for its own connection."""
     hass = getattr(entity, "hass", None)
     entry = getattr(entity, "entry", None)
     subentry = getattr(entity, "subentry", None)
     if hass is None or entry is None or subentry is None:
+        return
+    if (
+        authentication is not None
+        and authentication != provider_authentication_snapshot(entry)
+    ):
         return
     model = _entity_request_model(entity)
     clear_retirement_failure(

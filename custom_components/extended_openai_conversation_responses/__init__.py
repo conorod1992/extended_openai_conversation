@@ -9,7 +9,7 @@ from types import MappingProxyType
 from typing import Any
 
 from openai import AsyncClient
-from openai._exceptions import AuthenticationError, OpenAIError
+from openai._exceptions import OpenAIError
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
 from homeassistant.const import CONF_API_KEY, Platform
@@ -158,7 +158,7 @@ _PENDING_SETUP_ROLLBACK = f"{DOMAIN}.pending_setup_rollback"
 PLATFORMS = [Platform.AI_TASK, Platform.CONVERSATION, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-type ExtendedOpenAIConfigEntry = ConfigEntry[AsyncClient]
+type ExtendedOpenAIConfigEntry = ConfigEntry[PerformanceOpenAIClientProxy]
 
 
 def _sole_conversation_agent(
@@ -208,7 +208,7 @@ def _schedule_sole_agent_prewarm(hass: HomeAssistant, entry: ConfigEntry) -> Non
         remove_once()
         warm = _async_prewarm_sole_agent(hass, entry)
         try:
-            entry.async_create_background_task(
+            _ = entry.async_create_background_task(
                 hass, warm, "EOAI single-agent Management prewarm", eager_start=False
             )
         except Exception:
@@ -263,8 +263,10 @@ async def _async_setup_integration(hass: HomeAssistant, config: ConfigType) -> N
         async_start_archive_retention(hass)
     await async_setup_ha_permissions(hass)
     from .guest_mode import async_setup_guest_entity_renames
+    from .recorder_state_history import async_setup_recorder_pauses
 
     async_setup_guest_entity_renames(hass)
+    await async_setup_recorder_pauses(hass)
     await async_setup_services(hass, config)
     await async_setup_intercom_services(hass)
     # Register narrow admin-only commands separately from the broad management
@@ -298,7 +300,11 @@ async def _async_setup_integration(hass: HomeAssistant, config: ConfigType) -> N
             )
 
 
-def _wrap_provider_client(client, entry, authentication):
+def _wrap_provider_client(
+    client: AsyncClient,
+    entry: ExtendedOpenAIConfigEntry,
+    authentication: tuple[str, str],
+) -> PerformanceOpenAIClientProxy:
     """Use the same provider instrumentation on initial setup and restore."""
     return PerformanceOpenAIClientProxy(
         DebugOpenAIClientProxy(client, authentication_snapshot=authentication),
@@ -358,19 +364,26 @@ async def async_setup_entry(
             api_provider=configured_api_provider(entry.data),
             allow_transient_probe_failure=True,
         )
-    except AuthenticationError:
-        setup_error = ConfigEntryAuthFailed("API credentials are invalid or expired")
     except ProviderEndpointError as err:
         setup_error = ConfigEntryError(str(err))
     except OpenAIError as err:
-        from .provider_errors import log_provider_failure, provider_log_remediation
-
-        log_provider_failure(
-            _LOGGER,
-            f"Provider setup failed entry={getattr(entry, 'entry_id', 'unknown')}",
-            err,
+        from .provider_errors import (
+            classify_config_provider_error,
+            log_provider_failure,
+            provider_log_remediation,
         )
-        setup_error = ConfigEntryNotReady(provider_log_remediation(err))
+
+        if classify_config_provider_error(err) == "invalid_auth":
+            setup_error = ConfigEntryAuthFailed(
+                "API credentials are invalid or expired"
+            )
+        else:
+            log_provider_failure(
+                _LOGGER,
+                f"Provider setup failed entry={getattr(entry, 'entry_id', 'unknown')}",
+                err,
+            )
+            setup_error = ConfigEntryNotReady(provider_log_remediation(err))
     if setup_error is not None:
         raise setup_error from None
 
@@ -455,8 +468,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             and not hass.is_stopping
             and hass.state is not CoreState.stopped
         ):
-            hass.async_create_background_task(
-                restore_after_unload(), "EOAI Quiet Hours recovery after unload"
+            # Home Assistant must drain this one-shot recovery after unload.
+            _ = hass.async_create_task(
+                restore_after_unload(), name="EOAI Quiet Hours recovery after unload"
             )
     return True
 
@@ -589,12 +603,12 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Erase private agent data and stop global effects after the final removal."""
     from .agent_deletion import async_delete_entry_data
-    from .provider_errors import clear_provider_authentication_rejection
+    from .provider_errors import forget_provider_authentication_rejection
 
     try:
         await async_delete_entry_data(hass, entry)
     finally:
-        clear_provider_authentication_rejection(hass, entry)
+        forget_provider_authentication_rejection(hass, entry)
         if not hass.config_entries.async_entries(DOMAIN):
             await _async_remove_global_effects(hass)
 
@@ -637,7 +651,7 @@ async def _async_remove_global_effects(hass: HomeAssistant) -> None:
                 hass.services.async_remove(DOMAIN, service)
 
 
-def _migrate_saved_default_prompt(data: dict) -> bool:
+def _migrate_saved_default_prompt(data: dict[str, Any]) -> bool:
     """Advance only exact historical stock prompts; preserve every custom prompt."""
     if data.get(CONF_PROMPT) not in LEGACY_DEFAULT_PROMPTS:
         return False
@@ -645,7 +659,9 @@ def _migrate_saved_default_prompt(data: dict) -> bool:
     return True
 
 
-def _migrate_saved_service_tier(data: dict, provider: str | None = None) -> bool:
+def _migrate_saved_service_tier(
+    data: dict[str, Any], provider: str | None = None
+) -> bool:
     """Repair known historical stock or unused processing tiers.
 
     Releases through 6.7.0 persisted this pair on agent creation. The current
@@ -683,7 +699,7 @@ def _migrate_saved_service_tier(data: dict, provider: str | None = None) -> bool
     return True
 
 
-def _migrate_saved_native_function_schemas(data: dict) -> bool:
+def _migrate_saved_native_function_schemas(data: dict[str, Any]) -> bool:
     """Persist exact-stock native schema upgrades in one agent data mapping."""
     migrated_yaml, changed = migrate_legacy_stock_native_function_tools_yaml(
         data.get(CONF_FUNCTION_TOOLS)
@@ -694,7 +710,7 @@ def _migrate_saved_native_function_schemas(data: dict) -> bool:
 
 
 def _migrate_saved_agent_defaults(
-    data: dict, subentry_type: str, provider: str | None = None
+    data: dict[str, Any], subentry_type: str, provider: str | None = None
 ) -> bool:
     """Repair shared model defaults without adding conversation fields to tasks."""
     changed = _migrate_saved_service_tier(data, provider)

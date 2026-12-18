@@ -545,3 +545,21 @@ def test_aggregate_work_budget_is_shared_and_retains_byte_limits(database):
     with pytest.raises(HomeAssistantError, match="safety budget"):
         for _ in range(40):
             work.consume(("x" * 8000,))
+
+
+def test_sqlite_binary_values_share_the_byte_limit_across_connection_and_session(
+    database, monkeypatch
+):
+    """Charge BLOBs by bytes even when helpers switch between SQLAlchemy views."""
+    from sqlalchemy import literal, union_all
+
+    engine, _ = database
+    monkeypatch.setattr(budget, "MAX_RECORDER_RAW_BYTES", 6)
+    with Session(engine) as session:
+        guarded = budget._BoundedSession(session)
+        connection = guarded.connection()
+        assert connection.dialect.name == "sqlite"
+        query = union_all(select(literal(b"\x00ab")), select(literal("€")))
+        assert list(connection.execute(query).scalars()) == [b"\x00ab", "€"]
+        with pytest.raises(HomeAssistantError, match="byte safety budget"):
+            guarded.execute(select(literal(b"\xff"))).first()

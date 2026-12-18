@@ -125,10 +125,18 @@ export function bindManagementNavigation(panel) {
   const revealOnEntry = event => {
     if (event.matches) revealActiveSubsection(panel.shadowRoot?.querySelector(".subsection-nav"));
   };
+  // HA intercepts fragment links with pushState, which emits no hashchange.
+  const haNavigation = () => {
+    if (window.location.pathname === "/extended-openai/overview" && panel._viewKey() === "overview") {
+      syncOverviewBroadcastDestination(panel, true);
+    }
+  };
+  window.addEventListener("location-changed", haNavigation);
   window.addEventListener("popstate", historyNavigation);
   window.addEventListener("hashchange", historyNavigation);
   stripLayout?.addEventListener("change", revealOnEntry);
   panel._eocNavigationCleanup = () => {
+    window.removeEventListener("location-changed", haNavigation);
     window.removeEventListener("popstate", historyNavigation);
     window.removeEventListener("hashchange", historyNavigation);
     stripLayout?.removeEventListener("change", revealOnEntry);

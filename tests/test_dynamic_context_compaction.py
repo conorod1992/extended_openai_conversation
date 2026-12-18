@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import re
 from types import SimpleNamespace
@@ -173,10 +174,11 @@ def test_default_datetime_keeps_seconds_and_timezone_without_microseconds(hass) 
     context = next(
         section.text for section in result.sections if section.key == "current_datetime_context"
     )
-    value = context.splitlines()[-1]
+    value, weekday = context.splitlines()[-2:]
 
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}", value)
     assert "." not in value
+    assert weekday == f"Weekday: {datetime.fromisoformat(value):%A}"
 
 
 def test_persistent_memory_context_preserves_record_fields_with_compact_json() -> None:
@@ -280,3 +282,25 @@ def test_full_prompt_uses_compact_memory_context_without_disabling_features(hass
     assert "persistent_memory_context" in keys
     assert "temporary_memory_instructions" in keys
     assert "temporary_memory_context" in keys
+
+
+async def test_custom_entity_context_does_not_eagerly_load_default_translations(
+    hass, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from custom_components.extended_openai_conversation_responses import prompt
+
+    prepare = AsyncMock()
+    monkeypatch.setattr(prompt, "async_load_exposed_state_translations", prepare)
+    entities = [{"entity_id": "light.ceiling", "name": "Ceiling"}]
+    options = {
+        prompt.CONF_EXPOSED_ENTITIES_ENABLED: True,
+        prompt.CONF_EXPOSED_ENTITIES_TEMPLATE: "{{ exposed_entities | length }}",
+    }
+    await prompt.async_prepare_exposed_entity_context(hass, options, entities)
+    prepare.assert_not_awaited()
+
+    options[prompt.CONF_EXPOSED_ENTITIES_TEMPLATE] = "   "
+    await prompt.async_prepare_exposed_entity_context(hass, options, entities)
+    prepare.assert_awaited_once_with(hass, entities)

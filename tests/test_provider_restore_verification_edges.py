@@ -19,6 +19,26 @@ def test_connection_validation_rejects_non_object():
         provider_credentials.validate_provider_connection(["bad"])
 
 
+def test_legacy_apim_provider_marker_requires_an_explicit_boolean():
+    connection = {
+        "api_provider": "openai",
+        "base_url": "https://example.azure-api.net/custom/v1",
+        "api_key": "test-key",
+        "api_version": "2025-01-01",
+    }
+    assert provider_credentials.validate_provider_connection(connection) == "azure"
+    with pytest.raises(HomeAssistantError, match="APIM choice must be a boolean"):
+        provider_credentials.validate_provider_connection(
+            {**connection, "explicit_openai_apim": "false"}
+        )
+    assert (
+        provider_credentials.validate_provider_connection(
+            {**connection, "explicit_openai_apim": True}
+        )
+        == "openai"
+    )
+
+
 @pytest.mark.parametrize("connection", [{}, ["bad"]])
 async def test_confirmed_private_restore_requires_provider_settings(hass, connection):
     with pytest.raises(HomeAssistantError, match="no provider connection"):

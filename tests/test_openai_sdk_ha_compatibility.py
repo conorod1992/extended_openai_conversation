@@ -625,3 +625,90 @@ def test_ci_dependency_install_respects_selected_ha_constraints(
     assert "openai>=2.21.0,<=3.26.0" in command
     assert "legacy-dependency==1" in command
     assert "ir-dependency==1" in command
+
+
+@pytest.mark.parametrize("provider", ["openai", "azure"])
+@pytest.mark.parametrize(
+    ("code", "guidance"),
+    [
+        ("invalid_api_key", "rejected the new API key"),
+        ("rate_limit_exceeded", "Try again later"),
+        ("insufficient_quota", "billing"),
+    ],
+)
+async def test_successful_http_status_cannot_validate_an_explicitly_rejected_key(
+    hass, monkeypatch, provider, code, guidance
+):
+    """The SDK accepts a 200 error object as an empty page on both routes."""
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.extended_openai_conversation_responses.provider_credentials import (
+        async_replace_api_key,
+    )
+
+    entry = SimpleNamespace(
+        entry_id="account",
+        state=ConfigEntryState.LOADED,
+        disabled_by=None,
+        data={
+            "api_provider": provider,
+            "base_url": "https://provider.invalid/v1",
+            "api_version": "2024-10-21" if provider == "azure" else None,
+            "api_key": "existing",
+        },
+    )
+    hass.config_entries.async_get_entry.return_value = entry
+    requests = []
+
+    def reply(request):
+        requests.append(request)
+        return httpx.Response(200, json=(
+            {"error": {"code": code, "message": "private provider detail"}}
+            if len(requests) == 1
+            else {"object": "list", "data": []}
+        ))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as shared:
+        monkeypatch.setattr(helpers, "get_async_client", lambda _hass: shared)
+        with pytest.raises(HomeAssistantError) as caught:
+            await async_replace_api_key(hass, entry, "candidate")
+        assert guidance in str(caught.value)
+        assert "private provider detail" not in str(caught.value)
+        assert len(requests) == 1
+        hass.config_entries.async_update_entry.assert_not_called()
+        hass.config_entries.async_schedule_reload.assert_not_called()
+        assert entry.data["api_key"] == "existing"
+
+        # A genuine empty list is a valid response to the connection probe.
+        hass.config_entries.async_update_entry.return_value = True
+        result = await async_replace_api_key(hass, entry, "another")
+        assert result["validation_performed"] is True
+        hass.config_entries.async_update_entry.assert_called_once()
+        assert len(requests) == 2
+
+
+@pytest.mark.parametrize("code", ["invalid_api_key", "rate_limit_exceeded", "insufficient_quota"])
+async def test_existing_connection_handles_a_model_list_error_inside_http_200(
+    hass, monkeypatch, code
+):
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError,
+        classify_config_provider_error,
+    )
+
+    def reply(request):
+        return httpx.Response(200, json={"error": {"code": code, "message": "private"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as shared:
+        monkeypatch.setattr(helpers, "get_async_client", lambda _hass: shared)
+        startup = helpers.get_authenticated_client(
+            hass, "key", "https://provider.invalid/v1", None, None, "openai",
+            allow_transient_probe_failure=True,
+        )
+        if code == "invalid_api_key":
+            with pytest.raises(ProviderStreamError) as caught:
+                await startup
+            assert classify_config_provider_error(caught.value) == "invalid_auth"
+        else:
+            assert (await startup)._client is shared

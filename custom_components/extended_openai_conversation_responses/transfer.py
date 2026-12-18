@@ -32,6 +32,8 @@ from .bounded_json import JSONBudgetExceeded, check_utf8_budget
 from .const import (
     AGENT_CONFIG_EXPORT_VERSION,
     CONF_ARCHIVE_RETENTION_DAYS,
+    CONF_CAMERA_INSPECTION,
+    CONF_SHORTCUT_CREATORS,
     CONF_VOICE_DEFAULT_USER_ID,
     CONF_VOICE_DEVICE_MAPPINGS,
     DEFAULT_ARCHIVE_RETENTION_DAYS,
@@ -49,6 +51,7 @@ from .function_yaml import decoded_function_fields
 from .guest_mode import GuestModeManager, GuestModeSchedule, async_get_guest_mode
 from .knowledge import KnowledgeSource, async_get_knowledge
 from .memory import ANONYMOUS_USER_ID, MemoryRecord, PersistentMemory, async_get_memory
+from .mutation_outcomes import after_confirmed_mutation
 from .private_backup import (
     PRIVATE_BACKUP_VERSION,
     PRIVATE_TRANSFER_VERSION,
@@ -83,6 +86,7 @@ from .secret_redaction import (
     redact_secrets,
     restore_redacted_secrets,
 )
+from .shortcut_policy import saved_shortcut_creator_ids, shortcut_grant_summary
 from .strict_json import finite_json_loads
 from .temporary_memory import (
     TemporaryMemoryRecord,
@@ -314,6 +318,7 @@ def transfer_user_scope_ids(
     )
     if SECTION_CONFIGURATION in selected_set and prepared.config is not None:
         user_ids.update(_configured_voice_owner_ids(prepared.config))
+        user_ids.update(saved_shortcut_creator_ids(prepared.config))
     return frozenset(user_ids)
 
 
@@ -386,7 +391,12 @@ async def async_user_scope_mapping_plan(
         if SECTION_CONFIGURATION in selected and prepared.config is not None
         else set()
     )
-    source_ids = personal_sources | voice_sources
+    shortcut_sources = (
+        saved_shortcut_creator_ids(prepared.config)
+        if SECTION_CONFIGURATION in selected and prepared.config is not None
+        else frozenset()
+    )
+    source_ids = personal_sources | voice_sources | shortcut_sources
     ineligible_destinations = {
         str(user.id)
         for user in users
@@ -401,7 +411,8 @@ async def async_user_scope_mapping_plan(
         raise backup.BackupError("User ownership mappings must be an object")
 
     required = sorted(
-        (source_ids - destinations.keys()) | (voice_sources & ineligible_destinations)
+        (source_ids - destinations.keys())
+        | ((voice_sources | shortcut_sources) & ineligible_destinations)
     )
     required_set = set(required)
     resolved = {user_id: user_id for user_id in source_ids - required_set}
@@ -414,7 +425,9 @@ async def async_user_scope_mapping_plan(
             )
         if destination_id in ineligible_destinations:
             purpose = (
-                "Voice Identity"
+                "Request Rule creation"
+                if source_id in shortcut_sources
+                else "Voice Identity"
                 if source_id in voice_sources
                 else "personal data ownership"
             )
@@ -442,6 +455,11 @@ async def async_user_scope_mapping_plan(
             if user_id not in ineligible_destinations
         ],
         "resolved": {source_id: resolved[source_id] for source_id in sorted(resolved)},
+        **(
+            {"shortcut_source_user_ids": sorted(shortcut_sources)}
+            if shortcut_sources
+            else {}
+        ),
         **(
             {"merged_personal_data_destinations": merged_destinations}
             if merged_destinations
@@ -477,6 +495,14 @@ def _map_configuration_users(value: Any, mapping: Mapping[str, str]) -> Any:
     if not isinstance(value, Mapping):
         return value
     result = deepcopy(dict(value))
+    if CONF_SHORTCUT_CREATORS in result:
+        result[CONF_SHORTCUT_CREATORS] = sorted(
+            {
+                mapping[user_id]
+                for user_id in saved_shortcut_creator_ids(result)
+                if user_id in mapping
+            }
+        )
 
     def remap(owner: Any, user_id: str | None, *, assignment: bool = False) -> Any:
         if user_id is None or not valid_voice_user_id(user_id):
@@ -1686,7 +1712,10 @@ def _prepared_restore_from_selection(
     current_provider: str | None = None,
 ) -> tuple[backup.PreparedRestore, tuple[str, ...], tuple[str, ...]]:
     """Overlay selected replacement sections on one complete current snapshot."""
-    copy_category = deepcopy if copy_categories else lambda value: value
+
+    def copy_category[T](value: T) -> T:
+        return deepcopy(value) if copy_categories else value
+
     preserved: list[str] = []
     missing: list[str] = []
 
@@ -2131,6 +2160,16 @@ async def async_materialize_restore(
             else:
                 preview.pop(key, None)
     preview["configuration"] = SECTION_CONFIGURATION in selected
+    if preview["configuration"]:
+        if (
+            target.config.get(CONF_CAMERA_INSPECTION) is True
+            and subentry.data.get(CONF_CAMERA_INSPECTION) is not True
+        ):
+            preview["enables_camera_inspection"] = True
+        preview["shortcut_creation"] = {
+            "current": shortcut_grant_summary(subentry.data),
+            "restored": shortcut_grant_summary(target.config),
+        }
     for key in _USAGE_AGGREGATE_METRICS:
         if key in impact["current"]:
             preview[key] = counts[key]
@@ -2239,14 +2278,24 @@ async def async_restore_transfer(
             result["provider_connection_restored"] = True
         return {**result, "transfer": preview}
 
+    async def finish_restore() -> None:
+        await async_finish_restore_reload(hass, entry, subentry)
+        if (
+            provider_connection is not None
+            and entry.state is not ConfigEntryState.LOADED
+        ):
+            with after_confirmed_mutation(
+                "The provider connection was restored, but Home Assistant could not "
+                "schedule a reload. Reload the integration before using it."
+            ):
+                request_provider_reload_after_update(
+                    hass, entry, entry.state, changed=True, retry_unchanged=True
+                )
+
     gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
-    result = await _async_run_exclusive_operation(gate, restore_exclusively_owned)
-    await async_finish_restore_reload(hass, entry, subentry)
-    if provider_connection is not None and entry.state is not ConfigEntryState.LOADED:
-        request_provider_reload_after_update(
-            hass, entry, entry.state, changed=True, retry_unchanged=True
-        )
-    return result
+    return await _async_run_exclusive_operation(
+        gate, restore_exclusively_owned, after_release=finish_restore
+    )
 
 
 def inspection_for_frontend(prepared: PreparedTransfer) -> dict[str, Any]:

@@ -30,15 +30,20 @@ response_variable: result
 
 The action also accepts `conversation_id`, `device_id`, `satellite_id`, and `language` where relevant. `agent_id` can be omitted when only one integration agent is available.
 
-The response retains `response`, `conversation_id`, and local-handling metadata. It also returns `successful`, `error_code`, `error_message`, `continue_conversation`, and the structured `intent_response`. Automations can check `successful` before using the answer and honor `continue_conversation` for follow-up turns.
+The response includes `response`, `conversation_id` and `handled_locally`. A locally matched intent also returns `matched_intent` (for example, `HassTurnOn` or `ExtendedBroadcast`). A Request Rule match returns `matched_rule` and `captured_values`. When no intent matched, the `matched_intent` key is absent. It also returns `successful`, `error_code`, `error_message`, `continue_conversation`, and the structured `intent_response`. Automations can check `successful` before using the answer and honor `continue_conversation` for follow-up turns.
 
 ## Update provider settings
 
-`change_config` accepts the config entry and any connection fields to update, such as `api_key`, `base_url`, `api_version`, `organization`, `skip_authentication`, or `api_provider`. The updated connection is validated before it is saved; failed validation leaves the existing settings in place. Prefer selecting the config entry from the action UI rather than copying an ID.
+For interactive changes use [Reconfigure](getting-started/manage-connection.md#change-provider-or-endpoint).
+The action below is intended for automations. It merges the fields you supply
+with the existing connection. Changing the base URL alone can send the saved
+key to that destination. Check the endpoint and credentials together.
+
+`change_config` accepts the config entry and any connection fields to update, such as `api_key`, `base_url`, `api_version`, `organization`, `skip_authentication`, or `api_provider`. EOAI checks the candidate configuration before updating the entry. If `skip_authentication` is enabled, it skips the model list probe. Select the config entry from the action UI to avoid copying an ID.
 
 A successful update retries setup for an enabled entry whose previous setup failed. Successfully validating an unchanged key also retries setup, allowing recovery after provider-side access is repaired. Disabled entries remain disabled; a changed, loaded entry uses its normal update-listener reload.
 
-Home Assistant can log the original action arguments when a background `change_config` call fails. For API key updates, use **Replace API key** in Management or Home Assistant's reauthentication flow to keep the key out of the action arguments.
+Home Assistant can log the original action arguments when a background `change_config` call fails. For API key updates, use [Change API key](getting-started/manage-connection.md#change-just-the-key) or Home Assistant's reauthentication flow to keep the key out of the action arguments.
 
 ## Request image analysis
 

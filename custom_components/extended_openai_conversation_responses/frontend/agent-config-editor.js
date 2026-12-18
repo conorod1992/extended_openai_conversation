@@ -1,6 +1,7 @@
 import {prepareConfigurationSections, renderConfigurationShell} from "./agent-config-editor-base.js";
 import {bindConfiguration as bindModelConfiguration} from "./agent-config-editor-model-v2.js";
 import {configurationSectionFamily, getRouteFeature} from "./management-route.js";
+import {bindShortcutSettings} from "./shortcut-settings.js";
 export {configurationDialogs} from "./agent-config-editor-base.js";
 export {renderConfigurationActions} from "./assistant-actions-menu.js";
 
@@ -58,5 +59,6 @@ export function renderConfiguration(panel, presentation) {
 
 export function bindConfiguration(panel) {
   const result = bindModelConfiguration(panel);
+  bindShortcutSettings(panel);
   return result;
 }

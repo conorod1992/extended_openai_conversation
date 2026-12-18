@@ -115,16 +115,77 @@ pytest_add_cli_args_test_selection = ["tests/test_ha_permissions_mutation.py"]
 selectors = [
     "*ha_permissions.x_filter_entities_for_active_user__mutmut_*",
     "*ha_permissions.x_async_require_control_permission__mutmut_*",
+    "*ha_permissions.x_require_user_control_permission__mutmut_*",
 ]
 
+# Check every integration module, including future additions.
 [tool.mypy]
 python_version = "3.14"
-ignore_missing_imports = true
-warn_return_any = true
+strict = true
+disallow_any_unimported = true
 warn_unused_configs = true
+enable_error_code = [
+    "exhaustive-match",
+    "ignore-without-code",
+    "redundant-self",
+    "truthy-bool",
+    "truthy-iterable",
+    "unimported-reveal",
+    "unused-awaitable",
+]
 files = ["custom_components/extended_openai_conversation_responses/**/*.py"]
 exclude = ["tests/"]
 
+# Check both live and scheduled execution branches. Mypy otherwise skips
+# bodies it considers unreachable when an input type is too narrow.
 [[tool.mypy.overrides]]
-module = "extended_openai_conversation_responses.debug"
-disable_error_code = ["method-assign"]
+module = [
+    "extended_openai_conversation_responses.conversation",
+    "extended_openai_conversation_responses.delayed_tools",
+    "extended_openai_conversation_responses.entity",
+    "extended_openai_conversation_responses.execution_outcomes",
+    "extended_openai_conversation_responses.functions.*",
+    "extended_openai_conversation_responses.safety_hardening",
+]
+warn_unreachable = true
+
+# These modules lack stubs, are absent from the lean type-check image,
+# or are imported conditionally across supported Home Assistant versions.
+# A missing integration module or a new dependency should still fail the check.
+[[tool.mypy.overrides]]
+module = [
+    "httpx2",
+    "ijson",
+    "ijson.backends",
+    "ijson.common",
+    "jsonschema.validators",
+    "probatio",
+    "probatio.error",
+    "referencing",
+    "referencing.jsonschema",
+    "voluptuous_openapi",
+    "xmltodict",
+    "zstandard",
+]
+ignore_missing_imports = true
+
+# Supported dependency versions expose some names through compatibility imports.
+# Keep mypy's normal export rules for those modules only.
+[[tool.mypy.overrides]]
+module = [
+    "aiohttp.compression_utils",
+    "homeassistant.components.automation",
+    "homeassistant.components.automation.config",
+    "homeassistant.components.camera",
+    "homeassistant.components.conversation",
+    "homeassistant.components.energy",
+    "homeassistant.components.homeassistant.exposed_entities",
+    "homeassistant.components.http",
+    "homeassistant.components.recorder",
+    "homeassistant.components.recorder.util",
+    "homeassistant.components.rest",
+    "homeassistant.components.websocket_api",
+    "homeassistant.helpers.template",
+    "openai._models",
+]
+implicit_reexport = true

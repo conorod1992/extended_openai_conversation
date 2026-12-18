@@ -34,7 +34,9 @@ which configuration fields an operation owns.
 | Function enable/disable services | Functions or Groups only | Already use `project_agent_config_updates`; public service regressions retain legacy policy and opaque fields. |
 | Conversation native reconfigure flow | No write | Already panel-only; opening the flow never normalizes saved data. |
 | AI Task basic/advanced reconfigure | Submitted form fields and explicit model/effort dependencies | Fixed: form defaults become suggestions, omitted model/reasoning/sampling fields remain omitted, and retries retain authored edits rather than display defaults. No conversation defaults are added. |
-| Provider credentials, reauth, and `change_config` service | Submitted provider fields; existing URL/credential handling | Raw provider data is merged; child configurations are validated, not rewritten. |
+| Change API key and reauthentication | Replacement key | Keep the provider connection settings. Do not edit assistant data. |
+| `change_config` service | Submitted provider fields | Merge fields with the saved connection and check child configurations. Omitted credentials can be used with a changed endpoint. |
+| Native provider Reconfigure | Replacement connection, explicit endpoint and freshly entered key | Checks the parent, assistants, AI Tasks and saved model routes before updating the existing entry. Omitted organization and version overrides are cleared. |
 | New conversation / AI Task | Intentional creation defaults | Preserved. |
 | Portable import, duplicate, and backup/transfer restore | Intentional replacement under the existing transfer schema | Preserved: strict portable fields, explicit transfer defaults, legacy policy/model omission protections, and recovery-only opaque-field preservation. Restore rollback is also a replacement. |
 | Structural and exact-stock migrations in `__init__.py` | Explicit migration of declared fields | Preserved: copy raw source and change only the migration's fields; AI Task migrations do not add conversation defaults. |

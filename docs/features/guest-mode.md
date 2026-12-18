@@ -126,11 +126,11 @@ under the selected continuity mode and normal timeout, using a structurally
 separate Guest namespace. Guest never resumes owner context, owner never resumes
 Guest context, and Guest turns are not written to the owner archive.
 
-Model-visible context is fully re-resolved at the next user turn. If Guest Mode
-becomes active after a provider request has already been sent, execution-time
-restrictions tighten immediately, but already-sent context cannot be
-retroactively removed. Deactivation during a request does not add permissions
-until the next user turn.
+EOAI resolves the context available to the model at the next user turn.
+It also rechecks Guest Mode at several points during a request. Activating
+Guest Mode may block a later step, but a Script or other workflow already
+underway may continue. EOAI cannot withdraw context already sent to a provider
+or undo earlier actions. Start a new turn after changing Guest Mode.
 
 Scheduled Function Tools are authorized again when due, using the originating
 Home Assistant user's current permissions, the current Function Tool and entity

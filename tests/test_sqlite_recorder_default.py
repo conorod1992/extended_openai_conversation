@@ -1,5 +1,6 @@
 """The implicit SQLite file is Recorder's file; overrides never need Recorder."""
 
+from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -14,7 +15,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 
 def make_db(path, value):
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("CREATE TABLE marker (value TEXT)")
         conn.execute("INSERT INTO marker VALUES (?)", (value,))
     return path

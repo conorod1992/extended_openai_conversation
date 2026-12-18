@@ -41,6 +41,36 @@ async function holdToolRecovery(panel, marker) {
   }, marker);
 }
 
+// An upgrade replaces the hashed files while the old document and its loaded
+// modules stay alive. An ordinary same-build remount would hide a late import.
+async function retireEditorAssets(page) {
+  await page.route(/\/(?:agent-config-tools(?:-base)?|tool-yaml-editor-adapter|agent-config-native-yaml|management-temporary-memory)-[\w-]+\.js$/, route =>
+    route.fulfill({status:404,body:"Retired frontend asset"}));
+}
+
+for (const group of [false, true]) {
+  test(`an open tab restores a Function ${group ? "Group" : "Tool"} after its bundle is replaced`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("capabilities/functions", "&bundle=1"));
+    const panel = page.locator("extended-openai-management-panel");
+    await expect(panel.locator("#function-add")).toBeVisible();
+    await identify(page);
+    if (!group) await panel.getByText("Show member functions", {exact:true}).click();
+    await panel.locator(group ? ".edit-group" : ".edit-tool").first().click();
+    const field = panel.locator(group ? "#group-description" : "#tool-yaml");
+    if (!group) await expect.poll(() => panel.evaluate(host => typeof host._toolInitialYaml)).toBe("string");
+    const draft = group ? "Unsaved group description" : "# Keep formatting\nspec:\n  name: [unfinished\n";
+    await field.fill(draft);
+    await retireEditorAssets(page);
+    await replacePanel(page);
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue(draft);
+    expect(await panel.evaluate(host => host._unsavedState.hasChanges())).toBe(true);
+    expect(await page.evaluate(() => browserHarness.calls.filter(call => call.action === "save"))).toEqual([]);
+    await expectHarnessClean(page, errors);
+  });
+}
+
 for (const bundled of [false, true]) {
   test(`an expired Short-term Memory editor retains its unsaved values for review (${bundled ? "bundle" : "source"})`, async ({page}) => {
     const errors = trackPageErrors(page);
@@ -81,6 +111,7 @@ for (const bundled of [false, true]) {
     await panel.locator(".edit-temporary-memory").first().click();
     await panel.locator("#temporary-memory-content").fill("Preserve the existing memory draft");
     await panel.evaluate(host => { window.existingMemorySource = host; });
+    if (bundled) await retireEditorAssets(page);
     await replacePanel(page, "admin", "temporary");
     await expect(panel.locator("#temporary-memory-dialog")).toHaveJSProperty("open", true);
     await expect(panel.locator("#temporary-memory-content")).toHaveValue("Preserve the existing memory draft");
@@ -157,6 +188,57 @@ for (const bundled of [false, true]) {
     await expect(panel.locator("#tool-dialog")).toHaveJSProperty("open", true);
     await expect(panel.locator("#tool-yaml")).toHaveValue(/Draft deferred after refresh and Cancel/);
     expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "tools" && call.action === "save").length)).toBe(0);
+    await expectHarnessClean(page, errors);
+  });
+
+  test(`unavailable saved Function offers exact YAML without saving or discarding (${bundled ? "bundle" : "source"})`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("capabilities/functions", bundled ? "&bundle=1" : ""));
+    const panel = page.locator("extended-openai-management-panel");
+    await panel.getByText("Show member functions", {exact:true}).click();
+    await identify(page);
+    await panel.locator(".edit-tool").first().click();
+    await expect.poll(() => panel.evaluate(host => typeof host._toolInitialYaml)).toBe("string");
+    const draft = "# Unsaved <draft>\nspec:\n  name: [broken\n";
+    await panel.locator("#tool-yaml").fill(draft);
+    await panel.evaluate(host => {
+      const call = host.hass.callWS.bind(host.hass);
+      host.hass.callWS = async request => {
+        if (request.section === "tools" && request.action === "serialize") throw new Error("Read unavailable");
+        return call(request);
+      };
+      Object.defineProperty(navigator, "clipboard", {value:{writeText:async text => {
+        if (window.denyCopy) throw new Error("Denied");
+        window.copied = text;
+      }}});
+      document.execCommand = () => false;
+    });
+    if (bundled) await page.setViewportSize({width:390,height:844});
+    await replacePanel(page);
+    const dialog = panel.getByRole("dialog", {name:"Recovered Function draft"});
+    const text = dialog.getByLabel("Recovered Function YAML");
+    await expect(text).toBeVisible();
+    await expect(text).toHaveJSProperty("readOnly", true);
+    expect(await text.inputValue()).toBe(draft);
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const copy = dialog.getByRole("button", {name:"Copy YAML"});
+    await copy.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByRole("status")).toHaveText("Copied to clipboard.");
+    expect(await page.evaluate(() => window.copied)).toBe(draft);
+    await page.evaluate(() => { window.denyCopy = true; });
+    await copy.click();
+    await expect(dialog.getByRole("status")).toContainText("Copy the selected text manually");
+    await expect(text).toBeFocused();
+    expect(await text.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd))).toBe(draft);
+    await dialog.getByRole("button", {name:"Keep draft for later"}).click();
+    await replacePanel(page);
+    await expect(text).toHaveValue(draft);
+    await dialog.getByRole("button", {name:"Discard recovered edits"}).click();
+    await replacePanel(page);
+    await expect(panel.locator("#function-add")).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    expect(await page.evaluate(() => browserHarness.calls.filter(call => call.action === "save"))).toEqual([]);
     await expectHarnessClean(page, errors);
   });
 
@@ -271,6 +353,46 @@ for (const bundled of [false, true]) {
     await expectHarnessClean(page, errors);
   });
 
+  test(`Switching assistants hides prior Memories during pending Knowledge navigation (${bundled ? "bundle" : "source"})`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("data-memory/memories", `&agents=2${bundled ? "&bundle=1" : ""}`));
+    const panel = page.locator("extended-openai-management-panel");
+    await expect(panel.getByRole("heading", {name:"Memories",exact:true})).toBeVisible();
+    await panel.evaluate(async host => {
+      const original = host._agentId;
+      const call = host.hass.callWS.bind(host.hass);
+      host.hass.callWS = async request => {
+        const first = request.subentry_id === original;
+        if (request.action === "list" && request.section === "memories") {
+          return {memories:[{revision:1,memory_id:"a",scope_id:"user:test-user",content:"First assistant memory",
+            category:"general",source:"manual",updated_at:"2026-09-01T12:00:00Z"}]};
+        }
+        if (request.action === "list" && request.section === "knowledge") {
+          await new Promise(resolve => { window[first ? "releaseFirst" : "releaseSecond"] = resolve; });
+          return {sources:[{source_id:first ? "a" : "b",title:first ? "First knowledge" : "Second knowledge",enabled:true}]};
+        }
+        return call(request);
+      };
+      host._sectionCache.clear();
+      await host._loadSection(true);
+    });
+    const memory = panel.getByText("First assistant memory", {exact:true});
+    await expect(memory).toBeVisible();
+    await panel.evaluate(host => { void host._navigate("data-memory", "knowledge"); });
+    await page.waitForFunction(() => !!window.releaseFirst);
+    await expect(memory).toBeVisible();
+    await panel.locator("#agent").selectOption("scale-agent-1");
+    await page.waitForFunction(() => !!window.releaseSecond);
+    await expect(memory).toBeHidden();
+    await page.evaluate(() => window.releaseFirst());
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(memory).toBeHidden();
+    await expect(panel.getByText("First knowledge", {exact:true})).toBeHidden();
+    await page.evaluate(() => window.releaseSecond());
+    await expect(panel.getByText("Second knowledge", {exact:true})).toBeVisible();
+    await expectHarnessClean(page, errors);
+  });
+
   test(`Rule editor stays protected after switching assistants (${bundled ? "bundle" : "source"})`, async ({page}) => {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("capabilities/request-rules", `&agents=2${bundled ? "&bundle=1" : ""}`));
@@ -353,8 +475,8 @@ for (const bundled of [false, true]) {
     await panel.locator("#tool-save").click();
     await expect(panel.locator("#tool-dialog")).toHaveJSProperty("open", false);
     await replacePanel(page);
-    await expect(panel.getByRole("heading", {name:"Recovered unsaved editor"})).toBeVisible();
-    await expect(panel.getByLabel("Recovered editor values")).toHaveValue(/Original retained Function draft/);
+    await expect(panel.getByRole("dialog", {name:"Recovered Function draft"})).toBeVisible();
+    await expect(panel.getByLabel("Recovered Function YAML")).toHaveValue(/Original retained Function draft/);
     expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "tools" && call.action === "save").length)).toBe(1);
     await expectHarnessClean(page, errors);
   });

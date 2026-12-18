@@ -138,6 +138,19 @@ def _cases(metadata: dict[str, Any]) -> list[dict[str, Any]]:
         "tier": None,
     }
     cases = [{**base, "api_mode": api} for api in ("responses", "chat_completions")]
+    if metadata["id"] == "gpt-6.3-astra":
+        # Low without tools is already covered by the recommended profile.
+        cases.extend(
+            {
+                **base,
+                "api_mode": "chat_completions",
+                "reasoning_effort": level,
+                "functions": tools,
+            }
+            for level in metadata["reasoning"]["efforts"]
+            for tools in (False, True)
+            if tools or level != effort
+        )
     cases.append({**base, "api_mode": "auto", "functions": True})
     cases.append({**base, "api_mode": "auto", "web_search": True})
     cases.append(
@@ -225,6 +238,10 @@ async def test_every_configured_model_emits_only_catalogue_allowed_sdk_fields(
         assert "max_tokens" not in body, label
         token_field = metadata["output_tokens"][expected_api]
         assert body[token_field] == 128, label
+        if model == "gpt-6.3-astra" and expected_api == "chat_completions":
+            assert body["stream"] is True
+            assert body["max_completion_tokens"] == 128
+            assert "tools" not in body
         assert ("temperature" in body) == (
             case["sampling"]
             and _sampling_allowed(metadata["temperature"], case["reasoning_effort"])

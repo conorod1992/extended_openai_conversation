@@ -905,3 +905,104 @@ def test_recovery_error_text_is_bounded(hass) -> None:
     error = tool_result_data(result)["result"]["error"]
     assert len(error) <= 320
     assert "Traceback" not in error
+
+
+async def test_batch_cancellation_closes_each_outstanding_call_once(hass):
+    import asyncio
+
+    entity = _entity(hass)
+    chat = _chat_log(hass)
+    calls = [_call("a", "first"), _call("b", "second")]
+    _retain_calls(chat, calls)
+    entity._execute_function_tool.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await async_execute_tool_exchange(
+            entity,
+            chat,
+            calls,
+            [_tool("first"), _tool("second")],
+            FunctionCallBudget(2),
+            None,
+            [],
+        )
+    entity._execute_function_tool.assert_awaited_once()
+    results = _results(chat)
+    assert [item.tool_call_id for item in results] == ["a", "b"]
+    assert [tool_result_data(item)["result"]["status"] for item in results] == [
+        "error",
+        "skipped",
+    ]
+
+
+async def test_long_private_tool_error_is_sanitized_in_retained_history(hass):
+    from custom_components.extended_openai_conversation_responses.tool_exchange import (
+        _MAX_ERROR_TEXT,
+    )
+
+    entity = _entity(hass)
+    chat = _chat_log(hass)
+    call = _call("a", "first")
+    _retain_calls(chat, [call])
+    entity._execute_function_tool.side_effect = HomeAssistantError(
+        "invalid input " * 100
+    )
+    with pytest.raises(HomeAssistantError):
+        await async_execute_tool_exchange(
+            entity, chat, [call], [_tool("first")], FunctionCallBudget(1), None, []
+        )
+    error = tool_result_data(_results(chat)[0])["result"]["error"]
+    assert len(error) <= _MAX_ERROR_TEXT
+    assert "invalid input" not in error
+    assert "Function execution failed" in error
+
+
+def test_forgetting_bad_timing_preserves_other_calls_and_drops_stale_native_data(hass):
+    from custom_components.extended_openai_conversation_responses.tool_exchange import (
+        _forget_unusable_timing_arguments,
+    )
+
+    chat = _chat_log(hass)
+    good = _call("first", "first", {"name": "kitchen"})
+    bad = llm.ToolInput(
+        id="bad",
+        tool_name="second",
+        tool_args=MalformedToolArguments("{"),
+        external=True,
+    )
+    chat.async_add_assistant_content_without_tools(
+        conversation.AssistantContent(
+            agent_id="conversation.recovery",
+            tool_calls=[good, bad],
+            native=SimpleNamespace(call_id=bad.id),
+        )
+    )
+    _forget_unusable_timing_arguments(chat, bad)
+    message = chat.content[-1]
+    assert message.native is None
+    first, second = message.tool_calls
+    assert first is good and first.tool_args == {"name": "kitchen"}
+    assert second.id == bad.id and second.tool_name == bad.tool_name
+    assert type(second.tool_args) is dict and second.tool_args == {}
+
+
+@pytest.mark.parametrize("delay", ["soon", {"weeks": 2}, {"seconds": 1}])
+def test_bad_legacy_delay_cannot_be_ordered_as_immediate(delay):
+    from custom_components.extended_openai_conversation_responses.tool_exchange import (
+        TimingIntent,
+        _legacy_timing_intent,
+    )
+
+    spec = {
+        "parameters": {
+            "properties": {
+                "delay": {
+                    "type": "object",
+                    "properties": {"seconds": {"type": "integer"}},
+                }
+            }
+        }
+    }
+    assert _legacy_timing_intent(spec, {"delay": delay}) == TimingIntent.DELAY
+    assert (
+        _legacy_timing_intent(spec, {"delay": {"seconds": 0}}) == TimingIntent.IMMEDIATE
+    )

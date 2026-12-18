@@ -73,6 +73,24 @@ def test_free_text_captures_are_multiword_and_deterministic() -> None:
     }
 
 
+@pytest.mark.parametrize("pattern,request_text,expected", [
+    ("announce [in {room=kitchen|office}] {message}", "announce in Kitchen Dinner is ready", {"room":"Kitchen","message":"Dinner is ready"}),
+    ("announce [in {room=home|home office}] {message}", "announce in Home Office Hello", {"room":"Home Office","message":"Hello"}),
+    ("announce [in {room=kitchen|office}] {message}", "announce Dinner is ready", {"room":"","message":"Dinner is ready"}),
+    ("add [{count=1..20}] {item}", "add 3 apples", {"count":"3","item":"apples"}),
+    ("add [{count=1..20}] {item}", "add 25 apples", {"count":"","item":"25 apples"}),
+    ("add [{count=1..20}] {item}", "add apples", {"count":"","item":"apples"}),
+    ("add [{count=1..20}] {item}", "add 3", {"count":"","item":"3"}),
+])
+def test_free_text_does_not_swallow_optional_fields(pattern, request_text, expected):
+    result = compile_sentence_pattern(pattern).match(request_text)
+    assert result is not None
+    assert result.captures == expected
+    assert {key: request_text[start:end] for key, (start, end) in result.capture_spans.items()} == {
+        key: value for key, value in expected.items() if value
+    }
+
+
 def test_constrained_and_numeric_captures() -> None:
     """Constrained values and integer ranges should validate while capturing."""
     room = compile_sentence_pattern("set {room=kitchen|bedroom|home office} mode")
@@ -621,3 +639,12 @@ def test_sentence_ending_keeps_optional_suffixes_and_real_capture_punctuation():
     assert compile_sentence_pattern("add {item}").match("add .").captures == {
         "item": "."
     }
+
+
+def test_escaped_space_before_optional_punctuation_keeps_capture_boundaries():
+    rule = compile_sentence_pattern(r"send\  {message} [!]")
+    assert rule.match("send dinner is ready !").captures == {
+        "message": "dinner is ready"
+    }
+    assert rule.match("send dinner is ready").captures == {"message": "dinner is ready"}
+    assert rule.match("send") is None

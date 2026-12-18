@@ -248,3 +248,26 @@ def test_recovery_retires_only_unlocked_empty_download_record(tmp_path):
     recover_transactions(root, tmp_path / "installed")
     assert not record.exists()
     assert payload.read_text() == "unverified"
+
+
+def test_interrupted_first_install_retires_staging_without_publishing(tmp_path):
+    root, installed = tmp_path / ".staging", tmp_path / "installed"
+    staged = root / "candidate"
+    staged.mkdir(parents=True)
+    (staged / "SKILL.md").write_text("candidate")
+    target = installed / "owned"
+    journal = write_legacy_transaction(
+        root, target, root / f"owned.backup-{'a' * 32}", staged
+    )
+    recover_transaction(journal, installed)
+    assert not journal.exists()
+    assert not staged.exists()
+    assert not target.exists()
+
+
+def test_download_journal_without_remaining_files_is_retired(tmp_path):
+    root = tmp_path / ".staging"
+    directory, record = _legacy_download(root)
+    directory.rmdir()
+    recover_transactions(root, tmp_path / "installed")
+    assert not record.exists()

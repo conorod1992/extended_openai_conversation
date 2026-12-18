@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import b64decode
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from importlib.metadata import version
 import inspect
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -19,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 from time import monotonic
+from traceback import extract_tb
 from typing import Any
 from uuid import uuid4
 
@@ -36,6 +39,7 @@ _CHILD_ENV = "LIVE_OPENAI_E2E_CHILD"
 _CONFIG_DIR_ENV = "LIVE_OPENAI_E2E_CONFIG_DIR"
 _MODEL_ENV = "LIVE_OPENAI_E2E_MODEL"
 _PROFILE_ENV = "LIVE_OPENAI_E2E_PROFILE"
+_CAMERA_PROFILE = "camera"
 _API_KEY_ENV = "OPENAI_API_KEY"
 _REPORT_ENV = "LIVE_OPENAI_E2E_REPORT"
 _SHA_ENV = "LIVE_OPENAI_E2E_CHECKOUT_SHA"
@@ -302,7 +306,11 @@ def _function_tool(
 
 
 async def _configure_agent(
-    hass: Any, entry: Any, *, cache_namespace: str | None = None
+    hass: Any,
+    entry: Any,
+    *,
+    cache_namespace: str | None = None,
+    camera_turn: bool = False,
 ) -> tuple[Any, str]:
     from custom_components.extended_openai_conversation_responses import (
         agent_config,
@@ -362,6 +370,20 @@ async def _configure_agent(
             "Keep final answers concise and preserve acceptance markers exactly."
         ),
     }
+    if camera_turn:
+        updates.update(
+            {
+                const.CONF_CAMERA_INSPECTION: True,
+                const.CONF_KNOWLEDGE_ENABLED: False,
+                const.CONF_MEMORY_MODE: const.MEMORY_MODE_OFF,
+                const.CONF_WEB_SEARCH: False,
+                const.CONF_PROMPT: (
+                    "You are a Home Assistant voice assistant. Use the camera inspection "
+                    "tool when the user asks what is visible at a named camera location. "
+                    "Keep your answer concise and preserve visible codes exactly."
+                ),
+            }
+        )
     if cache_namespace is not None:
         # A literal prompt goes through production rendering and key generation.
         # The fixture records bring the prefix past the provider's 1,024-token floor.
@@ -402,7 +424,9 @@ async def _configure_agent(
     return agent, effort
 
 
-async def _converse(hass: Any, trace: ProviderTrace, user_id: str, text: str) -> str:
+async def _converse(
+    hass: Any, trace: ProviderTrace, user_id: str | None, text: str
+) -> str:
     from homeassistant.components import conversation
     from homeassistant.core import Context
 
@@ -421,6 +445,304 @@ async def _converse(hass: Any, trace: ProviderTrace, user_id: str, text: str) ->
     speech = result.response.as_dict().get("speech", {}).get("plain", {}).get("speech")
     _require(isinstance(speech, str) and speech.strip(), "Missing final answer")
     return speech
+
+
+def _encode_camera_stream(frame: bytes, path: Path) -> None:
+    import av
+    from PIL import Image
+
+    with Image.open(BytesIO(frame)) as image, av.open(str(path), mode="w") as video:
+        stream = video.add_stream("libx264", rate=8)
+        stream.width, stream.height = image.size
+        stream.pix_fmt = "yuv420p"
+        stream.options = {"g": "8", "tune": "zerolatency"}
+        for _ in range(24):
+            for packet in stream.encode(av.VideoFrame.from_image(image)):
+                video.mux(packet)
+        for packet in stream.encode():
+            video.mux(packet)
+
+
+async def _unsigned_assist_intent(hass: Any, agent: Any, text: str) -> str:
+    """Run Core's Assist intent stage on a synthetic, unauthenticated transcript."""
+    from homeassistant.components.assist_pipeline.pipeline import (
+        PipelineEventType,
+        PipelineInput,
+        PipelineRun,
+        PipelineStage,
+        async_get_pipeline,
+    )
+    from homeassistant.core import Context
+    from homeassistant.helpers import chat_session
+
+    events = []
+    session_options = (
+        {"context": None}
+        if "context"
+        in inspect.signature(chat_session.async_get_chat_session).parameters
+        else {}
+    )
+    with chat_session.async_get_chat_session(hass, **session_options) as session:
+        run = PipelineRun(
+            hass=hass,
+            context=Context(),
+            pipeline=replace(
+                async_get_pipeline(hass),
+                conversation_engine=agent.entity_id,
+                conversation_language="en",
+                prefer_local_intents=False,
+            ),
+            start_stage=PipelineStage.INTENT,
+            end_stage=PipelineStage.INTENT,
+            event_callback=events.append,
+        )
+        await PipelineInput(run=run, session=session, intent_input=text).execute(
+            validate=True
+        )
+    _require(
+        not any(event.type == PipelineEventType.ERROR for event in events),
+        "Assist intent pipeline returned an error",
+    )
+    (end,) = [event for event in events if event.type == PipelineEventType.INTENT_END]
+    return end.data["intent_output"]["response"]["speech"]["plain"]["speech"]
+
+
+async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
+    """Use Core's native and stream-backed snapshot paths with synthetic media."""
+    from ci.probe_camera_continuation import synthetic_frame
+    from custom_components.extended_openai_conversation_responses.camera_inspection import (
+        CAMERA_TOOL,
+    )
+    from custom_components.extended_openai_conversation_responses.debug import (
+        get_debug_manager,
+    )
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+    from homeassistant.components import camera
+    from homeassistant.components.homeassistant.exposed_entities import (
+        async_expose_entity,
+        async_should_expose,
+    )
+
+    class FixtureCamera(camera.Camera):
+        _attr_should_poll = False
+
+        def __init__(self, name: str, jpeg: bytes, stream_url: str | None) -> None:
+            super().__init__()
+            self._attr_name = name
+            self._attr_unique_id = name
+            self._attr_supported_features = (
+                camera.CameraEntityFeature.STREAM
+                if stream_url
+                else camera.CameraEntityFeature(0)
+            )
+            self.jpeg = jpeg
+            self.stream_url = stream_url
+            self.native_fetches = 0
+
+        @property
+        def use_stream_for_stills(self) -> bool:
+            return self.stream_url is not None
+
+        async def async_camera_image(self, width=None, height=None):
+            self.native_fetches += 1
+            return self.jpeg
+
+        async def stream_source(self):
+            return self.stream_url
+
+    user = await hass.auth.async_create_user(
+        "Live synthetic camera tester", group_ids=[GROUP_ID_ADMIN]
+    )
+    debug = get_debug_manager(hass, agent.entry.entry_id, agent.subentry.subentry_id)
+    debug.configure(enabled=True, capture_camera_frames=True)
+    outcomes = {}
+    for location, stream_backed in (("Front Door", False), ("Side Door", True)):
+        marker = uuid4().hex[:5].upper()
+        frame = synthetic_frame(marker)
+        stream_path = None
+        stream_url = None
+        if stream_backed:
+            stream_path = Path(hass.config.path("synthetic-camera-fixture.mp4"))
+            await hass.async_add_executor_job(_encode_camera_stream, frame, stream_path)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reservation:
+                reservation.bind(("127.0.0.1", 0))
+                stream_url = f"udp://127.0.0.1:{reservation.getsockname()[1]}"
+        fixture = FixtureCamera(f"{location} Camera", frame, stream_url)
+        await hass.data[camera.DATA_COMPONENT].async_add_entities([fixture])
+        await hass.async_block_till_done()
+        async_expose_entity(hass, "conversation", fixture.entity_id, True)
+        await hass.async_block_till_done()
+        trace = ProviderTrace(agent)
+        measurements: dict[str, Any] = {
+            "source": "synthetic stream" if stream_backed else "synthetic native",
+            "caller": "unsigned Assist intent pipeline"
+            if stream_backed
+            else "signed in",
+        }
+        captures_before = {run["debug_id"] for run in debug.summaries()}
+        publisher = None
+        try:
+            state = hass.states.get(fixture.entity_id)
+            measurements.update(
+                ha_entity_state=state.state if state else None,
+                assist_exposed=async_should_expose(
+                    hass, "conversation", fixture.entity_id
+                ),
+                ha_user_can_read=user.permissions.check_entity(
+                    fixture.entity_id, "read"
+                ),
+            )
+            registered = camera.get_camera_from_entity_id(hass, fixture.entity_id)
+            _require(
+                registered is fixture and fixture.available,
+                "Fixture camera is unavailable",
+            )
+            if stream_backed:
+                # The public camera helper can return immediately before a cold
+                # stream has a keyframe. Simulate a continuous, already-running
+                # camera with a loopback-only publisher and HA's real decoder.
+                publisher = await asyncio.create_subprocess_exec(
+                    "ffmpeg",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-stream_loop",
+                    "-1",
+                    "-re",
+                    "-i",
+                    str(stream_path),
+                    "-c:v",
+                    "copy",
+                    "-f",
+                    "mpegts",
+                    f"{stream_url}?pkt_size=1316",
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                stream = await fixture.async_create_stream()
+                _require(stream is not None, "Could not create fixture stream")
+                async with asyncio.timeout(12):
+                    warm_frame = await stream.async_get_image(
+                        wait_for_next_keyframe=True
+                    )
+                _require(bool(warm_frame), "Could not warm the fixture stream")
+                measurements["stream_warmed"] = True
+            with trace.installed():
+                started = monotonic()
+                question = (
+                    f"Is there a parcel at the {location}? "
+                    "If you can read its label, include the five-character code."
+                )
+                speech = (
+                    await _unsigned_assist_intent(hass, agent, question)
+                    if stream_backed
+                    else await _converse(hass, trace, user.id, question)
+                )
+                turn_ms = round((monotonic() - started) * 1000)
+            measurements["duration_ms"] = turn_ms
+            _require(bool(trace.requests), "No provider request")
+            choices = next(
+                (
+                    tool
+                    for tool in trace.requests[0].get("tools", [])
+                    if tool.get("name") == CAMERA_TOOL
+                ),
+                None,
+            )
+            _require(choices is not None, "Camera tool was not advertised")
+            measurements["offered_cameras"] = choices["parameters"]["properties"][
+                "entity_id"
+            ]["enum"]
+            _require(
+                len(trace.requests) == 2,
+                "Expected two provider calls in one conversation turn",
+            )
+            final = trace.requests[-1]
+            _require(
+                not final.get("tools") and not trace.dispatches,
+                "Camera answer had executable tools",
+            )
+            calls = [item for item in final["input"] if item.get("name") == CAMERA_TOOL]
+            _require(len(calls) == 1, "Provider did not select one camera")
+            (call,) = calls
+            (result,) = [
+                item
+                for item in final["input"]
+                if item.get("type") == "function_call_output"
+                and item["call_id"] == call["call_id"]
+            ]
+            _require(
+                isinstance(result["output"], list),
+                "Camera tool returned a text-only receipt",
+            )
+            (image,) = [
+                part for part in result["output"] if part["type"] == "input_image"
+            ]
+            prepared = b64decode(image["image_url"].split(",", 1)[1], validate=True)
+            capture = debug.get_capture(debug.summaries()[0]["debug_id"])
+            _require(
+                capture.camera_frame is not None
+                and capture.camera_frame.data == prepared,
+                "Debug JPEG differs from outbound bytes",
+            )
+            _require(
+                fixture.native_fetches == int(not stream_backed),
+                "Unexpected still path",
+            )
+            _require(
+                not stream_backed or fixture.stream is not None,
+                "Core never created a camera stream",
+            )
+            _require(
+                image["image_url"] not in json.dumps(capture.as_dict()),
+                "Camera image leaked into generic Request Debugging",
+            )
+            _require(
+                marker in speech.upper(), "Answer did not read the image-only code"
+            )
+            outcomes[location] = {
+                **measurements,
+                "status": "success",
+                "provider_continuation_ms": capture.provider_requests[-1].duration_ms,
+            }
+        except Exception as error:
+            outcomes[location] = {
+                **measurements,
+                "status": "failed",
+                "detail": str(error)
+                if isinstance(error, JourneyFailure)
+                else type(error).__name__,
+                "provider_failure_type": trace.failure_type,
+                "provider_calls": len(trace.requests),
+                "error_site": [
+                    f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
+                    for frame in extract_tb(error.__traceback__)[-4:]
+                ],
+            }
+        finally:
+            if fixture.stream is not None:
+                await fixture.stream.stop()
+            if publisher is not None and publisher.returncode is None:
+                publisher.terminate()
+                try:
+                    await asyncio.wait_for(publisher.wait(), timeout=5)
+                except TimeoutError:
+                    publisher.kill()
+                    await publisher.wait()
+        captures = debug.summaries()
+        if (
+            captures
+            and captures[0]["debug_id"] not in captures_before
+            and (latest := debug.get_capture(captures[0]["debug_id"]))
+        ):
+            outcomes[location]["camera_diagnostics"] = [
+                phase
+                for phase in latest.timeline
+                if phase["phase"].startswith("camera_")
+            ]
+        outcomes[location]["native_fetches"] = fixture.native_fetches
+        outcomes[location]["stream_created"] = fixture.stream is not None
+    return outcomes
 
 
 def _result_value(payload: Any) -> Any:
@@ -816,15 +1138,27 @@ async def _child_main() -> dict[str, Any]:
         await hass.async_start()
         try:
             entry = await _create_entry(hass)
-            agent, effort = await _configure_agent(hass, entry)
+            camera_turn = os.environ.get(_PROFILE_ENV) == _CAMERA_PROFILE
+            agent, effort = await _configure_agent(hass, entry, camera_turn=camera_turn)
             _require(
                 Path(inspect.getfile(type(agent)))
                 .resolve()
                 .is_relative_to(config_dir / "custom_components" / DOMAIN),
                 "Home Assistant did not load the archived candidate component",
             )
-            user_id, marker, source_id = await _seed_journeys(hass, agent)
             report["reasoning_effort"] = effort
+            if camera_turn:
+                report["journeys"] = await _camera_journeys(hass, agent)
+                report["status"] = (
+                    "success"
+                    if all(
+                        journey["status"] == "success"
+                        for journey in report["journeys"].values()
+                    )
+                    else "failed"
+                )
+                return report
+            user_id, marker, source_id = await _seed_journeys(hass, agent)
             journeys = {
                 "device_state": (_journey_device, (user_id,)),
                 "function_tool": (_journey_tool_continuation, (user_id,)),
@@ -867,7 +1201,12 @@ def _write_configuration(config_dir: Path) -> None:
     (config_dir / "configuration.yaml").write_text(
         "homeassistant:\n  name: Live OpenAI End-to-End\n"
         f"http:\n  server_host: 127.0.0.1\n  server_port: {port}\n"
-        "recorder:\n",
+        "recorder:\n"
+        + (
+            "camera:\nstream:\n"
+            if os.environ.get(_PROFILE_ENV) == _CAMERA_PROFILE
+            else ""
+        ),
         encoding="utf-8",
     )
 

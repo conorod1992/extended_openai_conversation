@@ -13,6 +13,7 @@ from homeassistant.components import conversation
 
 from .assistant_response import classify_provider_output
 from .model_tool_results import model_tool_result_data
+from .native_read_scope import history_entities
 
 HistoryEstimator = Callable[[list[conversation.Content]], int]
 MAX_LOCAL_HISTORY_TURNS = 50
@@ -50,8 +51,11 @@ def replace_chat_log_content(
     chat_log: conversation.ChatLog, replacement: list[conversation.Content]
 ) -> bool:
     """Publish history changes without moving Core's current-turn trace boundary."""
-    turn_start = getattr(chat_log, "turn_start", None)
-    if isinstance(turn_start, int) and 0 <= turn_start < len(chat_log.content):
+    if (
+        hasattr(chat_log, "turn_start")
+        and isinstance(turn_start := chat_log.turn_start, int)
+        and 0 <= turn_start < len(chat_log.content)
+    ):
         current = chat_log.content[turn_start]
         if isinstance(current, conversation.UserContent):
             # The same text can occur in several turns. Find the actual item
@@ -238,7 +242,11 @@ def history_as_summary_text(items: list[conversation.Content]) -> str:
                 f"assistant tool call {tool_call.tool_name}: "
                 f"{json.dumps(tool_call.tool_args, ensure_ascii=False)}"
             )
-        if isinstance(item, conversation.ToolResultContent):
+        # A deferred summary has no live caller to reauthorize raw Recorder
+        # evidence. The user's question and the spoken answer remain available.
+        if isinstance(item, conversation.ToolResultContent) and not history_entities(
+            item
+        ):
             lines.append(
                 f"tool result {item.tool_name}: "
                 f"{json.dumps(model_tool_result_data(item), ensure_ascii=False, default=str)}"

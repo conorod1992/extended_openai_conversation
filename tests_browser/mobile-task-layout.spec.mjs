@@ -49,6 +49,38 @@ test("mobile Broadcast has an addressable composer that retains the draft throug
   await expectHarnessClean(page, diagnostics);
 });
 
+test("HA fragment navigation opens and closes mobile Broadcast without replacing the draft", async ({page}) => {
+  const diagnostics = trackPageErrors(page);
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(fixtureUrl("overview", "&broadcast_ready=1&bundle=1"));
+  const panel = page.locator(panelTag);
+  const shortcut = panel.locator(".broadcast-shortcut");
+  await page.evaluate(() => {
+    document.addEventListener("click", event => {
+      const link = event.composedPath().find(node => node.matches?.(".broadcast-shortcut,.broadcast-back"));
+      if (!link) return;
+      event.preventDefault();
+      history.pushState(null, "", link.href);
+      window.dispatchEvent(new CustomEvent("location-changed"));
+    }, true);
+  });
+  await shortcut.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("heading", {name:"Broadcast",level:1})).toBeFocused();
+  const message = panel.locator("#broadcast-message");
+  await message.fill("Keep this draft");
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("location-changed")));
+  await expect(message).toBeFocused();
+  await panel.locator(".broadcast-back").click();
+  await expect(shortcut).toBeFocused();
+  await expect(message).toBeHidden();
+  await page.goBack();
+  await expect(message).toBeVisible();
+  await expect(message).toHaveValue("Keep this draft");
+  expect(await page.evaluate(() => browserHarness.calls.filter(call => call.action === "send"))).toEqual([]);
+  await expectHarnessClean(page, diagnostics);
+});
+
 test("a direct Broadcast fragment shows the composer on first entry", async ({page}) => {
   await page.setViewportSize({width:320,height:780});
   await page.goto(fixtureUrl("overview", "&broadcast_ready=1#broadcast"));

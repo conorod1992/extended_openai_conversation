@@ -87,6 +87,10 @@ def _stored_provider_ids(hass: Any) -> set[str]:
     return result
 
 
+class _RepairCleanupDeferred(Exception):
+    """Keep the deleted owner discoverable until its Repairs can be removed."""
+
+
 class _ProviderCleanupDeferred(Exception):
     """Shared provider recovery must finish before the owner's journal is erased."""
 
@@ -208,10 +212,17 @@ async def async_delete_agent_data(hass: Any, entry_id: str, subentry_id: str) ->
                 hass.data.get(f"{DOMAIN}.{suffix}", {}).pop(key, None)
             if owners.get(entry_id) == subentry_id:
                 owners.pop(entry_id)
-            remove_retirement_issue(hass, entry_id=entry_id, subentry_id=subentry_id)
             from .storage_repairs import remove_storage_repairs
 
-            remove_storage_repairs(hass, entry_id, subentry_id)
+            try:
+                remove_retirement_issue(
+                    hass, entry_id=entry_id, subentry_id=subentry_id
+                )
+                remove_storage_repairs(hass, entry_id, subentry_id)
+            except Exception as err:
+                # The private files may already be gone. Keep this identity in
+                # the regular retry sweep without skipping sibling deletions.
+                raise _RepairCleanupDeferred(type(err).__name__) from err
             gate.deleted = True
 
     await _async_run_exclusive_operation(gate, remove)
@@ -222,6 +233,8 @@ async def _async_delete_discovered_agent(
 ) -> bool:
     try:
         await async_delete_agent_data(hass, entry_id, subentry_id)
+    except _RepairCleanupDeferred as err:
+        _LOGGER.warning("Deleted assistant Repairs cleanup deferred (%s)", err)
     except _ProviderCleanupDeferred as err:
         _LOGGER.warning(
             "Private agent data cleanup deferred until shared provider recovery completes (%s)",
@@ -269,6 +282,7 @@ async def async_delete_removed_subentries(hass: Any, entry: Any) -> None:
 async def async_reconcile_agent_storage(hass: Any) -> None:
     """Reconcile disabled parents too, before recovery and delayed work starts."""
     from .delayed_tools import async_prune_orphaned_delayed_calls
+    from .storage_repairs import remove_orphaned_assistant_repairs
 
     entries = list(hass.config_entries.async_entries(DOMAIN))
     for entry in entries:
@@ -286,6 +300,7 @@ async def async_reconcile_agent_storage(hass: Any) -> None:
             hass, SimpleNamespace(entry_id=entry_id, subentries={})
         )
     await async_prune_orphaned_delayed_calls(hass)
+    remove_orphaned_assistant_repairs(hass, hass.data.get(KNOWN_AGENTS, {}))
 
 
 async def async_delete_entry_data(hass: Any, entry: Any) -> None:

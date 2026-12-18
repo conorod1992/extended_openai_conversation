@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -60,6 +61,21 @@ test("every manifest import and emitted file resolves", () => {
   }
 });
 
+
+test("open 7.0.0 editors can still import their original re-export modules", () => {
+  // Preserve the exact bytes of the published hashed URLs. They are only
+  // for documents with the 7.0.0 route already loaded, never the new graph.
+  const graph = new Set(Object.values(manifest).map(entry => entry.file));
+  for (const [file, digest] of Object.entries({
+    "agent-config-tools-base---DqoxPC.js": "cce6ef6fe7c958c3cf621580ec3db977135048b29cf8d1aaa9cdea8e6a6387de",
+    "tool-yaml-editor-adapter-tDggORW8.js": "e18ecaf47aa3fcfa5d9676c8065690d0c2326897cf1d6d0519c796915a5a5d8d",
+    "management-temporary-memory-BwrpW7Yh.js": "8f89c37ef5e10b1233caa0bc8c3af20e97f05260abd56e9ed2acc1f8efb4c108",
+  })) {
+    assert.ok(!graph.has(`assets/${file}`));
+    const bytes = fs.readFileSync(path.join(DIST, "assets", file));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), digest, file);
+  }
+});
 
 test("every served JavaScript and stylesheet has a matching compressed asset", () => {
   const assets = path.join(DIST, "assets");

@@ -182,3 +182,23 @@ def test_large_array_builds_plan_once(monkeypatch):
     result = _omit_optional_nulls(data, schema)
     assert result == [{"kind": "note", "nullable": None}] * 1000
     assert len(calls) < 20
+
+
+def test_boolean_schema_references_preserve_valid_nulls_and_caller_rejections():
+    """A boolean target has no child fields to rewrite."""
+    schema = {
+        "type": "object",
+        "$defs": {"free": True, "forbidden": False},
+        "properties": {
+            "keep": {"$ref": "#/$defs/free"},
+            "omit": {"$ref": "#/$defs/forbidden"},
+        },
+    }
+    structure = _caller_structure(schema)
+    assert parse_ai_task_structured_response(
+        '{"keep":null,"omit":null}', structure, original_schema=schema
+    ) == {"keep": None}
+    with pytest.raises(HomeAssistantError, match="does not match"):
+        parse_ai_task_structured_response(
+            '{"omit":"unexpected"}', structure, original_schema=schema
+        )

@@ -65,7 +65,9 @@ async def test_legacy_partial_rows_keep_canonical_dates_and_management_sentinels
     await manager.async_initialize()
     assert manager.daily_available
     assert manager.month_summary("0001-01")["total_tokens"] == 7
-    page = await usage_daily_page(manager, start_date="0000-01-01", end_date="9999-12-31")
+    page = await usage_daily_page(
+        manager, start_date="0000-01-01", end_date="9999-12-31"
+    )
     assert [row["date"] for row in page["days"]] == [day]
     with pytest.raises(HomeAssistantError, match="start date"):
         await usage_daily_page(manager, start_date="2026-W01-1", end_date="9999-12-31")
@@ -149,10 +151,16 @@ def test_usage_optional_count_capture_does_not_invoke_unbounded_fallback():
 
 
 @pytest.mark.parametrize("legacy_growth", [-1, 4])
-async def test_provider_detail_budget_preserves_history_and_standard_measurements(legacy_growth):
+async def test_provider_detail_budget_preserves_history_and_standard_measurements(
+    legacy_growth,
+):
     maximum = usage.MAX_LIFETIME_PROVIDER_USAGE_DETAIL_FIELDS
     stored = {f"input_provider_{index}": 1 for index in range(maximum + legacy_growth)}
-    mirror, days, details = FakeStorage({"details": stored}), FakeStorage(), FakeStorage()
+    mirror, days, details = (
+        FakeStorage({"details": stored}),
+        FakeStorage(),
+        FakeStorage(),
+    )
     manager = usage.UsageManager(mirror, days, details)
     await manager.async_initialize()
     await manager.async_record_request(
@@ -178,7 +186,10 @@ async def test_provider_detail_budget_preserves_history_and_standard_measurement
     assert usage_summary(manager)["lifetime"]["details_meta"]["collection_omitted"]
     request = usage_requests_page(manager, None)["requests"][0]
     assert request["details"]["input_audio_tokens"] == 17
-    assert request["details_meta"]["has_more"] and request["details_meta"]["collection_omitted"]
+    assert (
+        request["details_meta"]["has_more"]
+        and request["details_meta"]["collection_omitted"]
+    )
     assert usage.OMITTED_PROVIDER_USAGE_DETAILS not in request["details"]
     exported = await manager.async_backup_data()
     restored_totals, *_ = usage.UsageManager.validate_backup_data(exported, "updated")
@@ -328,21 +339,28 @@ async def test_usage_store_delayed_write_failure_is_best_effort(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("owned_payload", [False, True])
 async def test_usage_store_explicit_write_handler_failure_is_not_swallowed(
-    hass, monkeypatch
+    hass, monkeypatch, owned_payload
 ) -> None:
+    parent_write = AsyncMock(side_effect=OSError("disk full"))
     monkeypatch.setattr(
         usage.PropagatingWriteStore,
         "_async_handle_write_data",
-        AsyncMock(side_effect=OSError("disk full")),
+        parent_write,
     )
     store = usage._UsageStore(hass, 1, "coverage.usage")
     token = usage._EXPLICIT_USAGE_SAVE.set(True)
+    payload = {"data": {"generation": 1}}
+    args = (payload,) if owned_payload else ()
     try:
         with pytest.raises(OSError, match="disk full"):
-            await store._async_handle_write_data()
+            await store._async_handle_write_data(*args)
     finally:
         usage._EXPLICIT_USAGE_SAVE.reset(token)
+    parent_write.assert_awaited_once_with(*args)
+    if owned_payload:
+        assert parent_write.await_args.args[0] is payload
 
 
 @pytest.mark.asyncio
@@ -351,3 +369,89 @@ async def test_volatile_usage_storage_is_noop() -> None:
 
     assert await store.async_load() is None
     assert await store.async_save({"ignored": True}) is None
+
+
+async def test_damaged_mirror_never_replaces_daily_accounting_or_schedules_retry():
+    from unittest.mock import Mock
+
+    legacy = FakeStorage()
+    daily = FakeStorage()
+    manager = usage.UsageManager(legacy, daily)
+    await manager.async_initialize()
+    legacy.async_delay_save = Mock()
+    daily.async_delay_save = Mock()
+    manager._mirror_needs_repair = True
+    assert await manager._schedule_aggregate_snapshots()
+    daily.async_delay_save.assert_called_once()
+    legacy.async_delay_save.assert_not_called()
+    manager._mark_checkpoint_failed("mirror")
+    assert not manager._can_retry_checkpoint("mirror")
+    assert manager._checkpoint_retry_handle is None
+    await manager._async_verify_legacy_mirror()
+    assert not legacy.save_calls
+
+
+async def test_checkpoint_notifications_only_on_status_transitions(monkeypatch):
+    from unittest.mock import Mock
+
+    manager = usage.UsageManager(FakeStorage())
+    await manager.async_initialize()
+    notify = Mock()
+    monkeypatch.setattr(manager, "_notify", notify)
+    try:
+        manager._report_routine_checkpoint("aggregate", False)
+        manager._report_routine_checkpoint("aggregate", False)
+        notify.assert_called_once()
+        manager._report_routine_checkpoint("aggregate", True)
+        assert notify.call_count == 2
+        assert not manager._checkpoint_failures
+    finally:
+        manager._cancel_checkpoint_retry()
+
+
+@pytest.mark.parametrize("volatile", [True, False])
+async def test_checkpoint_error_is_retryable_only_for_durable_storage(volatile):
+    manager = usage.UsageManager(
+        usage._VolatileUsageStorage() if volatile else FakeStorage()
+    )
+    await manager.async_initialize()
+    save = AsyncMock(side_effect=OSError("unavailable"))
+    try:
+        await manager._async_save_safely("request aggregates", save)
+        save.assert_awaited_once()
+        assert ("aggregate" in manager._checkpoint_failures) is not volatile
+    finally:
+        manager._cancel_checkpoint_retry()
+
+
+async def test_prune_retry_cannot_duplicate_or_restart_during_shutdown():
+    manager = usage.UsageManager(FakeStorage())
+    await manager.async_initialize()
+    try:
+        manager._schedule_prune_retry()
+        first = manager._prune_retry_handle
+        assert first is not None
+        manager._schedule_prune_retry()
+        assert manager._prune_retry_handle is first
+    finally:
+        manager._cancel_prune_retry()
+    await manager.async_shutdown()
+    manager._schedule_prune_retry()
+    assert manager._prune_retry_handle is None
+
+
+async def test_local_run_count_does_not_cache_a_replaced_snapshot(monkeypatch):
+    manager = usage.UsageManager(FakeStorage(), run_retention_days=None)
+    await manager.async_initialize()
+    local = SimpleNamespace(request_count=0, accounting_date="2026-01-03")
+    manager.runs = [local]
+    count = usage._count_local_runs
+
+    def replace_before_return(*args):
+        manager.runs = [SimpleNamespace(request_count=1)]
+        return count(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(usage, "_count_local_runs", replace_before_return)
+        assert await manager.async_count_local_runs("2026-01-01", "2026-01-31") == 1
+    assert await manager.async_count_local_runs("2026-01-01", "2026-01-31") == 0

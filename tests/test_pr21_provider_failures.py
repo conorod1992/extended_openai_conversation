@@ -69,16 +69,26 @@ def test_provider_metadata_is_bounded_and_body_free() -> None:
     assert "secret" not in str(metadata)
 
 
-async def test_config_and_reauth_use_same_provider_classification() -> None:
-    error = _status_error(RateLimitError, 429)
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("provider_code", "provider_rate_limited"),
+        ("insufficient_quota", "insufficient_quota"),
+        ("billing_hard_limit_reached", "insufficient_quota"),
+    ],
+)
+async def test_config_and_reauth_use_same_provider_classification(code, expected) -> None:
+    error = _status_error(RateLimitError, 429, code=code)
     flow = SimpleNamespace(
         hass=MagicMock(),
-        _reauth_entry=SimpleNamespace(data={CONF_API_KEY: "old"}),
+        _reauth_entry=SimpleNamespace(entry_id="entry", data={CONF_API_KEY: "old"}),
+        _reauth_data={CONF_API_KEY: "old"},
         async_show_form=MagicMock(side_effect=lambda **kwargs: kwargs),
         async_create_entry=MagicMock(),
         async_update_reload_and_abort=MagicMock(),
         add_suggested_values_to_schema=lambda schema, values: ExtendedOpenAIConversationConfigFlow.add_suggested_values_to_schema(flow, schema, values),
     )
+    flow.hass.config_entries.async_get_entry.return_value = flow._reauth_entry
     with patch(
         "custom_components.extended_openai_conversation_responses.config_flow.validate_input",
         AsyncMock(side_effect=error),
@@ -89,8 +99,9 @@ async def test_config_and_reauth_use_same_provider_classification() -> None:
         reauth = await ExtendedOpenAIConversationConfigFlow.async_step_reauth_confirm(
             flow, {CONF_API_KEY: "replacement"}
         )
-    assert initial["errors"]["base"] == "provider_rate_limited"
-    assert reauth["errors"]["base"] == "provider_rate_limited"
+    assert initial["errors"]["base"] == expected
+    assert reauth["errors"]["base"] == expected
+    flow.hass.config_entries.async_update_entry.assert_not_called()
 
 
 class FakeStream:

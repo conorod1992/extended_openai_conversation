@@ -415,10 +415,14 @@ jobs:
             tests_real_ha/test_backup_restore_atomicity.py \
             tests_real_ha/test_backup_restore_delayed_tool_collision.py \
             tests_real_ha/test_backup_restore_live_runtime_refresh.py \
+            tests_real_ha/test_composite_scheduling.py \
             tests_real_ha/test_config_flow_lifecycle_contracts.py \
+            tests_real_ha/test_configuration_preview_validation.py \
             tests_real_ha/test_conversation_contract_remediation.py \
             tests_real_ha/test_delayed_tool_due_reauthorization.py \
             tests_real_ha/test_entry_point_contract_matrix.py \
+            tests_real_ha/test_exact_action_timing.py \
+            tests_real_ha/test_timing_projection.py \
             tests_real_ha/test_execution_result_lifecycle_contracts.py \
             tests_real_ha/test_followup_audit_contracts.py \
             tests_real_ha/test_guest_admission_failure.py \
@@ -428,9 +432,11 @@ jobs:
             tests_real_ha/test_knowledge_provider_wire_e2e.py \
             tests_real_ha/test_live_config_mutation_semantics.py \
             tests_real_ha/test_local_intent_exclusions.py \
+            tests_real_ha/test_satellite_repeat.py \
             tests_real_ha/test_management_typed_yaml.py \
             tests_real_ha/test_memory_intent_provider_wire.py \
             tests_real_ha/test_model_catalog.py \
+            tests_real_ha/test_native_action_plan.py \
             tests_real_ha/test_native_yaml_management_acceptance.py \
             tests_real_ha/test_optional_startup_ownership.py \
             tests_real_ha/test_persistence_lifecycle_remediation.py \
@@ -447,8 +453,13 @@ jobs:
             tests_real_ha/test_request_rule_ha_compat_dataflow.py \
             tests_real_ha/test_request_rules_live_management.py \
             tests_real_ha/test_request_rules_script_semantics.py \
+            tests_real_ha/test_simple_request_rules.py \
+            tests_real_ha/test_storage_repairs.py \
+            tests_real_ha/test_assistant_response_preferences.py \
             tests_real_ha/test_review_followup_replays.py \
             tests_real_ha/test_scoped_configuration_writes.py \
+            tests_real_ha/test_recorder_pause_restart.py \
+            tests_real_ha/test_targeted_history_and_prompt.py \
             tests_real_ha/test_unreadable_restore_provider_scope.py \
             tests_real_ha/test_usage_period_statistics.py \
             tests_real_ha/test_usage_accounting_failure_recovery.py \
@@ -459,6 +470,26 @@ jobs:
             tests_real_ha/test_service_effect_identity.py \
             tests_real_ha/test_service_receipt_compatibility.py \
             tests_real_ha/test_service_target_exclusions.py \
+            tests_real_ha/test_scheduled_scope_review.py \
+            tests_real_ha/test_chat_reasoning_replay.py \
+            tests_real_ha/test_archive_partition_append.py \
+            tests_real_ha/test_persisted_startup_migration.py \
+            tests_real_ha/test_broadcast_registry_targets.py \
+            tests_real_ha/test_provider_wire_e2e.py \
+            tests_real_ha/test_scheduled_action_authorization_races.py \
+            tests_real_ha/test_startup_provider_outage.py \
+            tests_real_ha/test_config_flow.py \
+            tests_stress/test_active_ha_request_mutations.py \
+            tests_real_ha/test_cross_feature_acceptance.py \
+            tests_real_ha/test_native_target_disappearance.py \
+            tests_real_ha/test_populated_feature_assist_journey.py \
+            tests_real_ha/test_multilayer_authorization_conflict.py \
+            tests_real_ha/test_provider_protocol_outcomes.py \
+            tests_stress/test_backup_inventory.py \
+            tests_stress/test_generated_valid_states.py \
+            tests_stress/test_backup_fault_matrix.py::test_populated_export_mutate_restore_is_semantically_equal \
+            tests_stress/test_backup_transfer.py::test_setup_staging_failure_recovers_before_registered_backup_transfer \
+            tests_stress/test_os_storage_faults.py::test_usage_explicit_deletion_requires_real_durable_write \
             -n 4 \
             --dist=loadscope \
             -q \
@@ -469,6 +500,177 @@ jobs:
             --cov-report=xml \
             --cov-report=term-missing \
             --cov-report=html
+
+      # Use the same branch data as the overall floor. Each listed module
+      # has all statements and branches exercised by this stable HA suite.
+      - name: Check decision coverage
+        run: |
+          python -m coverage report --show-missing --fail-under=100 \
+            custom_components/extended_openai_conversation_responses/__init__.py \
+            custom_components/extended_openai_conversation_responses/action_timing.py \
+            custom_components/extended_openai_conversation_responses/agent_config.py \
+            custom_components/extended_openai_conversation_responses/agent_configuration.py \
+            custom_components/extended_openai_conversation_responses/agent_test.py \
+            custom_components/extended_openai_conversation_responses/ai_task.py \
+            custom_components/extended_openai_conversation_responses/assistant_response.py \
+            custom_components/extended_openai_conversation_responses/backup.py \
+            custom_components/extended_openai_conversation_responses/backup_input.py \
+            custom_components/extended_openai_conversation_responses/bounded_json.py \
+            custom_components/extended_openai_conversation_responses/broadcast_command.py \
+            custom_components/extended_openai_conversation_responses/broadcast_input.py \
+            custom_components/extended_openai_conversation_responses/built_in_functions.py \
+            custom_components/extended_openai_conversation_responses/camera_inspection.py \
+            custom_components/extended_openai_conversation_responses/capabilities.py \
+            custom_components/extended_openai_conversation_responses/chat_tool_calls.py \
+            custom_components/extended_openai_conversation_responses/completion_events.py \
+            custom_components/extended_openai_conversation_responses/composite_scheduling.py \
+            custom_components/extended_openai_conversation_responses/config_flow.py \
+            custom_components/extended_openai_conversation_responses/context.py \
+            custom_components/extended_openai_conversation_responses/context_summary.py \
+            custom_components/extended_openai_conversation_responses/context_summary_performance.py \
+            custom_components/extended_openai_conversation_responses/context_usage_hardening.py \
+            custom_components/extended_openai_conversation_responses/continuity.py \
+            custom_components/extended_openai_conversation_responses/conversation_id_ownership.py \
+            custom_components/extended_openai_conversation_responses/conversation_lifecycle.py \
+            custom_components/extended_openai_conversation_responses/conversation_requests.py \
+            custom_components/extended_openai_conversation_responses/debug_inspection.py \
+            custom_components/extended_openai_conversation_responses/debug_management_projection.py \
+            custom_components/extended_openai_conversation_responses/debug_stream_redaction.py \
+            custom_components/extended_openai_conversation_responses/debug_ui.py \
+            custom_components/extended_openai_conversation_responses/delayed_authorization.py \
+            custom_components/extended_openai_conversation_responses/diagnostics.py \
+            custom_components/extended_openai_conversation_responses/entity_context_cache.py \
+            custom_components/extended_openai_conversation_responses/exceptions.py \
+            custom_components/extended_openai_conversation_responses/execution_arguments.py \
+            custom_components/extended_openai_conversation_responses/execution_outcomes.py \
+            custom_components/extended_openai_conversation_responses/exposed_attributes.py \
+            custom_components/extended_openai_conversation_responses/feature_status.py \
+            custom_components/extended_openai_conversation_responses/frontend_assets.py \
+            custom_components/extended_openai_conversation_responses/function_call_budget.py \
+            custom_components/extended_openai_conversation_responses/function_configuration_mutations.py \
+            custom_components/extended_openai_conversation_responses/function_configuration_repair.py \
+            custom_components/extended_openai_conversation_responses/function_dependency_integrity.py \
+            custom_components/extended_openai_conversation_responses/function_execution.py \
+            custom_components/extended_openai_conversation_responses/function_groups.py \
+            custom_components/extended_openai_conversation_responses/function_reference_inspection.py \
+            custom_components/extended_openai_conversation_responses/function_tool_policy.py \
+            custom_components/extended_openai_conversation_responses/function_tool_quarantine.py \
+            custom_components/extended_openai_conversation_responses/function_tool_recovery.py \
+            custom_components/extended_openai_conversation_responses/function_tool_resolution.py \
+            custom_components/extended_openai_conversation_responses/function_yaml.py \
+            custom_components/extended_openai_conversation_responses/functions/__init__.py \
+            custom_components/extended_openai_conversation_responses/functions/base.py \
+            custom_components/extended_openai_conversation_responses/functions/composite.py \
+            custom_components/extended_openai_conversation_responses/functions/file.py \
+            custom_components/extended_openai_conversation_responses/functions/script.py \
+            custom_components/extended_openai_conversation_responses/functions/security.py \
+            custom_components/extended_openai_conversation_responses/functions/template.py \
+            custom_components/extended_openai_conversation_responses/functions/workspace.py \
+            custom_components/extended_openai_conversation_responses/global_runtime.py \
+            custom_components/extended_openai_conversation_responses/guest_function_tools.py \
+            custom_components/extended_openai_conversation_responses/ha_actions.py \
+            custom_components/extended_openai_conversation_responses/ha_chat_session_compat.py \
+            custom_components/extended_openai_conversation_responses/ha_llm_tools.py \
+            custom_components/extended_openai_conversation_responses/ha_permissions.py \
+            custom_components/extended_openai_conversation_responses/ha_service_compat.py \
+            custom_components/extended_openai_conversation_responses/ha_tool_result_compat.py \
+            custom_components/extended_openai_conversation_responses/helpers.py \
+            custom_components/extended_openai_conversation_responses/indirect_targets.py \
+            custom_components/extended_openai_conversation_responses/intercom_panel.py \
+            custom_components/extended_openai_conversation_responses/intercom_permissions.py \
+            custom_components/extended_openai_conversation_responses/intercom_services.py \
+            custom_components/extended_openai_conversation_responses/legacy_agent_alias.py \
+            custom_components/extended_openai_conversation_responses/local_intents.py \
+            custom_components/extended_openai_conversation_responses/local_time.py \
+            custom_components/extended_openai_conversation_responses/management_browser.py \
+            custom_components/extended_openai_conversation_responses/management_configuration_guidance.py \
+            custom_components/extended_openai_conversation_responses/management_datetime.py \
+            custom_components/extended_openai_conversation_responses/management_function_quarantine.py \
+            custom_components/extended_openai_conversation_responses/management_history_queries.py \
+            custom_components/extended_openai_conversation_responses/management_loading_performance.py \
+            custom_components/extended_openai_conversation_responses/management_operations.py \
+            custom_components/extended_openai_conversation_responses/management_permissions.py \
+            custom_components/extended_openai_conversation_responses/management_projections.py \
+            custom_components/extended_openai_conversation_responses/management_request_preview.py \
+            custom_components/extended_openai_conversation_responses/management_result_limits.py \
+            custom_components/extended_openai_conversation_responses/management_setup_health.py \
+            custom_components/extended_openai_conversation_responses/memory_tool_arguments.py \
+            custom_components/extended_openai_conversation_responses/model_capabilities.py \
+            custom_components/extended_openai_conversation_responses/model_catalog.py \
+            custom_components/extended_openai_conversation_responses/model_lifecycle.py \
+            custom_components/extended_openai_conversation_responses/model_payload.py \
+            custom_components/extended_openai_conversation_responses/model_routing.py \
+            custom_components/extended_openai_conversation_responses/model_search_hardening.py \
+            custom_components/extended_openai_conversation_responses/model_tool_results.py \
+            custom_components/extended_openai_conversation_responses/mutation_outcomes.py \
+            custom_components/extended_openai_conversation_responses/native_action_plan.py \
+            custom_components/extended_openai_conversation_responses/native_function_schema_migration.py \
+            custom_components/extended_openai_conversation_responses/native_read_scope.py \
+            custom_components/extended_openai_conversation_responses/non_streaming.py \
+            custom_components/extended_openai_conversation_responses/openai_compat.py \
+            custom_components/extended_openai_conversation_responses/operation_settlement.py \
+            custom_components/extended_openai_conversation_responses/operational_errors.py \
+            custom_components/extended_openai_conversation_responses/payload_diagnostics.py \
+            custom_components/extended_openai_conversation_responses/persistence_hardening.py \
+            custom_components/extended_openai_conversation_responses/private_backup.py \
+            custom_components/extended_openai_conversation_responses/prompt.py \
+            custom_components/extended_openai_conversation_responses/prompt_cache.py \
+            custom_components/extended_openai_conversation_responses/provider_chat_filter.py \
+            custom_components/extended_openai_conversation_responses/provider_content.py \
+            custom_components/extended_openai_conversation_responses/provider_credentials.py \
+            custom_components/extended_openai_conversation_responses/provider_loop.py \
+            custom_components/extended_openai_conversation_responses/provider_output_budget.py \
+            custom_components/extended_openai_conversation_responses/provider_transport_logging.py \
+            custom_components/extended_openai_conversation_responses/public_errors.py \
+            custom_components/extended_openai_conversation_responses/quiet_hours.py \
+            custom_components/extended_openai_conversation_responses/record_timestamps.py \
+            custom_components/extended_openai_conversation_responses/recorder_budget.py \
+            custom_components/extended_openai_conversation_responses/regex_execution.py \
+            custom_components/extended_openai_conversation_responses/request.py \
+            custom_components/extended_openai_conversation_responses/request_context.py \
+            custom_components/extended_openai_conversation_responses/request_diagnostics.py \
+            custom_components/extended_openai_conversation_responses/request_origin.py \
+            custom_components/extended_openai_conversation_responses/request_rule_match_preview.py \
+            custom_components/extended_openai_conversation_responses/request_rule_patterns.py \
+            custom_components/extended_openai_conversation_responses/request_static_cache.py \
+            custom_components/extended_openai_conversation_responses/resource_limits.py \
+            custom_components/extended_openai_conversation_responses/restore_references.py \
+            custom_components/extended_openai_conversation_responses/retrieval_text.py \
+            custom_components/extended_openai_conversation_responses/runtime_failure_hardening.py \
+            custom_components/extended_openai_conversation_responses/runtime_hardening.py \
+            custom_components/extended_openai_conversation_responses/safety_hardening.py \
+            custom_components/extended_openai_conversation_responses/satellite_repeat.py \
+            custom_components/extended_openai_conversation_responses/scheduled_action_summary.py \
+            custom_components/extended_openai_conversation_responses/scheduled_action_tools.py \
+            custom_components/extended_openai_conversation_responses/schema_normalization.py \
+            custom_components/extended_openai_conversation_responses/schema_references.py \
+            custom_components/extended_openai_conversation_responses/scope.py \
+            custom_components/extended_openai_conversation_responses/script_lifecycle.py \
+            custom_components/extended_openai_conversation_responses/script_payload.py \
+            custom_components/extended_openai_conversation_responses/script_structure.py \
+            custom_components/extended_openai_conversation_responses/sensor.py \
+            custom_components/extended_openai_conversation_responses/services.py \
+            custom_components/extended_openai_conversation_responses/shortcut_actions.py \
+            custom_components/extended_openai_conversation_responses/shortcut_policy.py \
+            custom_components/extended_openai_conversation_responses/simple_request_rules.py \
+            custom_components/extended_openai_conversation_responses/skill_availability.py \
+            custom_components/extended_openai_conversation_responses/skill_loader_contract.py \
+            custom_components/extended_openai_conversation_responses/skill_resource_limits.py \
+            custom_components/extended_openai_conversation_responses/skill_runtime_availability.py \
+            custom_components/extended_openai_conversation_responses/skill_transactions.py \
+            custom_components/extended_openai_conversation_responses/skills.py \
+            custom_components/extended_openai_conversation_responses/state_history_contract.py \
+            custom_components/extended_openai_conversation_responses/storage_recovery_diagnostics.py \
+            custom_components/extended_openai_conversation_responses/storage_repairs.py \
+            custom_components/extended_openai_conversation_responses/strict_json.py \
+            custom_components/extended_openai_conversation_responses/strict_store.py \
+            custom_components/extended_openai_conversation_responses/template.py \
+            custom_components/extended_openai_conversation_responses/template_diagnostics.py \
+            custom_components/extended_openai_conversation_responses/temporary_memory.py \
+            custom_components/extended_openai_conversation_responses/tool_replay_guard.py \
+            custom_components/extended_openai_conversation_responses/transfer_staging.py \
+            custom_components/extended_openai_conversation_responses/voice_identity_runtime.py \
+            custom_components/extended_openai_conversation_responses/yaml_serialization.py
 
       - name: Upload HTML coverage report
         if: always()

@@ -11,6 +11,7 @@ export const SETTINGS_INDEX = [
     ["Maximum response length", "Maximum tokens the model may use in one response.", "tokens max output response length", "max_tokens", {suffix:" tokens"}],
     ["Maximum tool calls per request", "Limits tool calls within each request (conversation turn); resets on the next turn.", "function tools calls budget conversation", "max_function_calls_per_conversation"],
     ["Correct safe tool-call errors automatically", "Lets the assistant correct and retry safe tool-call mistakes when no action could already have started.", "tool function error recovery retry safe", "function_tool_error_recovery", {format:"boolean"}],
+    ["Enable camera inspection", "Allows the assistant to send a still from a camera exposed to Assist to OpenAI.", "camera inspection still snapshot parcel door vision assist", "camera_inspection", {format:"boolean"}],
   ]),
 
   ...settingsFor("assistant", "model-responses", [
@@ -18,6 +19,7 @@ export const SETTINGS_INDEX = [
     ["Chat model", "Provider model used for responses.", "model provider model responses model parameters basics", "chat_model", {format:"text"}],
     ["Azure underlying model", "Underlying model ID used to select capabilities for a custom Azure deployment name.", "azure deployment capabilities underlying model", "azure_model", {format:"text"}],
     ["Provider API format", "How requests are formatted for the configured provider.", "api responses chat completions auto provider format", "api_mode"],
+    ["Response verbosity", "Prefer shorter or fuller answers on supported models.", "verbose concise detail answer length", "response_verbosity"],
     ["Response creativity (temperature)", "Controls how varied supported model responses may be.", "temperature creative predictable", "temperature", {capability:"supports_temperature"}],
     ["Response diversity (Top P)", "Controls how widely a supported model samples possible words.", "top p diversity sampling", "top_p", {capability:"supports_top_p"}],
     ["Reasoning effort", "How much work a supported model spends on difficult tasks.", "reasoning thinking effort", "reasoning_effort", {capability:"supports_reasoning_effort"}],
@@ -56,6 +58,11 @@ export const SETTINGS_INDEX = [
   ]),
 
   ...settingsFor("capabilities", "home-assistant", [
+    ["Creation mode", "Create Request Rules on request or allow occasional suggestions.", "request rule creation proactive disabled conversation", "shortcut_creation_mode"],
+    ["Who can create Request Rules?", "Choose who can save rules in conversation.", "voice satellite creation", "shortcut_creation"],
+    ["Selected Request Rule creators", "Allow selected signed-in Home Assistant users to create Request Rules.", "rule users access", "shortcut_creators", {target:"shortcut-user-picker", format:"count", singular:"user", plural:"users"}],
+    ["Allow Request Rule creation in Guest Mode", "Apply Guest Mode restrictions to creation.", "rules guest mode", "shortcut_creation_in_guest_mode", {format:"boolean"}],
+    ["Repeat last response", "Replay a recent answer on the same Assist satellite.", "repeat that say again last answer satellite", "repeat_last_response", {format:"boolean"}],
     ["Use Extended OpenAI local handling", "Try Home Assistant's built-in commands after Request Rules and before AI.", "local home assistant intents prefer handling", "local_intents_enabled", {target:"config-local", format:"boolean"}],
     ["Send delayed actions to Function Tools", "Use delay-capable Function Tools for delayed commands and keep ordinary Home Assistant timers.", "local delayed scheduled deferred commands ai", "local_intent_delayed_commands_to_ai", {target:"config-local", format:"boolean"}],
     ["Command types sent to AI", "Home Assistant intent types excluded from Extended OpenAI local handling.", "local exclusions intents command types ai", "local_intent_exclusions", {target:"config-local", format:"count", singular:"command type", plural:"command types"}],

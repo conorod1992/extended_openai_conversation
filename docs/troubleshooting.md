@@ -37,6 +37,25 @@ Confirm that:
 
 A ChatGPT subscription does not itself provide an API key. Eligible subscriptions may offer [claimable API credits](https://developers.openai.com/api/docs/guides/chatgpt-api-credits); check the linked API organisation's credits or billing.
 
+Home Assistant can still show a reauthentication form after a later request
+succeeds. Check the affected assistant with [Test agent](#use-test-agent)
+before replacing a shared key. An error that mentions the **previous provider
+connection** tells you that the old connection failed. The replacement may work.
+
+## A provider request failed
+
+If the request involved an action, check what happened before repeating it.
+The action may have run before the assistant lost the provider's reply.
+
+- **Connection lost or service unavailable** — Check the network and provider
+  status. Once service returns, use **Test agent** to check the connection.
+- **Rate limit** — Wait for the limit to clear. For a **quota or billing
+  limit**, check the provider account's balance and project spending limit.
+- **Model unavailable** — Check the model or Azure deployment name and your
+  account's access. If Home Assistant reports a retired model, change it in
+  **Assistant → Basics** or use **Reconfigure** on the AI Task agent.
+  If a Request Rule selected the model, update that rule's override.
+
 ## A model works in Chat Completions but not Responses
 
 Your provider or selected model may not implement a compatible `/v1/responses` endpoint.
@@ -172,6 +191,23 @@ A later manual or automation adjustment is respected. Pending restoration
 can continue after the window ends.
 [Quiet Hours device status and restoration](features/quiet-hours.md#retrying-restoration)
 
+## I need to change a provider connection
+
+For a new key on the same connection, use **Change API key** in **Diagnostics**.
+For a different provider or endpoint, use **Reconfigure** on the parent entry
+in **Settings → Devices & services**. Both changes affect every assistant and
+AI Task on that entry. [Review the steps before changing the connection](getting-started/manage-connection.md).
+
+If Home Assistant cannot confirm an update, check whether the entry loaded
+and run diagnostics before retrying. A successful model list check does not
+confirm access to an individual model.
+
+## Check an assistant without sending a test request
+
+Download the integration diagnostics from **Settings → Devices & services**. For each conversation assistant, check the effective provider API format, camera inspection settings and route compatibility, shortcut creation policy, and whether the satellite repeat runtime is loaded. A `null` compatibility result means the check could not be made. These checks do not capture an image, verify access to a particular camera or satellite, or test a Request Rule override. Guest Mode and caller permissions still apply.
+
+Request Rule counts reflect the loaded, saved configuration. Rules with diagnostics can also count as enabled or disabled. Missing counts mean the rules are unavailable or have not loaded. These summaries omit rule text, selected user IDs, satellite replies and camera images. Review the full download before sharing it, as it includes model names and assistant identifiers.
+
 ## Use Test agent
 
 Select the conversation agent under **Extended OpenAI → Usage & Maintenance → Diagnostics**, then choose **Run diagnostics** in **Test assistant**. Conversation-agent reconfiguration in **Settings → Devices & services** directs you to this panel.
@@ -193,7 +229,9 @@ shown by Home Assistant. [Interrupted restores](features/backup-restore.md#inter
 
 ## Retained data or settings cannot be loaded
 
-Damaged retained-data stores can be blocked for repair rather than silently replaced with empty data. Check Home Assistant Repairs and the integration's diagnostic message. Keep a Home Assistant backup and any existing private agent backup before attempting recovery; do not delete `.storage` files to make the message disappear.
+EOAI can block access to damaged retained data. Check Home Assistant Repairs and the integration's diagnostic message. A warning can be delayed if Home Assistant cannot update Repairs. If a restore journal still affects a shared provider, the warning can remain after you remove the assistant that started the restore.
+
+Keep a Home Assistant backup and any existing private agent backup before attempting recovery. Preserve the files in `.storage` even if a warning disappears.
 
 For recovery into a clean assistant when the affected assistant cannot initialize, see [Backup & Restore](features/backup-restore.md). An agent backup restores only the sections it contains; it cannot replace a full Home Assistant backup.
 

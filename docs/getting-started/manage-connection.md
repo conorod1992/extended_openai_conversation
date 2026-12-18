@@ -1,0 +1,88 @@
+# Change or remove a provider connection
+
+One provider entry can serve several conversation assistants and AI Tasks.
+Check the entry name and the assistants listed under it before making a change.
+
+## Change just the key
+
+Open **Extended OpenAI → Usage & Maintenance → Diagnostics** for one of the
+assistants and choose **Change API key**. This changes the shared key while
+keeping the endpoint. If Home Assistant asks you to reauthenticate, you can
+also use that prompt. If the connection changed while the page was open,
+refresh it and check the provider before entering the key again.
+
+## Change provider or endpoint
+
+!!! warning "Check who will receive your data"
+    Changing this connection changes where requests from every assistant and
+    AI Task on the entry can go. Depending on the features you use, requests
+    can include conversation history, saved memories, Knowledge excerpts or
+    images. Check the destination and its data practices before continuing.
+    If you want an independent assistant, add a separate provider entry.
+
+1. In **Settings → Devices & services**, open **Extended OpenAI Conversation
+   (Responses)**. From the menu beside the **provider entry**, choose
+   **Reconfigure**.
+2. Enter the complete connection settings. Supply the full base URL, including
+   its path. For direct OpenAI, use `https://api.openai.com/v1`. If you used
+   an environment override, explicitly enter the intended endpoint here.
+   Blank organization and API version fields clear those saved overrides.
+   See [provider compatibility](../reference/compatibility.md#base-url).
+3. Review the destination. The confirmation shows the origin, omitting paths
+   and query parameters. Enter a key for that destination and confirm.
+   To cancel, close the dialog before submitting.
+4. Check that the entry loads. Run **Diagnostics** for the affected assistants
+   and review model names, Azure deployments and provider-specific features.
+   A disabled entry needs to be enabled before you can test it.
+
+EOAI normally asks the destination for a model list using the entered key.
+**Skip the model list check** omits that probe for gateways that cannot list
+models. Requests can still send the key. EOAI also checks saved assistant,
+AI Task and enabled model-routing settings for known incompatibilities. These
+checks do not establish that each model, tool or deployment will work.
+
+The update targets the existing entry and keeps its assistant IDs and settings.
+If validation fails, correct the settings and retry. If Home Assistant cannot
+confirm the update or the entry fails to load, check the entry status before
+retrying. A reload failure does not establish that the old settings are active.
+
+## Before deleting anything
+
+If you want a temporary pause, use **Disable** on the entry. Disabling an
+entry is not a request to erase its data. Review any
+[Scheduled Actions](../features/delayed-function-tools.md#review-and-cancel-pending-actions)
+and cancel unwanted ones before making changes.
+
+If you need to keep data, review [Backup & Restore](../features/backup-restore.md)
+and save a private backup for **each** conversation assistant you want to keep.
+Check what the backup includes. Private exports can contain credentials and
+are unencrypted. Keep them somewhere protected.
+
+## Remove one assistant
+
+In **Settings → Devices & services**, open the integration and find the
+assistant under its provider entry. Use the **assistant's** menu to delete it.
+Check the name in the confirmation. Deleting the parent entry affects its other
+assistants too.
+
+Removing a conversation assistant triggers cleanup of its local EOAI stores,
+including persistent and temporary memories, Knowledge, retained conversations,
+Usage, Guest Mode settings and Request Rules. Cleanup can be delayed by storage
+errors or pending recovery. Recreating the same name is not a restore procedure.
+
+## Remove the integration
+
+1. While EOAI is still installed, use the menu beside the provider entry and
+   select **Delete**. This removes the entry and its assistants and AI Tasks.
+   Repeat for other entries only if you intend to remove them too. See
+   [Home Assistant's removal steps](https://www.home-assistant.io/common-tasks/general/integrations/#removing-an-integration-instance).
+2. Check for cleanup or recovery errors before removing the integration files.
+   If you installed through HACS, find the repository in HACS and choose
+   **Remove** from its menu. Follow any restart prompt.
+   [Removing the HACS download](https://www.hacs.xyz/docs/use/repositories/dashboard/#removing-a-repository)
+   is separate from deleting an entry.
+
+Deleting an entry starts cleanup of its assistants' local stores. It does not
+confirm erasure of every copy. Review exported files, Home Assistant backups,
+logs and provider records separately. If a key should no longer work, revoke
+it with the provider after checking whether another application uses it.

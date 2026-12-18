@@ -125,8 +125,18 @@ async def test_provider_erasure_failure_is_rediscovered_without_provider_or_trac
         assert hass.config_entries.async_get_entry(entry.entry_id) is None
         assert path.exists()
     hass.data.pop(agent_deletion.KNOWN_AGENTS, None)
+    # A provider owner can outlive its parent after a failed cleanup. Only the
+    # removed entry's marker should disappear with its private storage.
+    from custom_components.extended_openai_conversation_responses.provider_credentials import (
+        PROVIDER_RESTORE_OWNERS,
+    )
+
+    owners = hass.data.setdefault(PROVIDER_RESTORE_OWNERS, {})
+    owners.update({entry.entry_id: owner.subentry_id, "other": owner.subentry_id})
     await agent_deletion.async_reconcile_agent_storage(hass)
     assert not path.exists()
+    assert entry.entry_id not in owners
+    assert owners["other"] == owner.subentry_id
 
 
 @pytest.mark.parametrize("parent_removed", [False, True])

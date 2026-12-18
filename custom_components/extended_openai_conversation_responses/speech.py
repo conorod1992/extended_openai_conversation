@@ -34,6 +34,7 @@ _BLANK_LINES = re.compile(r"\n\s*\n+")
 
 
 type _LiteralKind = Literal["code", "block_code", "escaped"]
+type _CompletedLinks = tuple[dict[int, int], array[int], dict[int, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,8 +118,44 @@ _URL_PROSE_DASHES = "\u2014\u2013"
 _URL_CJK_PROSE_PUNCTUATION = "\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a"
 # On a bare path, an em dash followed by a word and whitespace is
 # typographical prose evidence. A naked suffix without that boundary stays
-# in the URL, as do internal en dashes and URL syntax in the suffix.
+# in the URL, as do suffixes containing URL syntax.
 _URL_PROSE_WORD_LIMIT = 24
+# A word after an en dash or inside a query or fragment can itself be
+# private URL data. Recognize instruction boundaries narrowly in those cases.
+_URL_QUERY_SENTENCE_LIMIT = 128
+_URL_INSTRUCTION_WORDS = frozenset(
+    {
+        "no",
+        "not",
+        "never",
+        "do",
+        "don't",
+        "cannot",
+        "can't",
+        "mustn't",
+        "shouldn't",
+        "avoid",
+        "stop",
+        # Common negative instructions. An arbitrary word alone is weak
+        # evidence in a query (for example, ?sig=opaque—value for details).
+        "niemals",
+        "nicht",
+        "nie",
+        "keinesfalls",
+        "non",
+        "mai",
+        "nunca",
+        "jamás",
+        "jamais",
+        "não",
+        "nooit",
+        "niet",
+        "aldrig",
+        "nigdy",
+        "nikdy",
+        "никогда",
+    }
+)
 _URL_PROSE_WORD = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
 _URL_USERINFO = re.compile(r"[^/?#@]*@")
 type _BareUrlPhase = Literal["authority", "long_userinfo", "host", "path", "query"]
@@ -160,6 +197,34 @@ _URL_QUOTES_BY_INITIAL = {pair[0]: (pair,) for pair in _URL_QUOTE_WRAPPERS}
 _URL_OPENER_BY_CLOSER = {closer: opener for opener, closer in _URL_WRAPPERS}
 _URL_QUOTE_MAP = dict(_URL_QUOTE_WRAPPERS)
 _URL_QUOTE_CLOSERS = frozenset(_URL_QUOTE_MAP.values())
+
+
+def _url_dash_prose(word: str, *, path: bool, wrapped: bool) -> bool:
+    """Classify a bounded token without consuming its original speech markup."""
+    if _URL_PROSE_WORD.fullmatch(word):
+        return path or (
+            not wrapped
+            and word.casefold().replace("\u2019", "'") in _URL_INSTRUCTION_WORDS
+        )
+    if wrapped:
+        return False
+    for opening, closing in _URL_WRAPPERS_BY_INITIAL.get(word[:1], ()):
+        if not word.startswith(opening):
+            continue
+        body = word[len(opening) :]
+        balanced = body.endswith(closing)
+        if balanced:
+            body = body[: -len(closing)].rstrip(".,;:!?")
+        # In "**never press Reset.**" only the opening marker is in the
+        # first token. Never release arbitrary URL data on that evidence.
+        if _URL_PROSE_WORD.fullmatch(body) and (
+            (path and balanced)
+            or body.casefold().replace("\u2019", "'") in _URL_INSTRUCTION_WORDS
+        ):
+            return True
+    return False
+
+
 _EMPHASIS_TOKENS = {"*": re.compile(r"`+|\*"), "_": re.compile(r"`+|_")}
 # A *viable prefix*, not merely a failed complete match, may suspend
 # progressive speech. This includes split closing asterisks.
@@ -432,14 +497,12 @@ class StreamingSpeechSanitizer:
         self._suppressed_line_break = False
         self._suppressed_closer: str | None = None
         self._suppressed_opener: str | None = None
-        self._completed_links: tuple[dict[int, int], array, dict[int, int]] | None = (
-            None
-        )
+        self._completed_links: _CompletedLinks | None = None
         self._complete_mode = False
         self._complete_code_openers: set[int] = set()
         self._completed_last_markers: dict[int, dict[str, int]] | None = None
-        self._completed_singles: dict[str, array] | None = None
-        self._completed_nested_singles: dict[str, array] | None = None
+        self._completed_singles: dict[str, array[int]] | None = None
+        self._completed_nested_singles: dict[str, array[int]] | None = None
 
     @property
     def buffered_chars(self) -> int:
@@ -908,23 +971,46 @@ class StreamingSpeechSanitizer:
                     return end, phase, True
                 if closes_wrapper:
                     break
-                if (
-                    phase == "path"
-                    and not closer
-                    and char in _URL_CJK_PROSE_PUNCTUATION
-                ):
-                    break
-                if phase == "path" and char == "\u2014":
+                if not closer and char in _URL_CJK_PROSE_PUNCTUATION:
+                    if phase == "path":
+                        break
+                    if phase == "query":
+                        # A comma may be inside a search value. Require a
+                        # complete sentence and reject continued URL syntax.
+                        limit = min(len(text), end + _URL_QUERY_SENTENCE_LIMIT + 1)
+                        cursor = end + 1
+                        while cursor < limit and not text[cursor].isspace():
+                            if text[cursor] in "?#/@&=%<>":
+                                break
+                            cursor += 1
+                        if (
+                            cursor == len(text)
+                            and cursor - end <= _URL_QUERY_SENTENCE_LIMIT
+                            and not final
+                        ):
+                            return end, phase, True
+                        if (
+                            cursor - end > 2
+                            and cursor - end <= _URL_QUERY_SENTENCE_LIMIT
+                            and (cursor == len(text) or text[cursor].isspace())
+                            and text[cursor - 1] in "\u3002\uff01\uff1f"
+                        ):
+                            break
+                if phase in ("path", "query") and char in _URL_PROSE_DASHES:
                     limit = min(len(text), end + _URL_PROSE_WORD_LIMIT + 2)
                     word_end = end + 1
                     while word_end < limit and not text[word_end].isspace():
                         word_end += 1
                     suffix = text[end + 1 : word_end]
                     word = suffix.rstrip(".,;:!?")
-                    if (
-                        word_end < limit
-                        or (final and word_end == len(text) and word != suffix)
-                    ) and _URL_PROSE_WORD.fullmatch(word):
+                    boundary = word_end < limit or (
+                        final and word_end == len(text) and word != suffix
+                    )
+                    if boundary and _url_dash_prose(
+                        word,
+                        path=phase == "path" and char == "\u2014",
+                        wrapped=bool(closer),
+                    ):
                         break
                     if (
                         word_end == len(text) < end + _URL_PROSE_WORD_LIMIT + 2
@@ -2059,9 +2145,7 @@ class StreamingSpeechSanitizer:
         return False if final else None
 
     @staticmethod
-    def _index_complete_links(
-        text: str,
-    ) -> tuple[dict[int, int], array, dict[int, int]]:
+    def _index_complete_links(text: str) -> _CompletedLinks:
         """Index matching closures for long completed messages in a single pass."""
         invalid_url = array("I")
         open_parens = array("I")
@@ -2359,7 +2443,7 @@ class StreamingSpeechSanitizer:
     def _markdown_label_end(
         text: str,
         start: int,
-        completed: tuple[dict[int, int], array, dict[int, int]] | None = None,
+        completed: _CompletedLinks | None = None,
         *,
         final: bool = True,
     ) -> int:
@@ -2378,7 +2462,7 @@ class StreamingSpeechSanitizer:
         text: str,
         start: int,
         final: bool,
-        completed: tuple[dict[int, int], array, dict[int, int]] | None = None,
+        completed: _CompletedLinks | None = None,
     ) -> tuple[str, int]:
         if completed is not None:
             brackets, _, closed_parens = completed
@@ -2414,7 +2498,7 @@ class StreamingSpeechSanitizer:
     @classmethod
     def _index_complete_format(
         cls, text: str, fences: Mapping[int, tuple[int, bool]] | None = None
-    ) -> tuple[dict[int, dict[str, int]], dict[str, array], dict[str, array]]:
+    ) -> tuple[dict[int, dict[str, int]], dict[str, array[int]], dict[str, array[int]]]:
         """Pre-index eligible delimiters once for complete-message lookahead.
 
         Index paired closers per prose segment so unmatched openers stay
@@ -3285,7 +3369,9 @@ class _SpeechDeltaListener:
 
 
 @contextmanager
-def defer_assistant_presentation(chat_log: Any, agent_config: Mapping[str, Any]):
+def defer_assistant_presentation(
+    chat_log: Any, agent_config: Mapping[str, Any]
+) -> Iterator[None]:
     """Let Assist synthesize the final reply when substitutions need all text."""
     listener = getattr(chat_log, "delta_listener", None)
     if listener is None or not has_custom_speech_replacements(agent_config):
@@ -3315,7 +3401,7 @@ def async_streaming_speech_cleanup(
     agent_config: Mapping[str, Any],
     *,
     completed: bool = False,
-):
+) -> Iterator[_SpeechDeltaListener | None]:
     """Buffer completed responses and optionally clean speech for the listener."""
     listener = getattr(chat_log, "delta_listener", None)
     sanitize = streaming_speech_processing_enabled(agent_config)

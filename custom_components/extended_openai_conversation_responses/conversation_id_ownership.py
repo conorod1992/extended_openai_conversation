@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
 from weakref import ref
 
 from homeassistant.components.conversation.chat_log import (
@@ -17,7 +16,6 @@ from homeassistant.helpers.chat_session import (
     DATA_CHAT_SESSION,
     ChatSession,
 )
-from homeassistant.helpers.typing import UNDEFINED
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
@@ -26,6 +24,7 @@ from .conversation_ids import (
     GUEST_CONVERSATION_ID_PREFIX,
     create_conversation_id,
 )
+from .ha_typing_compat import UNDEFINED
 from .scope import ResolvedDataScope
 
 _CONVERSATION_ID_OWNERS = f"{DOMAIN}.conversation_id_owners"
@@ -274,14 +273,14 @@ def release_conversation_id_claim(
 
 @dataclass(slots=True)
 class _CleanupRegistration:
-    session: Any
+    session: ChatSession
     owner: tuple[str, str]
     ha_default: bool
     reset_history: bool = False
 
 
 def register_conversation_id_cleanup(
-    session: Any,
+    session: ChatSession,
     hass: HomeAssistant | None,
     conversation_id: str,
     owner: tuple[str, str],

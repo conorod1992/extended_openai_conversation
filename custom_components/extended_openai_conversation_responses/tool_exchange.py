@@ -87,6 +87,7 @@ from .timing_dispatch import (
     FUTURE_TIMING,
     TimingAccess,
     TimingEffects,
+    TimingEffectScope,
     TimingRestriction,
     action_timing_access,
     async_classify_model_timing,
@@ -523,11 +524,13 @@ def _call_access(
     entity: Any, tool: dict[str, Any], arguments: Any, checked: _TimingPreflight | None
 ) -> TimingAccess:
     if checked is not None and checked.native_plan is not None:
-        return TimingAccess(checked.native_plan.effects)
+        return TimingAccess(checked.effects)
     return action_timing_access(entity.hass, tool, arguments)
 
 
-def _unmatched_timing_preflight(effects: TimingEffects = None) -> _TimingPreflight:
+def _unmatched_timing_preflight(
+    effects: TimingEffects = TimingEffectScope.UNKNOWN,
+) -> _TimingPreflight:
     return _TimingPreflight(
         correctable_validation_failure(_UnmatchedTimingAction()),
         TimingIntent.UNCLEAR,
@@ -547,7 +550,8 @@ def _reject_conflicting_future_calls(
         effect
         for restriction in restrictions
         if restriction.intent is TimingIntent.IMMEDIATE
-        for effect in restriction.effects or ()
+        and restriction.effects is not TimingEffectScope.UNKNOWN
+        for effect in restriction.effects
         if effect.operation is not None
     )
     for call_id in tuple(future_calls):
@@ -767,11 +771,13 @@ async def _async_preflight_timing_call(
                     )
                     outcome = correctable_validation_failure(err)
     if plan is not None:
-        return _TimingPreflight(outcome, intent, plan.effects, native_plan=plan)
+        plan_effects = plan.effects
+        effects = TimingEffectScope.UNKNOWN if plan_effects is None else plan_effects
+        return _TimingPreflight(outcome, intent, effects, native_plan=plan)
     effects = (
         action_timing_access(entity.hass, tool, arguments).writes
         if intent in FUTURE_TIMING or isinstance(outcome, CorrectableToolFailure)
-        else None
+        else TimingEffectScope.UNKNOWN
     )
     return _TimingPreflight(outcome, intent, effects, terminal, native_refusal=refusal)
 
@@ -796,6 +802,9 @@ async def _async_validate_recoverable_call(
         return tool_input, None
 
     function = function_tool.get("function", {})
+    if function.get("type") == "simple_request_rule":
+        # Preserve the exact argument shapes for shortcut admission.
+        return tool_input, None
     if function.get("type") == "guest_mode":
         from .guest_mode import validate_guest_activation_arguments
 

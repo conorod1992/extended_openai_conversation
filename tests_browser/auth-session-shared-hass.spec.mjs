@@ -141,8 +141,14 @@ for (const bundle of [false, true]) for (const aba of [false, true]) test(`debug
   await page.goto(fixtureUrl("usage-maintenance/request-debug", bundle ? "&bundle=1" : ""));
   const debug = page.locator("extended-openai-debug-panel");
   await expect(debug.locator("#enabled")).toBeEnabled();
-  await debug.evaluate(async host => {
+  // Learning the account ID invalidates the previously anonymous status.
+  const retired = await debug.evaluate(host => {
     host.hass = {...host._hass, user:{id:"original-debug-account", is_admin:true}};
+    return host.shadowRoot.querySelector("#enabled").disabled;
+  });
+  expect(retired).toBe(true);
+  await expect(debug.locator("#enabled")).toBeEnabled();
+  await debug.evaluate(host => {
     const call = host._hass.callWS.bind(host._hass);
     window.debugQueueOwner = {calls:[], originalId:host._hass.user.id};
     host._hass.callWS = async message => {

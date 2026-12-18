@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from custom_components.extended_openai_conversation_responses import knowledge
+from custom_components.extended_openai_conversation_responses import knowledge, storage_repairs
 from custom_components.extended_openai_conversation_responses.persistence_hardening import (
     StorageRepairRequired,
 )
@@ -63,7 +63,7 @@ async def test_knowledge_retries_repairs_notification_without_reloading_data(
     path = Path(storage._store.path)
     original = path.read_bytes()
     report = Mock(side_effect=[OSError("private"), OSError("private"), None])
-    monkeypatch.setattr(knowledge, "set_storage_repair", report)
+    monkeypatch.setattr(storage_repairs, "set_storage_repair", report)
     library = knowledge.KnowledgeLibrary(storage)
     for _ in range(4):
         await library.async_initialize()

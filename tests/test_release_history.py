@@ -16,6 +16,7 @@ LIST = "https://api.github.com/repos/owner/repo/releases?per_page=100&page="
 @pytest.fixture
 def release_api(monkeypatch):
     requests, delays = [], []
+    errors: list[HTTPError] = []
 
     def install(*replies):
         pending = iter(replies)
@@ -25,7 +26,9 @@ def release_api(monkeypatch):
             requests.append(request.full_url)
             reply = next(pending)
             if isinstance(reply, int):
-                raise HTTPError(request.full_url, reply, "fixture", {}, BytesIO())
+                error = HTTPError(request.full_url, reply, "fixture", {}, BytesIO())
+                errors.append(error)
+                raise error
             if isinstance(reply, Exception):
                 raise reply
             return BytesIO(json.dumps(reply).encode())
@@ -38,7 +41,9 @@ def release_api(monkeypatch):
         monkeypatch.setenv("GH_TOKEN", "fixture-token")
         return requests, delays
 
-    return install
+    yield install
+    # The CLI consumes the final error. Earlier retries also own their responses.
+    assert all(error.closed for error in errors)
 
 
 def test_release_history_retries_transient_failure_and_keeps_upgrade_tag(

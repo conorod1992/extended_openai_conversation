@@ -7,8 +7,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from custom_components.extended_openai_conversation_responses import request_rules as rr
+from custom_components.extended_openai_conversation_responses.ha_typing_compat import (
+    UNDEFINED,
+)
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.typing import UNDEFINED
 from tests.test_request_rules import local_rule
 
 

@@ -141,7 +141,7 @@ async def test_mapped_and_materialized_data_are_deeply_isolated(monkeypatch, sel
     target, _ = await transfer.async_materialize_restore(
         SimpleNamespace(),
         SimpleNamespace(data={}),
-        SimpleNamespace(subentry_id="agent-new"),
+        SimpleNamespace(subentry_id="agent-new", data={}),
         prepared,
         sections=selected,
         current_snapshot=current,

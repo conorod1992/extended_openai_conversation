@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from homeassistant.helpers.typing import UNDEFINED
+from custom_components.extended_openai_conversation_responses.ha_typing_compat import (
+    UNDEFINED,
+)
 
 
 @pytest.mark.asyncio
@@ -16,6 +18,7 @@ async def test_repair_configuration_save_preserves_absent_function_fields(
     hass, monkeypatch
 ) -> None:
     from custom_components.extended_openai_conversation_responses import (
+        live_subentry_updates,
         management_function_repair as repair,
         management_loading_performance as loading,
         management_ui,
@@ -55,7 +58,7 @@ async def test_repair_configuration_save_preserves_absent_function_fields(
         Mock(return_value={"valid": True, "config": {}}),
     )
     update = Mock()
-    monkeypatch.setattr(repair, "update_configuration_subentry", update)
+    monkeypatch.setattr(live_subentry_updates, "update_configuration_subentry", update)
     monkeypatch.setattr(repair, "saved_agent_config_revision", Mock(return_value="rev"))
     monkeypatch.setattr(
         loading,

@@ -273,7 +273,8 @@ async def test_service_casing_preserves_participants_and_previous_state(
             if route == "batch":
                 result = result[0]
             assert result["success"] is True
-    assert seen == [{light.entity_id}]
+    # Check once after caller authorization and again after service preparation.
+    assert seen == [{light.entity_id}, {light.entity_id}]
     assert result["previous_state"] == {light.entity_id: {"state": "off"}}
     assert hass.states.get(light.entity_id).state == "on"
     assert hass.states.get(sensor.entity_id).state == "20"

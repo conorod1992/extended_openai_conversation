@@ -9,12 +9,18 @@ from dataclasses import dataclass, field
 from functools import wraps
 import hashlib
 import logging
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
 
 from .template_diagnostics import private_template_diagnostics
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+    from .delayed_tools import FunctionExecutionContext
+    from .functions.base import Function
 
 _MAX_EFFECT_RECEIPTS = 4096
 _MAX_RETAINED_EFFECT_RECEIPTS = 4096
@@ -33,6 +39,10 @@ _BACKEND_GUIDANCE = {
 }
 
 
+type ReceiptOutcome = Literal["uncertain", "completed", "rejected"]
+type ExecutionOutcome = ReceiptOutcome | Literal["partial"]
+
+
 @dataclass(slots=True)
 class EffectReceipt:
     """Compact invocation-owned occurrence; prepared payloads are not retained."""
@@ -42,7 +52,7 @@ class EffectReceipt:
     child_path: tuple[int, ...]
     kind: str
     signature: str
-    outcome: Literal["uncertain", "completed", "rejected"] = "uncertain"
+    outcome: ReceiptOutcome = "uncertain"
     recovery_alias: str = ""
 
 
@@ -73,7 +83,7 @@ class ExecutionAttempt:
     producer_failed: bool | None = None
 
     @property
-    def outcome(self) -> str:
+    def outcome(self) -> ExecutionOutcome:
         outcomes = {receipt.outcome for receipt in self.receipts}
         if "uncertain" in outcomes:
             return "uncertain"
@@ -407,12 +417,12 @@ def owns_read_only_execution_receipts[**P, ResultT](
 
 @private_template_diagnostics
 async def execute_backend(
-    function: Any,
-    hass: Any,
+    function: Function,
+    hass: HomeAssistant,
     config: dict[str, Any],
     arguments: dict[str, Any],
-    context: Any,
-    exposed: list[Any],
+    context: FunctionExecutionContext | None,
+    exposed: list[dict[str, Any]],
 ) -> Any:
     """Native effects/composite children own precise boundaries; opaque backends are conservative."""
     with execution_operation("backend", {"function": config, "arguments": arguments}):

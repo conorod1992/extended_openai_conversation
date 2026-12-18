@@ -20,8 +20,7 @@ from .context_summary import ContextSummaryResult, DeferredContextSummaryManager
 from .debug import detached_debug_trace
 
 if TYPE_CHECKING:
-    from openai import AsyncClient
-
+    from .prompt_cache import PerformanceOpenAIClientProxy
     from .usage import UsageManager
 
 _DEFER_CONTEXT_SUMMARY: ContextVar[bool] = ContextVar(
@@ -33,7 +32,7 @@ _DEFER_CONTEXT_SUMMARY: ContextVar[bool] = ContextVar(
 class ContextSummaryProvider:
     """The parent route's transport, capabilities, moderation and accounting."""
 
-    client: AsyncClient
+    client: PerformanceOpenAIClientProxy
     provider: str
     capabilities: Mapping[str, Any]
     usage: UsageManager | None

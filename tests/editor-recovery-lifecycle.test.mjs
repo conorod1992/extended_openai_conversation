@@ -8,10 +8,12 @@ let releaseImport;
 globalThis.__editorImportGate = new Promise(resolve => {releaseImport = resolve;});
 let openRecoveredTool;
 globalThis.__openRecoveredTool = panel => openRecoveredTool(panel);
-const mock = "await globalThis.__editorImportGate; export const openTool = panel => globalThis.__openRecoveredTool(panel);";
+const adapter = new URL("../custom_components/extended_openai_conversation_responses/frontend/tool-yaml-editor-adapter.js", import.meta.url);
+const mock = `export {getToolYamlEditor} from "${adapter.href}";
+  await globalThis.__editorImportGate; export const openTool = panel => globalThis.__openRecoveredTool(panel);`;
 const hooks = registerHooks({
   resolve(specifier, context, next) {
-    if (specifier === "./agent-config-tools-base.js" && context.parentURL.endsWith("/management-state-safety.js")) {
+    if (specifier === "./agent-config-tools.js" && context.parentURL.endsWith("/management-route.js")) {
       return {url:`data:text/javascript,${encodeURIComponent(mock)}`, shortCircuit:true};
     }
     return next(specifier, context);
@@ -67,7 +69,7 @@ test("a pending lazy import retries the latest replacement exactly once", async 
   assert.equal(Boolean(old._eocRecoveringEditor), false);
 });
 
-for (const change of ["user", "entry", "agent", "route", "scope", "access", "connected-source"]) {
+for (const change of ["user", "entry", "agent", "route", "scope", "access", "role", "removed", "blocked", "connected-source"]) {
   test(`abandoned recovery does not transfer across ${change}`, async () => {
     const old = source(), abandoned = panel(), current = panel();
     let release;
@@ -83,6 +85,9 @@ for (const change of ["user", "entry", "agent", "route", "scope", "access", "con
     if (change === "route") current._viewKey = () => "guide";
     if (change === "scope") current._scopeId = "other";
     if (change === "access") current._data.is_admin = false;
+    if (change === "role") current.hass.user.is_admin = false;
+    if (change === "removed") current._eocRemovedAssistant = {};
+    if (change === "blocked") current._eocPresentationBlocked = true;
     if (change === "connected-source") old.isConnected = true;
     release();
     await first;

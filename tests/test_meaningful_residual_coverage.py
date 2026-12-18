@@ -663,3 +663,66 @@ async def test_live_function_group_change_blocks_stale_tool_execution(
             )
     finally:
         conversation._ACTIVE_FUNCTION_CONFIG.reset(token)
+
+
+async def test_restore_keeps_only_live_agent_session_overrides_after_a_rebind(
+    hass, monkeypatch
+):
+    """A detached runtime's saved session must not restore its model or loaded groups."""
+    from custom_components.extended_openai_conversation_responses import (
+        continuity,
+        function_groups,
+        request_rules,
+        restore_recovery,
+    )
+    from custom_components.extended_openai_conversation_responses.conversation_archive import (
+        ConversationArchive,
+    )
+    from custom_components.extended_openai_conversation_responses.scope import (
+        user_scope,
+    )
+    from tests.test_conversation_archive import FakeArchiveStorage
+
+    key = ("entry", "agent")
+    archive = ConversationArchive(FakeArchiveStorage(), key[1])
+    await archive.async_initialize()
+    stale, live = (continuity.ConversationContinuity(key[1]) for _ in range(2))
+    sessions = []
+    for manager, name in ((stale, "old"), (live, "current")):
+        scope = user_scope(name, source="test")
+        resolved = await manager.async_resolve("user", scope, None, None, 30)
+        await manager.async_record_success(resolved.key, resolved.claim_token, [])
+        await archive.async_begin_session(
+            f"continuity:{resolved.key}",
+            scope,
+            resolved.conversation_id,
+            archive_enabled=True,
+            shared_archive_enabled=False,
+            inactivity_minutes=30,
+        )
+        sessions.append(
+            request_rules.request_rule_session_id(
+                resolved.key, resolved.conversation_id
+            )
+        )
+
+    rules = request_rules.RequestRuleRuntime()
+    groups = function_groups.FunctionGroupRuntime()
+    for session in sessions:
+        rules.set(session, {"model": "gpt-4o"})
+        groups.begin(session, 5)
+    hass.data[continuity._MANAGERS] = {key: stale}
+    agent = SimpleNamespace(
+        _continuity=live, _request_rule_runtime=rules, _function_groups_runtime=groups
+    )
+    monkeypatch.setattr(restore_recovery, "_active_agent", Mock(return_value=agent))
+    restore_recovery.reset_restored_runtime(
+        hass, *key, participants(archive=archive, usage=None), preserve_continuity=True
+    )
+
+    previous, current = sessions
+    assert hass.data[continuity._MANAGERS][key] is live
+    assert rules.get(previous) == {}
+    assert not groups.end(previous)
+    assert rules.get(current) == {"model": "gpt-4o"}
+    assert groups.end(current)

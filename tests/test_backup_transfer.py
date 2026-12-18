@@ -356,3 +356,42 @@ async def test_export_releases_snapshot_gate_before_compression(
     assert shared_entered.is_set()
     assert result["chunk_count"] == 1
     await backup_transfer._discard_export(hass, result["session_id"])
+
+
+def test_compressible_payload_still_obeys_uncompressed_admission_limit(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "large.zip"
+    _write_archive(path, b'"' + b"x" * 8192 + b'"')
+    assert path.stat().st_size < 1024
+    monkeypatch.setattr(backup_transfer, "MAX_BACKUP_UNCOMPRESSED_BYTES", 1024)
+    with pytest.raises(backup.BackupError, match="uncompressed safety limit"):
+        backup_transfer._load_archive_document(str(path))
+
+
+def test_grouped_inspection_failure_releases_nested_frame_locals():
+    import weakref
+
+    class Payload:
+        pass
+
+    retained = []
+
+    def inspect_member():
+        payload = Payload()
+        retained.append(weakref.ref(payload))
+        raise ValueError("invalid member")
+
+    failures = []
+    for _ in range(2):
+        try:
+            inspect_member()
+        except ValueError as error:
+            failures.append(error)
+    group = ExceptionGroup(
+        "inspection", [failures[0], ExceptionGroup("nested", failures)]
+    )
+    assert all(ref() is not None for ref in retained)
+    backup_transfer._release_inspection_traceback(group)
+    assert all(ref() is None for ref in retained)
+    assert str(failures[0]) == "invalid member"

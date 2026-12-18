@@ -17,6 +17,8 @@ def test_replacing_history_requires_current_user_object_to_survive():
     assert not context.replace_chat_log_content(log, [system, same_text])
     assert log.content[1] is current
     assert log.turn_start == 1
+    assert context.replace_chat_log_content(log, [system, same_text, current])
+    assert log.turn_start == 2
 
 
 def test_discard_legacy_chat_log_keeps_system_and_latest_message():
@@ -26,6 +28,7 @@ def test_discard_legacy_chat_log_keeps_system_and_latest_message():
     log = SimpleNamespace(content=[system, past, current])
     context.discard_chat_log_history(log)
     assert log.content == [system, current]
+    assert not hasattr(log, "turn_start")
     log.content = [system]
     context.discard_chat_log_history(log)
     assert log.content == [system]

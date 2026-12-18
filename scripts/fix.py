@@ -29,8 +29,10 @@ TEXT_SUFFIXES = {
 }
 TEXT_NAMES = {".editorconfig", ".gitattributes", ".gitignore", "LICENSE"}
 TRIM_SUFFIXES = TEXT_SUFFIXES - {".md"}
-GENERATED_FRONTEND = Path(
-    "custom_components/extended_openai_conversation_responses/frontend/dist"
+GENERATED_FRONTEND = (
+    Path("custom_components/extended_openai_conversation_responses/frontend/dist"),
+    # Published re-exports for open tabs must retain their exact hashed bytes.
+    Path("frontend/public/assets"),
 )
 
 
@@ -50,7 +52,7 @@ def _tracked_text_files(root: Path) -> list[Path]:
         if not raw_path:
             continue
         relative = Path(raw_path.decode("utf-8"))
-        if relative == GENERATED_FRONTEND or GENERATED_FRONTEND in relative.parents:
+        if any(relative.is_relative_to(folder) for folder in GENERATED_FRONTEND):
             continue
         if relative.suffix.lower() in TEXT_SUFFIXES or relative.name in TEXT_NAMES:
             paths.append(root / relative)

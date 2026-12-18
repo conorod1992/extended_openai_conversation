@@ -21,7 +21,7 @@ from itertools import chain
 import json
 import logging
 import math
-from typing import Any, TypeGuard, cast
+from typing import Any, Literal, TypedDict, TypeGuard, TypeIs, cast
 
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature
 from homeassistant.const import (
@@ -123,6 +123,21 @@ class _CallbackSchedule:
     """Own one set of timer registrations in its original HA timezone."""
 
     time_zone: str
+
+
+type _RetargetState = Literal["prepared", "dispatching"]
+
+
+class _PendingRetargetReceipt(TypedDict):
+    """Fields saved together before a retarget can reach a device."""
+
+    pending_quiet_value: float | bool
+    pending_application_context_id: str
+    pending_retarget_state: _RetargetState
+
+
+def _is_retarget_state(value: object) -> TypeIs[_RetargetState]:
+    return value in ("prepared", "dispatching")
 
 
 class _ObsoleteQuietHoursCallback(Exception):
@@ -2491,9 +2506,12 @@ class QuietHoursManager:
                     control, control.get("pending_application_context_id")
                 ):
                     continue
-                control["pending_quiet_value"] = value
-                control["pending_application_context_id"] = Context().id
-                control["pending_retarget_state"] = "prepared"
+                receipt: _PendingRetargetReceipt = {
+                    "pending_quiet_value": value,
+                    "pending_application_context_id": Context().id,
+                    "pending_retarget_state": "prepared",
+                }
+                control.update(receipt)
             control.pop("restoration_pending", None)
             control.pop("restore_before_apply", None)
             await self._async_save_control_state_locked()
@@ -2501,15 +2519,20 @@ class QuietHoursManager:
                 entity_id, control, observed_context
             ):
                 continue
-            first_dispatch = control.get("pending_retarget_state") == "prepared"
+            retarget_state: _RetargetState | None = control.get(
+                "pending_retarget_state"
+            )
+            first_dispatch = retarget_state == "prepared"
             if first_dispatch:
-                control["pending_retarget_state"] = "dispatching"
+                retarget_state = "dispatching"
+                control["pending_retarget_state"] = retarget_state
                 await self._async_save_control_state_locked()
                 if not await self._async_revalidate_retarget_locked(
                     entity_id, control, observed_context
                 ):
                     if controls.get(entity_id) is control:
-                        control["pending_retarget_state"] = "prepared"
+                        retarget_state = "prepared"
+                        control["pending_retarget_state"] = retarget_state
                         await self._async_save_control_state_locked()
                     continue
             try:
@@ -2588,9 +2611,10 @@ class QuietHoursManager:
         if not context_id:
             return True
         now = dt_util.utcnow()
+        prior: Mapping[str, str] = control.get("prior_retarget_receipts", {})
         receipts = {
             receipt: deadline
-            for receipt, deadline in control.get("prior_retarget_receipts", {}).items()
+            for receipt, deadline in prior.items()
             if (expiry := _safe_iso(deadline)) is not None and expiry > now
         }
         if context_id not in receipts and len(receipts) >= _MAX_PRIOR_RETARGET_RECEIPTS:
@@ -2601,7 +2625,8 @@ class QuietHoursManager:
 
     def _observe_prior_retarget(self, entity_id: str, control: dict[str, Any]) -> bool:
         context = self._control_context_id(entity_id)
-        if context not in control.get("prior_retarget_receipts", {}):
+        prior: Mapping[str, str] = control.get("prior_retarget_receipts", {})
+        if context not in prior:
             return False
         kind = control["kind"]
         current = (
@@ -3678,9 +3703,9 @@ class QuietHoursManager:
     ) -> None:
         self._normalize_baseline_context(control, raw)
         if "pending_retarget_state" in raw:
-            retarget_state = raw["pending_retarget_state"]
+            retarget_state: object = raw["pending_retarget_state"]
             if (
-                retarget_state not in ("prepared", "dispatching")
+                not _is_retarget_state(retarget_state)
                 or "pending_quiet_value" not in control
                 or not raw.get("pending_application_context_id")
             ):

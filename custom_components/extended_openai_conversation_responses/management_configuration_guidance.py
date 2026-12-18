@@ -10,9 +10,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .agent_config import AgentConfigError, normalized_function_call_budget
+from .camera_inspection import CAMERA_MODELS, camera_connection_supported
 from .const import (
     API_MODE_RESPONSES,
     CONF_API_MODE,
+    CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
     CONF_SKILLS,
@@ -135,6 +137,10 @@ def configuration_guidance_snapshot(
 
     guidance = {
         "effective_api_mode": effective_api_mode,
+        "camera_models": sorted(CAMERA_MODELS)
+        if camera_connection_supported(entry_data, client)
+        else [],
+        "camera_route_model": options.get(CONF_CHAT_MODEL),
         "web_search": {
             "available": web_search_available,
             "reason": reason,

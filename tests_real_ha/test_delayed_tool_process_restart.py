@@ -405,9 +405,11 @@ def _assert_child_ok(result: subprocess.CompletedProcess[str], phase: str) -> No
     )
 
 
+@pytest.mark.usefixtures("socket_enabled")  # Select a free loopback port for HA.
 @pytest.mark.parametrize("exact", [False, True], ids=["legacy-delay", "exact-time"])
 def test_delayed_tool_survives_process_restart_and_never_replays_execution_boundary(
     tmp_path: Path,
+    unused_tcp_port: int,
     exact: bool,
 ) -> None:
     """A pending delayed call survives a real restart and executes exactly once."""
@@ -418,7 +420,8 @@ def test_delayed_tool_survives_process_restart_and_never_replays_execution_bound
     destination.parent.mkdir(parents=True)
     _stage_component(source, destination)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Delayed Tool Process Restart\n",
+        "homeassistant:\n  name: Delayed Tool Process Restart\n"
+        f"http:\n  server_host: 127.0.0.1\n  server_port: {unused_tcp_port}\n",
         encoding="utf-8",
     )
 

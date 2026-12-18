@@ -5,13 +5,22 @@ from __future__ import annotations
 import asyncio
 from typing import cast
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
 
 LOADED_ENTRIES = f"{DOMAIN}.loaded_entries"
 _LOCK = f"{DOMAIN}.global_runtime_lock"
+
+
+def core_shutting_down(hass: HomeAssistant) -> bool:
+    """A late setup must not recreate timers after the one-shot stop hooks."""
+    return getattr(hass, "state", None) in (
+        CoreState.stopping,
+        CoreState.final_write,
+        CoreState.stopped,
+    )
 
 
 def initialize_global_runtime(hass: HomeAssistant) -> set[str]:

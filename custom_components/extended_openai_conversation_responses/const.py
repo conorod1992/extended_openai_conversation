@@ -26,6 +26,7 @@ CONF_API_VERSION = "api_version"
 CONF_SKIP_AUTHENTICATION = "skip_authentication"
 DEFAULT_SKIP_AUTHENTICATION = False
 CONF_API_PROVIDER = "api_provider"
+CONF_EXPLICIT_OPENAI_APIM = "explicit_openai_apim"
 API_PROVIDERS = [
     {"key": "openai", "label": "OpenAI"},
     {"key": "azure", "label": "Azure OpenAI"},
@@ -60,6 +61,14 @@ entity_id,name,state,area_id,aliases
 ```
 """
 CONF_CONTINUE_CONVERSATION = "continue_conversation"
+CONF_CAMERA_INSPECTION = "camera_inspection"
+CONF_REPEAT_LAST_RESPONSE = "repeat_last_response"
+CONF_SHORTCUT_CREATION_MODE = "shortcut_creation_mode"
+SHORTCUT_CREATION_MODES = ("disabled", "on_request", "proactive")
+CONF_SHORTCUT_CREATION = "shortcut_creation"
+CONF_SHORTCUT_CREATORS = "shortcut_creators"
+CONF_SHORTCUT_CREATION_IN_GUEST_MODE = "shortcut_creation_in_guest_mode"
+SHORTCUT_CREATION_POLICIES = ("off", "admins", "selected", "anyone")
 CONTINUE_CONVERSATION_DEFAULT = "ha_default"
 CONTINUE_CONVERSATION_ALWAYS = "always"
 CONTINUE_CONVERSATION_CONDITIONAL = "conditional"
@@ -547,6 +556,8 @@ SERVICE_TIER_OPTIONS = ["auto", "default", "flex", "fast", "priority", "ultrafas
 
 # Reasoning Effort options (extended levels are handled separately)
 CONF_REASONING_EFFORT = "reasoning_effort"
+CONF_RESPONSE_VERBOSITY = "response_verbosity"
+RESPONSE_VERBOSITY_OPTIONS = ("default", "low", "medium", "high")
 DEFAULT_REASONING_EFFORT = "low"
 REASONING_EFFORT_OPTIONS = ["low", "medium", "high"]
 

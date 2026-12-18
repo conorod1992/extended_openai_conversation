@@ -10,6 +10,7 @@ import os
 from typing import Annotated, Any, cast, get_args, get_origin
 from urllib.parse import SplitResult, parse_qsl, urlsplit
 
+import httpx
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -25,7 +26,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.template import Template
 
-from .const import CONF_CHAT_MODEL, DEFAULT_API_PROVIDER, DEFAULT_CONF_BASE_URL
+from .const import (
+    CONF_CHAT_MODEL,
+    CONF_EXPLICIT_OPENAI_APIM,
+    DEFAULT_API_PROVIDER,
+    DEFAULT_CONF_BASE_URL,
+)
 from .entity_context_cache import (
     get_entity_prompt_metadata,
     normalize_entity_aliases as normalize_entity_aliases,
@@ -33,14 +39,18 @@ from .entity_context_cache import (
 from .ha_permissions import filter_entities_for_active_user
 from .model_capabilities import select_api_path
 from .model_catalog import compatibility_capabilities, model_metadata
-from .provider_errors import provider_transport_error
+from .provider_errors import (
+    ProviderStreamError,
+    classify_config_provider_error,
+    provider_transport_error,
+    raise_for_provider_error,
+)
 from .provider_transport_logging import protect_provider_transport_logging
 
 _LOGGER = logging.getLogger(__name__)
 
 
 AZURE_DOMAINS = ("openai.azure.com", "azure-api.net", "services.ai.azure.com")
-CONF_EXPLICIT_OPENAI_APIM = "explicit_openai_apim"
 _EXPLICIT_OPENAI_APIM = "openai-apim"
 DEFAULT_OPENAI_SETUP_MODEL = "gpt-6.1-terra"
 _OPENAI_ENDPOINT = urlsplit(DEFAULT_CONF_BASE_URL)
@@ -85,11 +95,20 @@ def get_reasoning_effort_options(
     return list(model_metadata(model, provider=provider)["reasoning"]["efforts"])
 
 
-def get_exposed_entities(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """Get Assist-exposed entities the authenticated caller may read."""
+def get_exposed_entities(
+    hass: HomeAssistant, entity_ids: set[str] | None = None
+) -> list[dict[str, Any]]:
+    """Get readable Assist entities, optionally limited to current action targets."""
+    candidates = (
+        hass.states.async_all()
+        if entity_ids is None
+        else [
+            state for key in entity_ids if (state := hass.states.get(key)) is not None
+        ]
+    )
     states = [
         state
-        for state in hass.states.async_all()
+        for state in candidates
         if async_should_expose(hass, conversation.DOMAIN, state.entity_id)
     ]
     exposed_entities = []
@@ -496,9 +515,20 @@ async def get_authenticated_client(
         # SDK 2 returns an async paginator immediately; SDK 3 returns a
         # coroutine. Materialize either awaitable exactly once before iterating.
         page = await response if isawaitable(response) else response
+        # The SDK can iterate a 200 error object like an empty model list.
+        # Check before accepting the probe, including pages with no items.
+        raise_for_provider_error(page)
         async for _ in page:
             break
-    except (TimeoutError, ConnectionError) as err:
+    except ProviderStreamError as err:
+        # Never validate a candidate on a failed probe. Existing connections
+        # can still answer when a gateway only rejects the model-list feature.
+        if (
+            not allow_transient_probe_failure
+            or classify_config_provider_error(err) == "invalid_auth"
+        ):
+            raise
+    except (TimeoutError, ConnectionError, httpx.RequestError) as err:
         if not allow_transient_probe_failure:
             raise provider_transport_error(err) from err
     except APIConnectionError:

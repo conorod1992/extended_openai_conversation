@@ -948,3 +948,53 @@ async def test_partial_coverage_preserves_lexical_and_semantic_matches(monkeypat
     assert [row.content for row in await memory.async_search(
         "alice", query, query_embedding=vector, hybrid=True,
     )] == ["basement heating", "Boiler schedule"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        memory_module._EmbeddingPreparationBudgetExhausted,
+        memory_module._EmbeddingPreparationTimedOut,
+        TimeoutError,
+    ],
+)
+async def test_stale_preparation_failure_does_not_throttle_replacement_provider(
+    failure,
+):
+    memory = await _memory()
+    await memory.async_add("alice", "Oscar is a Cavachon.", "pets", "explicit")
+    replacement = AsyncMock(side_effect=lambda inputs: [[1.0, 0.0] for _ in inputs])
+
+    async def old_provider(inputs):
+        memory.set_embedding_provider(replacement, "new", space_id="new-space")
+        raise failure()
+
+    memory.set_embedding_provider(old_provider, "old", space_id="old-space")
+    assert (
+        await memory.async_prepare_hybrid(["alice"], "breed", category="pets") is None
+    )
+    replacement.assert_not_awaited()
+    assert not memory._preparation_retry_at
+    assert await memory.async_prepare_hybrid(["alice"], "breed", category="pets") == [
+        1.0,
+        0.0,
+    ]
+    assert replacement.await_count == 2
+    assert {entry.space_id for entry in memory._embedding_cache.values()} == {
+        "new-space"
+    }
+
+
+async def test_embedding_capacity_smaller_than_one_vector_keeps_lexical_recall(
+    monkeypatch,
+):
+    memory = await _memory()
+    await memory.async_add("alice", "Oscar is a Cavachon.", "pets", "explicit")
+    provider = AsyncMock(side_effect=lambda inputs: [[1.0, 0.0] for _ in inputs])
+    memory.set_embedding_provider(provider, "alias")
+    monkeypatch.setattr(memory_module, "MAX_CACHED_EMBEDDING_VALUES", 1)
+    assert (
+        await memory.async_prepare_hybrid(["alice"], "breed", category="pets") is None
+    )
+    assert not memory._embedding_cache
+    assert len(await memory.async_search(["alice"], "Oscar")) == 1

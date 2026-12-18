@@ -118,3 +118,29 @@ async def test_ha_private_failure_on_both_wires(
         if failure == "flagged":
             assert retained["result"]["data"] == data
     assert len(tool.calls) == 1
+
+
+@pytest.mark.parametrize("uncertain", [False, True])
+async def test_live_tool_preserves_already_public_failures(hass, caplog, uncertain):
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        EffectOutcomeUnknown,
+    )
+
+    error = EffectOutcomeUnknown() if uncertain else SanitizedUnexpectedBackendError()
+
+    class FailingTool(Echo):
+        async def async_call(self, hass, tool_input, llm_context):
+            self.calls.append(tool_input)
+            raise error
+
+    tool = FailingTool()
+    snapshot, _ = caller_api_tools(
+        await TestAPI(hass, tools=[tool]).async_get_api_instance(context())
+    )
+    live = next(iter(snapshot.tools.values()))
+    call = llm.ToolInput(id="only", tool_name=tool.name, tool_args={"value": "hello"})
+    with pytest.raises(type(error)) as caught:
+        await live.async_call(call)
+    assert caught.value is error
+    assert len(tool.calls) == 1
+    assert "HA tool backend failed" not in caplog.text

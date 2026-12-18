@@ -95,3 +95,33 @@ async def test_authorized_script_service_preserves_native_call_contract(
         target={"entity_id": "light.kitchen"},
         return_response=True,
     )
+
+
+@pytest.mark.parametrize("method", ["async_fire", "async_fire_internal"])
+def test_scheduled_script_event_rechecks_user_after_removal(hass, method):
+    """Both EventBus entry points consult current membership on every submission."""
+    from custom_components.extended_openai_conversation_responses.delayed_tools import (
+        DelayedExecutionContext,
+    )
+    from homeassistant.core import Context
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.util import dt as dt_util
+
+    user = SimpleNamespace(is_active=True)
+    users = {"owner": user}
+    hass.auth._store = SimpleNamespace(_users=users)
+    context = DelayedExecutionContext(
+        Context(user_id="owner"),
+        None,
+        "script",
+        dt_util.utcnow(),
+        None,
+        require_current_access=lambda: None,
+    )
+    wrapped = script._AuthorizedScriptHass(hass, None, [], delayed=context)
+    fire = getattr(wrapped.bus, method)
+    fire("first_event")
+    del users["owner"]
+    with pytest.raises(HomeAssistantError, match="user is no longer active"):
+        fire("blocked_event")
+    getattr(hass.bus, method).assert_called_once_with("first_event")

@@ -404,3 +404,103 @@ async def test_tolerant_agent_test_clean_and_collection_level_warning_paths(
     assert result.checks[-1].name == "Function Tools"
     assert result.checks[-1].status == "Warning"
     assert "configuration was quarantined" in result.checks[-1].message
+
+
+def test_voice_repair_preserves_both_invalid_model_values_and_quarantined_tools():
+    """Disabling a stale identity cannot silently normalize unrelated damage."""
+    data, valid, _ = _mixed_unknown_native_data()
+    data.update(voice_default_user_id="a" * 32, max_tokens="damaged")
+    original = deepcopy(data)
+    subentry = SimpleNamespace(data=data, title="Assistant")
+    issues = {}
+    updates = {"voice_default_user_id": ""}
+    raw, display = quarantine.merge_unchanged_function_configuration(
+        subentry, updates, repair_issues=issues
+    )
+    assert raw == {**original, **updates}
+    assert display[CONF_FUNCTION_TOOLS] == [valid]
+    assert "max_tokens" in issues
+    assert data == original
+
+
+def test_unrelated_damage_does_not_allow_a_second_invalid_edit():
+    """Reject the edited setting even when validation first found older damage."""
+    data, _, _ = _mixed_unknown_native_data()
+    data["prompt"] = ["unusable"]
+    original = deepcopy(data)
+    with pytest.raises(quarantine.AgentConfigError) as error:
+        quarantine.merge_unchanged_function_configuration(
+            SimpleNamespace(data=data, title="Assistant"),
+            {"conversation_timeout_minutes": -1},
+            repair_issues={},
+        )
+    assert error.value.field == "conversation_timeout_minutes"
+    assert data == original
+
+
+def test_quarantine_cannot_rename_a_group_over_a_hidden_damaged_definition():
+    raw, valid, _ = _mixed_unknown_native_data()
+    raw[CONF_FUNCTION_GROUPS] = [
+        {
+            "id": "visible",
+            "name": "Lights",
+            "description": "Tools",
+            "loading_mode": "on_demand",
+            "functions": [valid["spec"]["name"]],
+        },
+        {"id": "occupied", "functions": "damaged"},
+    ]
+    original = deepcopy(raw)
+    state = mutations.function_configuration_repair_state(raw)
+    assert [group["id"] for group in state.groups] == ["visible"]
+    edited = [{**state.groups[0], "id": "occupied"}]
+    with pytest.raises(quarantine.HomeAssistantError, match="Group already exists"):
+        mutations.prepare_quarantined_function_configuration(
+            raw, state.valid, edited, state, renamed_group=("visible", "occupied")
+        )
+    assert raw == original
+
+
+def test_quarantine_tool_rename_and_move_preserves_other_unavailable_members():
+    raw, valid, invalid = _mixed_unknown_native_data()
+    old, hidden = valid["spec"]["name"], invalid["spec"]["name"]
+    # A structurally invalid group has no usable membership projection.
+    raw[CONF_FUNCTION_GROUPS] = [{"id": "broken", "functions": [old, hidden]}]
+    state = mutations.function_configuration_repair_state(raw)
+    assert state.groups == []
+    tools = deepcopy(state.valid)
+    tools[0]["spec"]["name"] = "renamed"
+    new = {
+        "id": "new",
+        "name": "Lights",
+        "description": "Tools",
+        "loading_mode": "on_demand",
+        "functions": ["renamed"],
+    }
+    prepared = mutations.prepare_quarantined_function_configuration(
+        raw, tools, [new], state, renamed_function=(old, "renamed")
+    )
+    assert prepared.persisted[CONF_FUNCTION_GROUPS] == [
+        new,
+        {"id": "broken", "functions": [hidden]},
+    ]
+    assert yaml.safe_load(prepared.persisted[CONF_FUNCTION_TOOLS]) == [*tools, invalid]
+    assert raw[CONF_FUNCTION_GROUPS][0]["functions"] == [old, hidden]
+
+
+def test_group_repair_preserves_missing_tools_field_and_rejects_stale_unreadable_tools():
+    raw = {CONF_FUNCTION_GROUPS: [{"id": "broken", "functions": "damaged"}]}
+    state = mutations.function_configuration_repair_state(raw)
+    prepared = mutations.prepare_quarantined_function_configuration(
+        raw, state.valid, [], state, deleted_group="broken"
+    )
+    assert prepared.persisted[CONF_FUNCTION_GROUPS] == []
+    assert CONF_FUNCTION_TOOLS not in prepared.persisted
+
+    # An earlier editable projection must not overwrite an unreadable collection.
+    raw[CONF_FUNCTION_TOOLS] = "[invalid"
+    with pytest.raises(quarantine.HomeAssistantError, match="cannot be isolated"):
+        mutations.prepare_quarantined_function_configuration(
+            raw, state.valid, [], state, deleted_group="broken"
+        )
+    assert raw[CONF_FUNCTION_TOOLS] == "[invalid"

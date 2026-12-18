@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from openai import APIConnectionError, AuthenticationError
+from openai import APIConnectionError, APIStatusError, AuthenticationError
 import pytest
 
 from custom_components.extended_openai_conversation_responses import async_setup_entry
@@ -27,7 +27,16 @@ def _authentication_error() -> AuthenticationError:
     )
 
 
-async def test_setup_invalid_credentials_requests_reauthentication(hass, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [
+        _authentication_error(),
+        APIStatusError("unauthorized", response=MagicMock(status_code=401), body=None),
+    ],
+)
+async def test_setup_invalid_credentials_requests_reauthentication(
+    hass, monkeypatch, failure
+) -> None:
     monkeypatch.setattr(
         "custom_components.extended_openai_conversation_responses.agent_deletion.async_delete_removed_subentries",
         AsyncMock(),
@@ -38,7 +47,7 @@ async def test_setup_invalid_credentials_requests_reauthentication(hass, monkeyp
     with (
         patch(
             "custom_components.extended_openai_conversation_responses.get_authenticated_client",
-            AsyncMock(side_effect=_authentication_error()),
+            AsyncMock(side_effect=failure),
         ),
         pytest.raises(ConfigEntryAuthFailed),
     ):
@@ -89,10 +98,12 @@ async def test_reauthentication_preserves_provider_and_selects_reload_owner(
     )
     flow = SimpleNamespace(
         _reauth_entry=entry,
+        _reauth_data=dict(entry.data),
         hass=MagicMock(),
         async_abort=MagicMock(return_value={"type": "abort"}),
         async_show_form=MagicMock(),
     )
+    flow.hass.config_entries.async_get_entry.return_value = entry
     flow.hass.config_entries.async_update_entry.return_value = changed
     with patch(
         "custom_components.extended_openai_conversation_responses.config_flow.validate_input",

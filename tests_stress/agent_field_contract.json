@@ -80,6 +80,16 @@
         "reason": "Boundary/lifecycle evidence: maximal_agent_fixture.py and test_backup_inventory.py."
       }
     },
+    "CONF_CAMERA_INSPECTION": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "standard",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "The full backup test enables camera inspection. test_camera_inspection.py covers Guest Mode and the provider image boundary."
+      }
+    },
     "CONF_CHAT_MODEL": {
       "save_reload": "config_subentry",
       "persistence": "ha_config_entries",
@@ -650,6 +660,26 @@
         "dimension": "reasoning_profile"
       }
     },
+    "CONF_REPEAT_LAST_RESPONSE": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "standard",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "The full backup test disables repeats. test_satellite_repeat.py exercises the setting through Assist."
+      }
+    },
+    "CONF_RESPONSE_VERBOSITY": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "standard",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "test_assistant_response_preferences.py checks configuration round trips and the provider request for supported models."
+      }
+    },
     "CONF_SERVICE_TIER": {
       "save_reload": "config_subentry",
       "persistence": "ha_config_entries",
@@ -678,6 +708,46 @@
       "coverage": {
         "kind": "combinatorial_dimension",
         "dimension": "shared_memory_mode"
+      }
+    },
+    "CONF_SHORTCUT_CREATION": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "standard",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "The backup round trip uses Selected users. test_simple_request_rules.py checks signed and unsigned creation."
+      }
+    },
+    "CONF_SHORTCUT_CREATION_IN_GUEST_MODE": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "standard",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "The backup round trip enables this setting. test_simple_request_rules.py checks Guest Mode restrictions."
+      }
+    },
+    "CONF_SHORTCUT_CREATION_MODE": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "special",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "Legacy configurations derive the mode from the saved policy. test_simple_request_rules.py checks changes to that mode."
+      }
+    },
+    "CONF_SHORTCUT_CREATORS": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "special",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "The full backup test uses an existing HA user. test_transfer_user_mapping.py checks account mapping and dormant selections."
       }
     },
     "CONF_SHORTEN_TOOL_CALL_ID": {
@@ -893,6 +963,7 @@
       "gpt-6.1-terra",
       "gpt-6.2-astra",
       "gpt-6.2-sol",
+      "gpt-6.3-astra",
       "o3",
       "o3-2025-04-16",
       "o3-pro",
@@ -1073,6 +1144,23 @@
       "priority",
       "ultrafast"
     ],
+    "RESPONSE_VERBOSITY_OPTIONS": [
+      "default",
+      "low",
+      "medium",
+      "high"
+    ],
+    "SHORTCUT_CREATION_MODES": [
+      "disabled",
+      "on_request",
+      "proactive"
+    ],
+    "SHORTCUT_CREATION_POLICIES": [
+      "off",
+      "admins",
+      "selected",
+      "anyone"
+    ],
     "MEMORY_RETRIEVAL_MODES": [
       "lexical",
       "hybrid"
@@ -1129,5 +1217,5 @@
       240
     ]
   },
-  "catalogue_capability_digest": "1e8f34df9169714781188c7033c147c4f13dcdb6a586e298fa95f0af906bce41"
+  "catalogue_capability_digest": "d3b817ddab874954f2db599e733db6071d18329277721e595d457625ce89779a"
 }

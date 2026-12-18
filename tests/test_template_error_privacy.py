@@ -74,3 +74,21 @@ async def test_backend_template_failure_has_no_source(hass, backend, strict):
     assert "not-a-number" not in public
     assert "{{" not in public
     assert "Template rendering failed" in public
+
+
+def test_operational_explanation_only_trusts_the_exact_prompt_error():
+    """Expose the setting name without trusting text from a template extension."""
+    from custom_components.extended_openai_conversation_responses.public_errors import (
+        AssistantPromptError,
+        safe_operational_explanation,
+    )
+
+    class ExtensionError(AssistantPromptError):
+        def __str__(self):
+            return "PRIVATE-TEMPLATE-CONTENT"
+
+    trusted = AssistantPromptError("prompt")
+    assert "System prompt" in safe_operational_explanation(trusted)
+    assert safe_operational_explanation(ExtensionError("prompt")) == str(
+        SanitizedTemplateError()
+    )

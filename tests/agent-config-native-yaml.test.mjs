@@ -156,6 +156,27 @@ function makeHarness({initialYaml = "", call, defined = true, definitionPromise 
 
 try {
   {
+    const harness = makeHarness();
+    bindNativeToolYaml(harness.panel);
+    await flush();
+    const adapter = harness.panel._toolYamlEditorAdapter;
+    const exact = JSON.stringify({name:"default", type:"script"});
+    const draft = `# Keep this comment\n${exact}\n`;
+    await adapter.setYaml(draft, undefined, {preserveText:true});
+    adapter.retryNative();
+    await flush();
+    assert.equal(harness.editor.hidden, true);
+    assert.equal(harness.textarea.hidden, false);
+    assert.equal(harness.textarea.value, draft);
+    harness.editor.emit("value-changed");
+    assert.equal(adapter.getYaml(), draft, "hidden native updates cannot replace the original text");
+    await adapter.setYaml(exact, undefined, {preserveText:true});
+    assert.equal(harness.editor.hidden, false, "an exact native document can be used");
+    await adapter.setYaml(draft);
+    assert.equal(harness.editor.hidden, false, "subsequent ordinary loads keep their native behavior");
+  }
+
+  {
     const yaml = "name: Existing tool\ntype: script\nsequence: []\n";
     const harness = makeHarness({
       initialYaml: yaml,

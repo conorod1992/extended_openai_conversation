@@ -3,14 +3,89 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
+import pytest
+
+from custom_components.extended_openai_conversation_responses.delayed_authorization import (
+    bind_delayed_origin,
+)
+from custom_components.extended_openai_conversation_responses.delayed_tools import (
+    DelayedExecutionContext,
+)
 from custom_components.extended_openai_conversation_responses.functions import (
     EditFileFunction,
-)
-from custom_components.extended_openai_conversation_responses.functions import (
     file as file_module,
 )
+from homeassistant.core import Context
+from homeassistant.util import dt as dt_util
 from tests.helpers import prepare_function_tool_from_yaml
+
+
+@pytest.mark.parametrize("when", ["lock", "snapshot", "no_match", "unchanged"])
+async def test_delayed_edit_rechecks_after_the_file_lock_and_snapshot(
+    hass, tmp_path, monkeypatch, when
+):
+    """Revoke the caller during the actual per-path wait or executor read."""
+    target = tmp_path / "extended_openai_conversation_responses" / "delayed.txt"
+    target.write_text("unchanged")
+    config = prepare_function_tool_from_yaml("edit_file_example.yaml", 0)["function"]
+    user = SimpleNamespace(is_active=True)
+    hass.auth.async_get_user.return_value = user
+    delayed = DelayedExecutionContext(
+        Context(user_id="caller"),
+        None,
+        "edit_file",
+        dt_util.utcnow(),
+        None,
+        require_current_access=lambda: None,
+    )
+    lock = file_module._get_edit_lock(hass, target.resolve())
+    waiting = asyncio.Event()
+    acquire = lock.acquire
+    executor = hass.async_add_executor_job
+    reads = []
+
+    async def observe_lock():
+        waiting.set()
+        return await acquire()
+
+    async def observe_read(function, *args):
+        result = await executor(function, *args)
+        if function is file_module._read_text_bounded_snapshot:
+            reads.append(args[0])
+            if when in {"snapshot", "no_match"}:
+                user.is_active = False
+        return result
+
+    monkeypatch.setattr(hass, "async_add_executor_job", observe_read)
+    with bind_delayed_origin(delayed.async_require_active_user):
+        async with lock:
+            monkeypatch.setattr(lock, "acquire", observe_lock)
+            task = asyncio.create_task(
+                EditFileFunction().execute(
+                    hass,
+                    config,
+                    {
+                        "filename": target.name,
+                        "old_text": "absent" if when == "no_match" else "unchanged",
+                        "new_text": "updated",
+                    },
+                    delayed,
+                    [],
+                )
+            )
+            await asyncio.wait_for(waiting.wait(), timeout=5)
+            if when == "lock":
+                user.is_active = False
+        result = await task
+    assert reads == ([] if when == "lock" else [target.resolve()])
+    if when == "unchanged":
+        assert result["success"] is True
+        assert target.read_text() == "updated"
+    else:
+        assert "no longer active" in result["error"]
+        assert target.read_text() == "unchanged"
 
 
 async def test_concurrent_edits_to_same_file_are_serialized(
