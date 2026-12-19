@@ -76,6 +76,7 @@ test("A provider error stops spending and preserves completed trials", async ({p
   await run.click();
   await expect(panel.locator("#bench-status")).toContainText("Quota exceeded");
   await expect(panel.locator("#bench-results")).toContainText("1 of 1 passed");
+  await expect(panel.locator("#bench-results")).toContainText("1 of 5 runs complete");
   await expect(run).toBeEnabled();
   expect(await page.evaluate(() => window.trials)).toEqual(["luna","sol"]);
 });
@@ -193,6 +194,7 @@ for (const width of [390,1280]) test("Sol tier report on "+width+"px", async ({p
 
 for (const [scenario,baseline,other,delta] of [
   ["slower", [500,500,500], [600,600,600], "100 ms slower (20.0%)"],
+  ["small change", [5000,5000,5000], [4999,4999,4999], "1 ms quicker (<0.1%)"],
   ["tie", [500,500,500], [500,500,500], "No change"],
   ["zero baseline", [0,0,0], [100,100,100], "100 ms slower"],
   ["failed baseline", [null,500,500], [100,100,100], null],
@@ -236,5 +238,26 @@ test("An interrupted comparison keeps the open details and omits provisional dif
     await expect(output.locator("li").first()).toBeVisible();
   }
   await expect(panel.locator("#bench-status")).toHaveText("Stopped.");
+  await expect(output).not.toContainText("Median vs baseline");
+});
+
+test("Auto reports mixed and unverified tiers before expanding details", async ({page}) => {
+  const panel = await setup(page, true);
+  await panel.locator("#bench-first-tier").selectOption("auto");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS;
+    const tiers = ["default", "fast", null];
+    host.hass.callWS = async request => {
+      const row = await call(request);
+      if (request.action !== "bench_trial") return row;
+      return {...row,passed:true,actual_tier:request.name === "luna" ? tiers.shift() : "default"};
+    };
+  });
+  await panel.locator("#bench-run").click();
+  await expect(panel.locator("#bench-status")).toHaveText("Comparison complete.");
+  const output = panel.locator("#bench-results");
+  await expect(output.locator(".metric").first()).toContainText("3 of 3 passed · 3 used for timing");
+  await expect(output.getByText("Includes times with unverified tiers.")).toBeVisible();
+  await expect(output.getByText("Includes multiple processing tiers.")).toBeVisible();
   await expect(output).not.toContainText("Median vs baseline");
 });

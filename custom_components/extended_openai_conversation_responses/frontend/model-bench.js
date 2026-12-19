@@ -31,7 +31,8 @@ function statistics({tier, trials}) {
   const mid = Math.floor(n / 2);
   return {
     passed:passed.length, n, automatic,
-    comparable:n >= 3 && included.every(t => labels.has(t.actual_tier)),
+    unverified:included.some(t => !labels.has(t.actual_tier)),
+    mixed:new Set(included.map(t => t.actual_tier).filter(t => labels.has(t))).size > 1,
     median:n % 2 ? times[mid] : n ? (times[mid-1] + times[mid]) / 2 : 0,
     average:n ? times.reduce((a,b) => a+b, 0) / n : 0,
     range:n ? times[n-1] - times[0] : 0,
@@ -42,7 +43,8 @@ function difference(base, value, percent = false) {
   const delta = Math.round((base - value) * 10) / 10;
   if (!delta) return "No change";
   const amount = Math.abs(delta);
-  const pct = percent && base ? ` (${(100 * amount / base).toFixed(1)}%)` : "";
+  const ratio = base ? 100 * amount / base : 0;
+  const pct = percent && ratio ? ` (${ratio < 0.1 ? "<0.1" : ratio.toFixed(1)}%)` : "";
   return `${amount} ms ${delta > 0 ? "quicker" : "slower"}${pct}`;
 }
 
@@ -64,6 +66,7 @@ function report(output, rows, count) {
   const complete = rows.every(row => row.trials.length === count);
   const stats = rows.map(statistics);
   const base = stats[0];
+  const comparable = s => s.n >= 3 && !s.unverified;
   let variable = false;
   rows.forEach((choice,i) => {
     const {tier, trials} = choice;
@@ -80,15 +83,18 @@ function report(output, rows, count) {
     line("strong", s.n ? `${s.median} ms median` : "No eligible times");
     if (s.n) line("div", `${Math.round(s.average * 10) / 10} ms average`);
     if (s.n < s.passed) line("small", "Only verified tier matches are included.");
+    if (s.unverified) line("small", "Includes times with unverified tiers.");
+    if (s.mixed) line("small", "Includes multiple processing tiers.");
+    if (!complete) line("small", `${trials.length} of ${count} runs complete`);
     if (!i) line("b", "Baseline");
-    else if (complete && base.comparable && s.comparable) {
+    else if (complete && comparable(base) && comparable(s)) {
       line("b", "Median vs baseline");
       line("div", difference(base.median, s.median, true));
       line("small", "Average difference · " + difference(base.average, s.average));
       const spread = Math.max(s.range, base.range);
       if (spread && spread >= Math.abs(base.median - s.median)) variable = true;
     } else if (complete) {
-      line("small", "Comparison needs three correct calls with reported tiers in each choice. Explicit tiers must match.");
+      line("small", "Each choice needs at least three eligible times, all with verified tiers.");
     }
     grid.append(card);
     const heading = document.createElement("h4");
