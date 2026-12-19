@@ -13,7 +13,7 @@ export const benchMarkup = `<section class="content-card" id="model-bench">
     <button class="secondary" type="button" id="bench-toggle">Add third model</button>
     <label>Runs per choice<select id="bench-count"><option>3</option><option>4</option><option>5</option></select></label>
     <p>Each run sends one billable request at the recommended effort. Fast and Ultrafast may cost more. Auto uses the project setting. Leaving stops future runs.</p>
-    <p>Times include network, provider processing and tool call validation. The first request may take longer. Compare medians over several runs.</p>
+    <p>Times include network, provider processing and tool call validation. The first request may take longer. The first choice is the baseline. Compare medians over several runs.</p>
     <div class="section-actions"><button type="button" id="bench-run"></button><button type="button" class="secondary" id="bench-stop" hidden>Stop after this run</button></div>
   </div>
   <p role="status" id="bench-status"></p><div id="bench-results"></div>
@@ -22,35 +22,89 @@ export const benchMarkup = `<section class="content-card" id="model-bench">
 const labels = new Map(Object.entries({default:"Standard", fast:"Fast", ultrafast:"Ultrafast", auto:"Auto", implicit:"Provider default", flex:"Flex"}));
 const title = choice => choice.name + " · " + labels.get(choice.tier);
 
+function statistics({tier, trials}) {
+  const automatic = tier === "auto" || tier === "implicit";
+  const passed = trials.filter(t => t.passed);
+  const included = passed.filter(t => automatic || t.actual_tier === tier);
+  const times = included.map(t => t.ms).sort((a,b) => a-b);
+  const n = times.length;
+  const mid = Math.floor(n / 2);
+  return {
+    passed:passed.length, n, automatic,
+    comparable:n >= 3 && included.every(t => labels.has(t.actual_tier)),
+    median:n % 2 ? times[mid] : n ? (times[mid-1] + times[mid]) / 2 : 0,
+    average:n ? times.reduce((a,b) => a+b, 0) / n : 0,
+    range:n ? times[n-1] - times[0] : 0,
+  };
+}
+
+function difference(base, value, percent = false) {
+  const delta = Math.round((base - value) * 10) / 10;
+  if (!delta) return "No change";
+  const amount = Math.abs(delta);
+  const pct = percent && base ? ` (${(100 * amount / base).toFixed(1)}%)` : "";
+  return `${amount} ms ${delta > 0 ? "quicker" : "slower"}${pct}`;
+}
+
 function report(output, rows, count) {
-  output.replaceChildren();
-  for (const choice of rows) {
+  // Keep the disclosure and its keyboard focus across incoming trials.
+  if (!output.childElementCount) {
+    output.innerHTML = `<div class="metric-grid"></div>
+      <p class="bench-warning" hidden>The times varied as much as or more than the gap between some medians. Repeat the test to see if the difference holds.</p>
+      <details><summary>Individual results</summary><div></div></details>
+      <details><summary>Will I notice the difference?</summary>
+        <p>As a rough guide, under 100 ms can be hard to notice. A few hundred milliseconds may feel quicker, and half a second is often noticeable. This varies by person and task.</p>
+        <p>These times exclude speech recognition, device actions and spoken replies. A slow first run can skew the average more than the median.</p>
+      </details>`;
+  }
+  const grid = output.querySelector(".metric-grid");
+  const results = output.querySelector("details div");
+  grid.replaceChildren();
+  results.replaceChildren();
+  const complete = rows.every(row => row.trials.length === count);
+  const stats = rows.map(statistics);
+  const base = stats[0];
+  let variable = false;
+  rows.forEach((choice,i) => {
     const {tier, trials} = choice;
-    const automatic = tier === "auto" || tier === "implicit";
-    const passed = trials.filter(t => t.passed);
-    const times = passed.filter(t => automatic || t.actual_tier === tier).map(t => t.ms).sort((a,b) => a-b);
-    const heading = document.createElement("h3");
-    heading.textContent = title(choice);
-    const summary = document.createElement("p");
-    summary.textContent = `${passed.length} of ${trials.length} passed · ${count} planned`;
-    if (times.length) {
-      const mid = Math.floor(times.length / 2);
-      const median = times.length % 2 ? times[mid] : (times[mid-1] + times[mid]) / 2;
-      summary.textContent += ` · Median time to correct call ${median} ms`;
+    const s = stats[i];
+    const card = document.createElement("section");
+    card.className = "metric";
+    const line = (tag, text) => {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      card.append(node);
+    };
+    line("h3", title(choice));
+    line("span", `${s.passed} of ${trials.length} passed · ${s.n} used for timing`);
+    line("strong", s.n ? `${s.median} ms median` : "No eligible times");
+    if (s.n) line("div", `${Math.round(s.average * 10) / 10} ms average`);
+    if (s.n < s.passed) line("small", "Only verified tier matches are included.");
+    if (!i) line("b", "Baseline");
+    else if (complete && base.comparable && s.comparable) {
+      line("b", "Median vs baseline");
+      line("div", difference(base.median, s.median, true));
+      line("small", "Average difference · " + difference(base.average, s.average));
+      const spread = Math.max(s.range, base.range);
+      if (spread && spread >= Math.abs(base.median - s.median)) variable = true;
+    } else if (complete) {
+      line("small", "Comparison needs three correct calls with reported tiers in each choice. Explicit tiers must match.");
     }
-    if (times.length < passed.length) summary.textContent += " · Only verified tier matches count toward the median.";
-    if (trials.length) summary.textContent += ` · Effort ${trials[0].effort ?? "unspecified"}`;
+    grid.append(card);
+    const heading = document.createElement("h4");
+    heading.textContent = title(choice) + (trials.length ? " · Effort " + (trials[0].effort ?? "unspecified") : "");
     const list = document.createElement("ol");
     for (const trial of trials) {
       const row = document.createElement("li");
       const actual = labels.get(trial.actual_tier);
       const note = actual ? "Served on " + actual : "Tier unverified";
       row.textContent = `${trial.passed ? "Pass" : "Failed to request the correct action"} · ${trial.ms} ms · ${note}`;
-      if (!automatic && trial.actual_tier !== tier) row.textContent += " · Excluded from median";
+      if (!s.automatic && trial.actual_tier !== tier) row.textContent += " · Excluded from timings";
       list.append(row);
     }
-    output.append(heading, summary, list);
-  }
+    results.append(heading, list);
+  });
+  output.querySelector(".bench-warning").hidden = !variable;
 }
 
 function unlock(box) {

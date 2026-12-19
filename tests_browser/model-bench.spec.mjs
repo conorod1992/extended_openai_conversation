@@ -43,7 +43,7 @@ for (const bundle of [false,true]) test("Model Test Bench alternates trials and 
   await expect(results).toContainText("3 of 4 passed");
   await expect(results).toContainText("4 of 4 passed");
   await expect(results.locator("li")).toHaveCount(8);
-  await expect(results.locator("p").first()).toContainText("450 ms");
+  await expect(results.locator(".metric").first()).toContainText("450 ms");
   expect(await panel.locator("#model-bench").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
@@ -142,8 +142,99 @@ test("Same model across tiers separates action passes from verified timings", as
   await expect(panel.locator("#bench-status")).toHaveText("Comparison complete.");
   const results = panel.locator("#bench-results");
   await expect(results.locator("h3")).toHaveText(["luna · Standard","luna · Fast"]);
-  await expect(results.locator("p").last()).toContainText("3 of 3 passed");
-  await expect(results.locator("p").last()).toContainText("600 ms");
+  await expect(results.locator(".metric").last()).toContainText("3 of 3 passed · 1 used for timing");
+  await expect(results.locator(".metric").last()).toContainText("600 ms");
+  await expect(results).not.toContainText("Median vs baseline");
+  await results.locator("summary").first().click();
   await expect(results).toContainText("Served on Standard · Excluded");
   await expect(results).toContainText("Tier unverified · Excluded");
+});
+
+// Replay the Sol trial timings with the first choice deliberately running last in round one.
+for (const width of [390,1280]) test("Sol tier report on "+width+"px", async ({page}) => {
+  await page.setViewportSize({width,height:844});
+  const panel = await setup(page, true);
+  const el = id => panel.locator("#bench-"+id);
+  await el("toggle").click();
+  for (const [id,tier] of [["first","default"],["second","fast"],["third","ultrafast"]]) {
+    await el(id).selectOption("sol");
+    await el(id+"-tier").selectOption(tier);
+  }
+  await panel.evaluate(host => {
+    Math.random = () => 0.4;
+    const call = host.hass.callWS;
+    const samples = {default:[1817,977,744],fast:[1114,954,866],ultrafast:[1381,877,466]};
+    host.hass.callWS = async request => {
+      const row = await call(request);
+      if (request.action !== "bench_trial") return row;
+      return {...row,passed:true,ms:samples[row.actual_tier].shift()};
+    };
+  });
+  await el("run").press("Enter");
+  await expect(el("status")).toHaveText("Comparison complete.");
+  const output = el("results");
+  const cards = output.locator(".metric");
+  await expect(cards.first()).toContainText("Baseline");
+  await expect(cards.first()).toContainText("977 ms median");
+  await expect(cards.first()).toContainText("1179.3 ms average");
+  await expect(cards.nth(1)).toContainText("23 ms quicker (2.4%)");
+  await expect(cards.nth(1)).toContainText("201.3 ms quicker");
+  await expect(cards.last()).toContainText("100 ms quicker (10.2%)");
+  await expect(cards.last()).toContainText("271.3 ms quicker");
+  await expect(output.locator(".bench-warning")).toBeVisible();
+  await expect(output.locator("ol").first()).toBeHidden();
+  await output.locator("summary").first().press("Enter");
+  await expect(output.locator("li")).toHaveCount(9);
+  await expect(output.locator("ol").last()).toContainText("466 ms");
+  await output.locator("summary").last().press("Space");
+  await expect(output.getByText(/As a rough guide/)).toBeVisible();
+  expect(await output.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
+for (const [scenario,baseline,other,delta] of [
+  ["slower", [500,500,500], [600,600,600], "100 ms slower (20.0%)"],
+  ["tie", [500,500,500], [500,500,500], "No change"],
+  ["zero baseline", [0,0,0], [100,100,100], "100 ms slower"],
+  ["failed baseline", [null,500,500], [100,100,100], null],
+  ["no passes", [null,null,null], [null,null,null], null],
+]) test("Timing comparison handles "+scenario, async ({page}) => {
+  const panel = await setup(page, false);
+  await panel.evaluate((host, samples) => {
+    const call = host.hass.callWS;
+    host.hass.callWS = async request => {
+      const row = await call(request);
+      if (request.action !== "bench_trial") return row;
+      const ms = samples[request.name].shift();
+      return {...row,ms:ms ?? 9000,passed:ms !== null};
+    };
+  }, {luna:baseline,sol:other});
+  await panel.locator("#bench-run").click();
+  await expect(panel.locator("#bench-status")).toHaveText("Comparison complete.");
+  const output = panel.locator("#bench-results");
+  await expect(output).not.toContainText(/NaN|Infinity|9000 ms average/);
+  const card = output.locator(".metric").last();
+  if (delta) await expect(card).toContainText(delta);
+  else await expect(card).not.toContainText("Median vs baseline");
+  if (scenario === "no passes") await expect(card).toContainText("No eligible times");
+  if (scenario === "zero baseline") await expect(card).not.toContainText("%");
+  await expect(output.locator(".bench-warning")).toBeHidden();
+});
+
+test("An interrupted comparison keeps the open details and omits provisional differences", async ({page}) => {
+  const panel = await setup(page, true, true);
+  await panel.locator("#bench-count").selectOption("5");
+  await panel.locator("#bench-run").click();
+  const output = panel.locator("#bench-results");
+  const summary = output.locator("summary").first();
+  for (let n=1; n<=8; n++) {
+    await expect.poll(() => page.evaluate(() => window.trials.length)).toBe(n);
+    if (n===8) await panel.locator("#bench-stop").click();
+    await page.evaluate(() => window.releaseTrial());
+    await expect(output.locator("li")).toHaveCount(n);
+    if (n===1) await summary.press("Space");
+    if (n<8) await expect(summary).toBeFocused();
+    await expect(output.locator("li").first()).toBeVisible();
+  }
+  await expect(panel.locator("#bench-status")).toHaveText("Stopped.");
+  await expect(output).not.toContainText("Median vs baseline");
 });

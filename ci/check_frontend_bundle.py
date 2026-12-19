@@ -126,8 +126,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # help bring total JS to 995,897 bytes. Keep the existing entry and CSS limits.
 # Diagnostics Model Test Bench adds the virtual switch comparison controls.
 # Tier verification and optional third choice add about 1.6 kB.
+# Comparison statistics and timing guidance add about 1.8 kB.
 # Keep the separate CSS and management entry limits.
-CEILINGS = {"javascript": 1_002_000, "css": 65_000, "management_entry": 132_500}
+CEILINGS = {"javascript": 1_004_000, "css": 65_000, "management_entry": 132_500}
 
 
 def measure(dist: Path) -> dict[str, int]:
