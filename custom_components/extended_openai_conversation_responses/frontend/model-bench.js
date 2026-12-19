@@ -3,34 +3,50 @@ import {beginOperation} from "./operation-ownership.js";
 
 export const benchMarkup = `<section class="content-card" id="model-bench">
   <h2>Model Test Bench</h2>
-  <p>Compare two models on “Turn off the test switch” using OpenAI Responses. The switch is simulated. Only the test prompt and tool are sent. Home Assistant performs no device actions.</p>
+  <p>Compare two or three model and tier choices on “Turn off the test switch” using OpenAI Responses. The switch is simulated. Only the test prompt and tool are sent. Home Assistant performs no device actions.</p>
   <button type="button" class="secondary" id="bench-load">Choose models</button>
   <div class="config-stack" hidden id="bench-options">
-    <label>First model<select id="bench-first"></select></label>
-    <label>Second model<select id="bench-second"></select></label>
-    <label>Runs per model<select id="bench-count"><option>3</option><option>4</option><option>5</option></select></label>
-    <p>Each run sends one billable request using the recommended effort. Times include the provider round trip through validation of the tool call. Leaving stops future runs.</p>
+    ${["first","second","third"].map((id,i) => `<div class="section-actions" ${i === 2 ? "hidden" : ""}>
+      <label>${["First","Second","Third"][i]} model<select id="bench-${id}"></select></label>
+      <label>Processing tier ${i+1}<select id="bench-${id}-tier"></select></label>
+    </div>`).join("")}
+    <button class="secondary" type="button" id="bench-toggle">Add third model</button>
+    <label>Runs per choice<select id="bench-count"><option>3</option><option>4</option><option>5</option></select></label>
+    <p>Each run sends one billable request at the recommended effort. Fast and Ultrafast may cost more. Auto uses the project setting. Leaving stops future runs.</p>
+    <p>Times include network, provider processing and tool call validation. The first request may take longer. Compare medians over several runs.</p>
     <div class="section-actions"><button type="button" id="bench-run"></button><button type="button" class="secondary" id="bench-stop" hidden>Stop after this run</button></div>
   </div>
   <p role="status" id="bench-status"></p><div id="bench-results"></div>
 </section>`;
 
+const labels = new Map(Object.entries({default:"Standard", fast:"Fast", ultrafast:"Ultrafast", auto:"Auto", implicit:"Provider default", flex:"Flex"}));
+const title = choice => choice.name + " · " + labels.get(choice.tier);
+
 function report(output, rows, count) {
   output.replaceChildren();
-  for (const [model, trials] of rows) {
-    const times = trials.filter(t => t.passed).map(t => t.ms).sort((a,b) => a-b);
-    const middle = Math.floor(times.length / 2);
-    const median = times.length % 2 ? times[middle] : (times[middle-1] + times[middle]) / 2;
+  for (const choice of rows) {
+    const {tier, trials} = choice;
+    const automatic = tier === "auto" || tier === "implicit";
+    const passed = trials.filter(t => t.passed);
+    const times = passed.filter(t => automatic || t.actual_tier === tier).map(t => t.ms).sort((a,b) => a-b);
     const heading = document.createElement("h3");
-    heading.textContent = model;
+    heading.textContent = title(choice);
     const summary = document.createElement("p");
-    summary.textContent = `${times.length} of ${trials.length} passed · ${count} planned`;
-    if (times.length) summary.textContent += ` · Median time to correct call ${median} ms`;
+    summary.textContent = `${passed.length} of ${trials.length} passed · ${count} planned`;
+    if (times.length) {
+      const mid = Math.floor(times.length / 2);
+      const median = times.length % 2 ? times[mid] : (times[mid-1] + times[mid]) / 2;
+      summary.textContent += ` · Median time to correct call ${median} ms`;
+    }
+    if (times.length < passed.length) summary.textContent += " · Only verified tier matches count toward the median.";
     if (trials.length) summary.textContent += ` · Effort ${trials[0].effort ?? "unspecified"}`;
     const list = document.createElement("ol");
     for (const trial of trials) {
       const row = document.createElement("li");
-      row.textContent = `${trial.passed ? "Pass" : "Failed to request the correct action"} · ${trial.ms} ms`;
+      const actual = labels.get(trial.actual_tier);
+      const note = actual ? "Served on " + actual : "Tier unverified";
+      row.textContent = `${trial.passed ? "Pass" : "Failed to request the correct action"} · ${trial.ms} ms · ${note}`;
+      if (!automatic && trial.actual_tier !== tier) row.textContent += " · Excluded from median";
       list.append(row);
     }
     output.append(heading, summary, list);
@@ -39,7 +55,7 @@ function report(output, rows, count) {
 
 function unlock(box) {
   box.querySelector("#bench-stop").hidden = true;
-  for (const field of box.querySelectorAll("select, #bench-run, #bench-load")) field.disabled = false;
+  for (const field of box.querySelectorAll("select, #bench-run, #bench-toggle, #bench-load")) field.disabled = false;
 }
 
 export function retireBench(panel) {
@@ -54,15 +70,26 @@ export function bindBench(panel) {
   if (!box) return;
   const get = id => box.querySelector("#bench-" + id);
   const load = get("load"), run = get("run"), stop = get("stop"), status = get("status");
-  const first = get("first"), second = get("second"), count = get("count");
-  const output = get("results");
+  const count = get("count"), toggle = get("toggle"), output = get("results");
+  const fields = ["first","second","third"].map(id => ({model:get(id), tier:get(id+"-tier")}));
+  const third = fields[2].model.closest("div");
+  const choices = () => fields.slice(0, third.hidden ? 2 : 3).map(({model,tier}) => ({
+    name:model.value, tier:tier.value, trials:[],
+  }));
   const update = () => {
-    run.disabled = first.value === second.value;
-    run.textContent = `Compare · ${2 * Number(count.value)} requests`;
-    status.textContent = run.disabled ? "Choose two different models." : "";
+    const rows = choices();
+    run.disabled = new Set(rows.map(title)).size !== rows.length;
+    run.textContent = `Compare · ${rows.length * Number(count.value)} requests`;
+    status.textContent = run.disabled ? "Choose different model and tier combinations." : "";
     output.replaceChildren();
   };
-  for (const field of [first, second, count]) field.onchange = update;
+  count.onchange = update;
+  toggle.onclick = () => {
+    third.hidden = !third.hidden;
+    toggle.textContent = third.hidden ? "Add third model" : "Remove third model";
+    update();
+    if (!third.hidden) fields[2].model.focus();
+  };
   const ownership = () => {
     const owner = captureConfigurationOwner(panel);
     const visit = panel._eocViewAssetToken;
@@ -76,15 +103,23 @@ export function bindBench(panel) {
     load.disabled = true;
     status.textContent = "Loading models…";
     try {
-      const {models} = await panel._call("diagnostics", "bench_models");
+      const {models,tiers} = await panel._call("diagnostics", "bench_models");
       if (!current()) return;
-      if (models.length < 2) throw new Error("Two compatible models are required.");
-      for (const select of [first, second]) select.replaceChildren(...models.map(id => new Option(id, id)));
-      second.selectedIndex = 1;
+      if (!tiers || !models.length || models.some(id => !tiers[id]?.length || tiers[id].some(t => !labels.has(t)))) {
+        throw new Error("Processing tiers unavailable. Refresh Diagnostics and try again.");
+      }
+      fields.forEach(({model,tier},i) => {
+        model.replaceChildren(...models.map(id => new Option(id, id)));
+        model.selectedIndex = i % models.length;
+        const refresh = () => tier.replaceChildren(...tiers[model.value].map(t => new Option(labels.get(t),t)));
+        refresh();
+        model.onchange = () => { refresh(); update(); };
+        tier.onchange = update;
+      });
       load.hidden = true;
       get("options").hidden = false;
       update();
-      first.focus();
+      fields[0].model.focus();
     } catch (error) {
       if (current()) {
         load.disabled = false;
@@ -94,26 +129,30 @@ export function bindBench(panel) {
   };
   run.onclick = async () => {
     const current = ownership();
-    const models = [first.value, second.value];
-    const total = Number(count.value);
-    const rows = new Map(models.map(model => [model, []]));
+    const rows = choices();
+    const size = rows.length;
+    const start = Math.floor(Math.random() * size);
+    const requests = Number(count.value) * size;
     let stopped = false;
     stop.onclick = () => {
       stopped = true;
       stop.disabled = true;
       status.textContent = "Stopping after the current request…";
     };
-    for (const field of [run, first, second, count]) field.disabled = true;
+    for (const field of box.querySelectorAll("select, #bench-run, #bench-toggle")) field.disabled = true;
     stop.hidden = stop.disabled = false;
     output.replaceChildren();
     try {
-      for (let i = 0; i < total * 2 && !stopped; i++) {
-        const name = models[i % 2];
-        status.textContent = `Testing ${name} · Request ${i+1} of ${total*2}`;
-        const result = await panel._call("diagnostics", "bench_trial", {name});
+      for (let i = 0; i < requests && !stopped; i++) {
+        const round = Math.floor(i / size);
+        const choice = rows[(start + round + i) % size];
+        status.textContent = `Testing ${title(choice)} · Request ${i+1} of ${requests}`;
+        const result = await panel._call("diagnostics", "bench_trial", {
+          name:choice.name, settings:{service_tier:choice.tier},
+        });
         if (!current()) return;
-        rows.get(name).push(result);
-        report(output, rows, total);
+        choice.trials.push(result);
+        report(output, rows, requests / size);
       }
       status.textContent = stopped ? "Stopped." : "Comparison complete.";
     } catch (error) {

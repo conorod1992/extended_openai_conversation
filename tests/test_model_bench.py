@@ -66,6 +66,7 @@ async def test_bench_synthetic_request(bench):
     assert "PRIVATE HOME" not in str(kwargs)
     assert kwargs["store"] is kwargs["stream"] is False
     assert kwargs["model"] == "gpt-6-luna"
+    assert kwargs["service_tier"] == "default"
     assert [tool["name"] for tool in kwargs["tools"]] == ["turn_off"]
     assert "switch.test" in kwargs["input"]
     bench.hass.services.async_call.assert_not_awaited()
@@ -125,7 +126,19 @@ async def test_bench_timeout_does_not_retry(bench):
     assert not bench.usage.async_record_request.await_args.kwargs["successful"]
 
 
-async def test_bench_real_sdk_wire(bench):
+@pytest.mark.parametrize(
+    ("model", "requested", "reported", "actual"),
+    [
+        ("gpt-6-luna", "default", "default", "default"),
+        ("gpt-6-luna", "fast", "priority", "fast"),
+        ("gpt-6-luna", "fast", "default", "default"),
+        ("gpt-6-luna", "auto", "fast", "fast"),
+        ("gpt-6.2-sol", "ultrafast", "ultrafast", "ultrafast"),
+        ("gpt-6.2-sol", "ultrafast", None, None),
+        ("gpt-6.2-sol", "fast", "unknown", None),
+    ],
+)
+async def test_bench_real_sdk_wire(bench, model, requested, reported, actual):
     sent = []
 
     def provider(request):
@@ -136,7 +149,8 @@ async def test_bench_real_sdk_wire(bench):
             json={
                 "id": "resp_test",
                 "object": "response",
-                "model": "gpt-6-luna",
+                "model": model,
+                "service_tier": reported,
                 "status": "completed",
                 "output": [
                     {"type": "reasoning", "id": "rs_test", "summary": []},
@@ -152,9 +166,13 @@ async def test_bench_real_sdk_wire(bench):
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)),
     ) as client:
         bench.entry.runtime_data = debug.DebugOpenAIClientProxy(client)
-        result = await bench.command("bench_trial", name="gpt-6-luna")
+        result = await bench.command(
+            "bench_trial", name=model, settings={"service_tier": requested}
+        )
+    assert result["actual_tier"] == actual
     assert result["passed"]
     (body,) = sent
+    assert body["service_tier"] == requested
     assert body["stream"] is body["store"] is False
     assert body["reasoning"]["effort"] == result["effort"]
     assert body["max_output_tokens"] == 1024
@@ -180,4 +198,15 @@ async def test_bench_restore_started_during_usage_load(bench, monkeypatch):
     monkeypatch.setattr(model_bench, "async_get_usage", load)
     with pytest.raises(provider_credentials.ProviderChangeConflict):
         await bench.command(name="gpt-6-luna")
+    bench.create.assert_not_awaited()
+
+
+async def test_bench_choices_and_invalid_tiers(bench):
+    tiers = (await bench.command("bench_models"))["tiers"]
+    assert tiers["gpt-6-luna"] == ["default", "auto", "fast"]
+    assert tiers["gpt-6.2-sol"] == ["default", "auto", "fast", "ultrafast"]
+    assert tiers["gpt-6.1-terra"] == ["default", "auto"]
+    for invalid in ("ultrafast", "implicit", "flex", "priority", "", [], {}):
+        with pytest.raises(HomeAssistantError, match="processing tier"):
+            await bench.command(name="gpt-6-luna", settings={"service_tier": invalid})
     bench.create.assert_not_awaited()

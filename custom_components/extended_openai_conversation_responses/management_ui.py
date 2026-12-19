@@ -3225,9 +3225,17 @@ async def async_diagnostics_command(request: _ManagementRequest) -> dict[str, An
 
         _require_admin(request.is_admin)
         if action == "bench_models":
-            return {"models": bench_models(entry)}
+            tiers = bench_models(entry)
+            return {
+                "models": list(tiers),
+                "tiers": {model: list(choices) for model, choices in tiers.items()},
+            }
         return await async_bench_trial(
-            hass, entry, subentry, request.message.get("name", "")
+            hass,
+            entry,
+            subentry,
+            request.message.get("name", ""),
+            request.message.get("settings", {}).get("service_tier"),
         )
     if action == "test_agent":
         return (await async_test_agent(hass, entry, subentry)).as_dict()

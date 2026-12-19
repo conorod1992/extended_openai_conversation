@@ -2,7 +2,7 @@
   "schema_version": 1,
   "purpose": "Reviewed source-level tripwire for interactive frontend markup. Runtime reachability is exercised by tests_browser/control-reachability.spec.mjs.",
   "interactive_marker_pattern": "<(?:button|input|select|textarea|summary|a)\\\\b|<ha-selector\\\\b|role=[\\\"'](?:button|switch|checkbox|link|tab)[\\\"']",
-  "expected_total_markers": 497,
+  "expected_total_markers": 498,
   "viewports": [
     {
       "name": "small-phone",
@@ -70,7 +70,7 @@
     "management-temporary-memory.js": 16,
     "memory-settings-ui.js": 5,
     "memory-view-switch.js": 1,
-    "model-bench.js": 6,
+    "model-bench.js": 7,
     "model-catalog.js": 2,
     "overview-broadcast.js": 12,
     "overview-destination.js": 2,
@@ -234,11 +234,16 @@
     },
     {
       "source": "model-bench.js",
-      "scenario": "Administrators choose distinct models and a run count, start the comparison and stop after the pending request",
+      "scenario": "Administrators choose two or three distinct model and tier combinations and a run count, start the comparison and stop after the pending request",
       "selectors": [
         "#bench-load",
         "#bench-first",
+        "#bench-first-tier",
         "#bench-second",
+        "#bench-second-tier",
+        "#bench-toggle",
+        "#bench-third",
+        "#bench-third-tier",
         "#bench-count",
         "#bench-run",
         "#bench-stop"
