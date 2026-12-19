@@ -198,18 +198,27 @@
     },
     "diagnostics": {
       "actions": [
+        "bench_models",
+        "bench_trial",
         "test_agent"
       ],
       "evidence": [
+        "tests/test_model_bench.py",
         "tests_real_ha/test_management_backend_acceptance.py"
       ],
       "semantic_classes": {
+        "bench_models": "read_only",
+        "bench_trial": "validation_or_preview",
         "test_agent": "validation_or_preview"
       },
       "authorization_classes": {
+        "bench_models": "admin_only",
+        "bench_trial": "admin_only",
         "test_agent": "admin_only"
       },
       "behavioral_evidence": {
+        "bench_models": "tests/test_model_bench.py::test_bench_synthetic_request",
+        "bench_trial": "tests/test_model_bench.py::test_bench_real_sdk_wire",
         "test_agent": "tests/test_management_ui.py::test_backup_preview_and_diagnostics_success_routes"
       },
       "durability_evidence": {}

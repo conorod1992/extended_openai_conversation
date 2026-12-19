@@ -106,6 +106,8 @@ async def test_bench_rejects_bad_actions(bench, fault):
 
 async def test_bench_guards(bench):
     with pytest.raises(HomeAssistantError):
+        await bench.command("bench_models", admin=False)
+    with pytest.raises(HomeAssistantError):
         await bench.command(admin=False, name="gpt-6-luna")
     with pytest.raises(HomeAssistantError):
         await bench.command(name="unknown-model")
@@ -150,7 +152,7 @@ async def test_bench_real_sdk_wire(bench):
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)),
     ) as client:
         bench.entry.runtime_data = debug.DebugOpenAIClientProxy(client)
-        result = await bench.command(name="gpt-6-luna")
+        result = await bench.command("bench_trial", name="gpt-6-luna")
     assert result["passed"]
     (body,) = sent
     assert body["stream"] is body["store"] is False
