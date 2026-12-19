@@ -1,7 +1,7 @@
 import {captureConfigurationOwner, configurationSubmissionIsCurrent} from "./configuration-acknowledgement.js";
 import {beginOperation, invalidateOperation} from "./operation-ownership.js";
 
-import {benchMarkup} from "./model-bench.js";
+import {benchMarkup, retireBench} from "./model-bench.js";
 export {bindBench} from "./model-bench.js";
 
 export function diagnosticStatusMeta(status) {
@@ -47,6 +47,7 @@ const DIAGNOSTICS_VIEW = "usage-maintenance/diagnostics";
 export function retireDiagnostics(panel) {
   invalidateOperation(panel, "diagnostics");
   invalidateOperation(panel, "model-bench");
+  retireBench(panel);
   const root = panel.shadowRoot;
   const output = root?.querySelector("#test-result");
   if (!output?.querySelector(".diagnostic-loading")) return;

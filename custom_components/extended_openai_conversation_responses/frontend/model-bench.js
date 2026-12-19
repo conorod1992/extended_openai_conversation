@@ -37,6 +37,18 @@ function report(output, rows, count) {
   }
 }
 
+function unlock(box) {
+  box.querySelector("#bench-stop").hidden = true;
+  for (const field of box.querySelectorAll("select, #bench-run, #bench-load")) field.disabled = false;
+}
+
+export function retireBench(panel) {
+  const box = panel.shadowRoot?.querySelector("#model-bench");
+  if (!box?.querySelector("#bench-load:disabled:not([hidden]), #bench-stop:not([hidden])")) return;
+  unlock(box);
+  box.querySelector("#bench-status").textContent = "Test interrupted. An outstanding request may still be billed.";
+}
+
 export function bindBench(panel) {
   const box = panel.shadowRoot.querySelector("#model-bench");
   if (!box) return;
@@ -107,10 +119,7 @@ export function bindBench(panel) {
     } catch (error) {
       if (current()) status.textContent = `Comparison stopped. ${error.message || "Check the connection."} The last request may be billed.`;
     } finally {
-      if (current()) {
-        stop.hidden = true;
-        for (const field of [run, first, second, count]) field.disabled = false;
-      }
+      if (current()) unlock(box);
     }
   };
 }

@@ -111,6 +111,7 @@ async def async_bench_trial(
         "tool_choice": "auto",
     }
     usage = await async_get_usage(hass, entry.entry_id, subentry.subentry_id)
+    require_provider_restore_complete(hass, entry.entry_id)
     if (
         hass.config_entries.async_get_entry(entry.entry_id) is not entry
         or entry.subentries.get(subentry.subentry_id) is not subentry

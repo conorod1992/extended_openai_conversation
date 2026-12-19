@@ -51,3 +51,39 @@ for (const leave of [true,false]) test("Model Test Bench stops subsequent reques
   if (!leave) await expect(panel.locator("#bench-status")).toHaveText("Stopped.");
   expect(await page.evaluate(() => window.trials)).toEqual(["luna"]);
 });
+
+test("A provider error stops spending and preserves completed trials", async ({page}) => {
+  const panel = await setup(page, true);
+  await panel.evaluate(host => {
+    const call = host.hass.callWS;
+    host.hass.callWS = request => {
+      if (request.action === "bench_trial" && window.trials.length === 1) {
+        window.trials.push(request.name);
+        throw new Error("Quota exceeded");
+      }
+      return call(request);
+    };
+  });
+  await panel.locator("#bench-count").selectOption("5");
+  const run = panel.locator("#bench-run");
+  await expect(run).toContainText("10 requests");
+  await run.click();
+  await expect(panel.locator("#bench-status")).toContainText("Quota exceeded");
+  await expect(panel.locator("#bench-results")).toContainText("1 of 1 passed");
+  await expect(run).toBeEnabled();
+  expect(await page.evaluate(() => window.trials)).toEqual(["luna","sol"]);
+});
+
+test("Reattaching the panel retires a pending trial and allows a new comparison", async ({page}) => {
+  const panel = await setup(page, false, true);
+  await panel.locator("#bench-run").click();
+  await expect.poll(() => page.evaluate(() => window.trials.length)).toBe(1);
+  await panel.evaluate(host => {
+    const parent = host.parentElement;
+    host.remove();
+    parent.append(host);
+    window.releaseTrial();
+  });
+  await expect(panel.locator("#bench-load:visible, #bench-run:visible")).toBeEnabled();
+  expect(await page.evaluate(() => window.trials)).toEqual(["luna"]);
+});

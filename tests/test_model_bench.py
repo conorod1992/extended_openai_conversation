@@ -1,13 +1,18 @@
 """Exercise the synthetic bench through the admin Management boundary."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
+from openai import AsyncOpenAI
 import pytest
 
 from custom_components.extended_openai_conversation_responses import (
+    debug,
     management_ui,
     model_bench,
+    provider_credentials,
 )
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_management_ui import _entry_pair, _hass, _message
@@ -116,3 +121,61 @@ async def test_bench_timeout_does_not_retry(bench):
         await bench.command(name="gpt-6-luna")
     bench.create.assert_awaited_once()
     assert not bench.usage.async_record_request.await_args.kwargs["successful"]
+
+
+async def test_bench_real_sdk_wire(bench):
+    sent = []
+
+    def provider(request):
+        assert request.url.path == "/v1/responses"
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_test",
+                "object": "response",
+                "model": "gpt-6-luna",
+                "status": "completed",
+                "output": [
+                    {"type": "reasoning", "id": "rs_test", "summary": []},
+                    {**vars(bench.call), "id": "fc_test", "call_id": "call_test"},
+                ],
+                "usage": {"input_tokens": 40, "output_tokens": 12, "total_tokens": 52},
+            },
+        )
+
+    async with AsyncOpenAI(
+        api_key="synthetic",
+        base_url="https://api.openai.com/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)),
+    ) as client:
+        bench.entry.runtime_data = debug.DebugOpenAIClientProxy(client)
+        result = await bench.command(name="gpt-6-luna")
+    assert result["passed"]
+    (body,) = sent
+    assert body["stream"] is body["store"] is False
+    assert body["reasoning"]["effort"] == result["effort"]
+    assert body["max_output_tokens"] == 1024
+    assert body["tool_choice"] == "auto"
+    assert (
+        body["input"]
+        == "The test switch (switch.test) is on. Turn off the test switch."
+    )
+    assert "PRIVATE HOME" not in str(body)
+    assert (
+        bench.usage.async_record_request.await_args.kwargs["usage"].total_tokens == 52
+    )
+    bench.hass.services.async_call.assert_not_awaited()
+
+
+async def test_bench_restore_started_during_usage_load(bench, monkeypatch):
+    async def load(*args):
+        bench.hass.data[provider_credentials.PROVIDER_RESTORE_OWNERS] = {
+            bench.entry.entry_id: object()
+        }
+        return bench.usage
+
+    monkeypatch.setattr(model_bench, "async_get_usage", load)
+    with pytest.raises(provider_credentials.ProviderChangeConflict):
+        await bench.command(name="gpt-6-luna")
+    bench.create.assert_not_awaited()
