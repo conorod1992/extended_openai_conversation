@@ -153,17 +153,27 @@ def parameter_is_allowed(model: str, parameter: str, effort: str | None) -> bool
     return False
 
 
+def reasoning_effort_context(effort: str | None) -> str:
+    """Describe a known effort, including the explicit setting 'none'."""
+    return "" if effort is None else f" with reasoning effort '{effort}'"
+
+
 def _web_search_capability_error(
     model: str, api: str, effort: str | None
 ) -> ModelCapabilityError:
     """Classify a Web Search failure by whether Advanced can repair it."""
-    message = f"{model} does not support Web Search through {api} at reasoning_effort={effort}."
+    message = (
+        f"{model} does not support Web Search through the Responses API"
+        f"{reasoning_effort_context(effort)}."
+    )
     if any(
         capability_allowed(model, "web_search", api, effort=choice)
         for choice in reasoning_efforts_for_api(model, api) or (None,)
     ):
-        return ModelCapabilityError(message)
-    return APIPathError(message)
+        return ModelCapabilityError(
+            f"{message} Choose a compatible reasoning effort or disable Web Search."
+        )
+    return APIPathError(f"{message} Disable Web Search or choose a compatible model.")
 
 
 def validate_api_path(
@@ -181,8 +191,10 @@ def validate_api_path(
         raise APIPathError(f"{model} does not support {api}.")
     validate_reasoning_effort(model, effort, api)
     if tools_required and not capability_allowed(model, "function", api, effort=effort):
+        route = "Responses" if api == API_MODE_RESPONSES else "Chat Completions"
         raise ModelCapabilityError(
-            f"{model} does not support function/tool calling through {api} at reasoning_effort={effort}."
+            f"{model} does not support function/tool calling through the {route} API"
+            f"{reasoning_effort_context(effort)}. Choose a compatible model or API."
         )
     if web_search and not capability_allowed(model, "web_search", api, effort=effort):
         if api == API_MODE_CHAT_COMPLETIONS:

@@ -113,10 +113,55 @@ test("an explicitly selected target reasoning effort survives recovery of an unr
   assert.equal(source._configDirty, false);
 });
 
-test("a declined conflicting recovery does not consume model read provenance", () => {
+function mockRecoveryDialog() {
   const nodes = [];
   globalThis.document = {createElement(tagName) {const node = {tagName, dataset:{}, children:[], handlers:{}, append(...children) {this.children.push(...children);},
     setAttribute() {}, addEventListener(type, handler) {this.handlers[type] = handler;}, showModal() {this.open = true;}, close() {this.open = false; this.handlers.close?.();}, remove() {}}; nodes.push(node); return node;}};
+  return nodes;
+}
+
+for (const committed of [false, true]) for (const refreshed of [false, true]) {
+  test(`reverted save conflicts with replacement edits, committed=${committed}, refreshed=${refreshed}`, async () => {
+    const {captureConfigurationSubmission, markConfigurationSaveRecovery, settleConfigurationSaveRecovery, uncertainConfigurationSave} =
+      await import("../custom_components/extended_openai_conversation_responses/frontend/configuration-acknowledgement.js");
+    const nodes = mockRecoveryDialog();
+    const {source, target} = recoveryPanels(`revert-${committed}-${refreshed}`, {sourceConfig:{prompt:"Old"}});
+    source.hass.connection = target.hass.connection = {};
+    const {rebuildConfigDirtyKeys} = await import("../custom_components/extended_openai_conversation_responses/frontend/management-state-safety.js");
+    source._syncConfigDirty = () => {source._configDirty = rebuildConfigDirtyKeys(source).size > 0;};
+    source._configData.config.max_tokens = 321;
+    source._draft.max_tokens = 373;
+    source._draftTitle = "Submitted";
+    const submission = {...captureConfigurationSubmission(source), fields:["max_tokens"], writesTitle:true};
+    source._draft.max_tokens = 425;
+    source._draft.max_tokens = 321;
+    source._draftTitle = "Saved";
+    source._syncConfigDirty();
+    assert.equal(source._configDirty, false);
+    source._configurationSaving = true;
+    retainPanelDrafts(source);
+    target._configData.revision = "r2";
+    target._configData.config.max_tokens = 373;
+    target._configData.title = "Submitted";
+    target._draft.max_tokens = 477;
+    target._draftTitle = "Replacement";
+    markConfigurationSaveRecovery(source, submission, committed);
+    source._configurationSaving = false;
+    if (refreshed) settleConfigurationSaveRecovery(target, submission, uncertainConfigurationSave(target));
+    restorePanelDrafts(target);
+    assert.equal(target._draft.max_tokens, 477);
+    assert.equal(target._draftTitle, "Replacement");
+    assert.equal(source._configDirty, true);
+    assert.deepEqual(JSON.parse(nodes.find(node => node.tagName === "textarea").value),
+      {config:{max_tokens:321}, title:"Saved"});
+    nodes.find(node => node.textContent === "Discard recovered edits").onclick();
+    assert.equal(source._configDirty, false);
+    assert.equal(target._draft.max_tokens, 477);
+  });
+}
+
+test("a declined conflicting recovery does not consume model read provenance", () => {
+  const nodes = mockRecoveryDialog();
   const {source, target} = recoveryPanels("conflict", {targetConfig:{prompt:"Current target draft"}});
   source._eocModelIntent = {acceptReasoningRead() {assert.fail("conflict checks must precede mutation of derived read provenance");}};
   let copy;

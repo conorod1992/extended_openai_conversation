@@ -693,6 +693,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     this._eocModelIntent = null;
     this._eocReasoningChoiceRevision = 0;
     this._eocAcknowledgedConfiguration = null;
+    this._eocRecoverySubmission = null;
     this._eocRestoredConfiguration = null;
     this._eocConfigurationConflictFields = null;
     this._setConfigDirty(false);
@@ -1895,17 +1896,17 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       const existing = this._eocLiveMetadataPending.get(key);
       if (mine(existing) && existing.activeToken === activeToken) return existing.promise;
       const record = {...owner, promise: null};
+      const currentVisit = () => this._eocLiveMetadataPending.get(key) === record
+        && authenticated() && this.isConnected !== false
+        && this._viewKey() === view && activeToken === this._loadToken
+        && agentId === this._agentId && entryId === this._selectedAgent()?.entry_id
+        && epoch === (this._eocLiveMetadataEpoch || 0);
       this._eocLiveMetadataErrors ||= new Map();
       this._eocLiveMetadataErrors.delete(key);
       record.promise = this._call("configuration", "live_metadata", {metadata_keys: [key]})
         .then(metadata => {
           const cleanRevision = this._cleanConfigSnapshots.get(this._configurationSnapshotKey(agentId, "full"))?.result?.revision;
-          if (this._eocLiveMetadataPending.get(key) !== record
-              || !authenticated() || this.isConnected === false
-              || this._viewKey() !== view || activeToken !== this._loadToken
-              || agentId !== this._agentId || entryId !== this._selectedAgent()?.entry_id
-              || epoch !== (this._eocLiveMetadataEpoch || 0)
-              || (revision !== this._configData?.revision && revision !== cleanRevision)) return;
+          if (!currentVisit() || (revision !== this._configData?.revision && revision !== cleanRevision)) return;
           const value = metadata?.[key];
           const valid = key === "local_handling" ? typeof value?.supported === "boolean"
             && Array.isArray(value.intents) && Array.isArray(value.pipeline_conflicts)
@@ -1923,11 +1924,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           }
         })
         .catch(() => {
-          if (!authenticated() || this.isConnected === false || this._eocLiveMetadataPending.get(key) !== record
-              || agentId !== this._agentId || entryId !== this._selectedAgent()?.entry_id
-              || epoch !== (this._eocLiveMetadataEpoch || 0)
-              || revision !== this._configData?.revision || this._viewKey() !== view
-              || activeToken !== this._loadToken) return;
+          if (!currentVisit() || revision !== this._configData?.revision) return;
           this._eocLiveMetadataErrors.set(key, {...owner,
             lastKnown: key === "exposed_attribute_catalog" && mine(cached) ? cached.value : null,
           });
@@ -1976,7 +1973,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   async _loadConfigDraft({preserveResult = false, full = false} = {}) {
     // A global acknowledgement retains an authoring baseline until a complete
     // read resolves it, including when the current route is Retention.
-    full ||= Boolean(this._eocAcknowledgedConfiguration || this._eocRestoredConfiguration);
+    const recoverySubmission = this._eocRecoverySubmission;
+    full ||= Boolean(this._eocAcknowledgedConfiguration || this._eocRestoredConfiguration || recoverySubmission);
     if (this._data?.is_admin === false || this._eocRemovedAssistant || this._eocPresentationBlocked) return;
     const readOwner = captureConfigurationOwner(this);
     const functionTail = functionUncertainty(this, readOwner) && this._eocFunctionMutationTail;
@@ -2006,7 +2004,6 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (!this._configData || this._configDataStale || this._draftAgentId !== this._agentId
         || (this._configData.projection === "retention" && (full || this._viewKey() !== "usage-maintenance/retention"))) {
       const agentId = this._agentId;
-      const entryId = this._selectedAgent()?.entry_id;
       const baseline = this._draftAgentId === agentId ? this._configData : null;
       const loadToken = this._loadToken;
       const cacheGeneration = this._cacheGeneration;
@@ -2081,8 +2078,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           }
         }
       }
-      if (agentId !== this._agentId || entryId !== this._selectedAgent()?.entry_id
-          || loadToken !== this._loadToken || cacheGeneration !== this._cacheGeneration || view !== this._viewKey()
+      if (loadToken !== this._loadToken || cacheGeneration !== this._cacheGeneration || view !== this._viewKey()
           || catalogueEpoch !== (this._eocModelCatalogueEpoch || 0)) return;
       // A detached source may already have transferred its serialized draft.
       // Ordinary route reads must not revive those consumed values either.
@@ -2125,6 +2121,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       settleFunctionRead(this, readOwner, uncertainFunction, functionEpoch, configData);
       settleConfigurationSaveRecovery(this, readOwner, uncertainSave);
       if (configData.projection !== "retention") {
+        if (this._eocRecoverySubmission === recoverySubmission) this._eocRecoverySubmission = null;
         this._eocAcknowledgedConfiguration = null;
         this._eocRestoredConfiguration = null;
       }
@@ -2716,6 +2713,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     }
     if (view === "usage-maintenance/usage") q("#clear-details")?.addEventListener("click", (event) => this._clearUsageDetails(event.currentTarget));
     q("#test-agent")?.addEventListener("click", () => this._testAgent());
+    getRouteFeature("status")?.bindBench(this);
     if (view === "capabilities/guest-mode") {
       getRouteFeature("capabilities/guest-mode")?.bindGuestInterval(this);
       q("#guest-indefinite")?.addEventListener("change", (event) => { const end = q("#guest-end"); if (end) end.disabled = event.target.checked; });

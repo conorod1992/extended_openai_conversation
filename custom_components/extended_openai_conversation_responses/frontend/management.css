@@ -541,3 +541,7 @@ input::placeholder,textarea::placeholder{color:var(--eoc-muted-text);opacity:1}
   .scope-bar.memory-scope{margin-bottom:12px;padding:12px}
   .memory-scope .scope-title{display:none}
 }
+
+#bench-results .metric{align-content:start;overflow-wrap:anywhere;padding:16px}
+#bench-results h3{margin:0 0 4px}
+#bench-results summary{cursor:pointer;min-height:44px;padding:12px 0;font-weight:600}

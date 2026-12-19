@@ -79,6 +79,7 @@ from .model_capabilities import (
     model_capability_snapshot,
     normalize_output_token_limit,
     parameter_is_allowed,
+    reasoning_effort_context,
     recommended_reasoning_effort,
     sampling_value_is_configured,
     select_api_path,
@@ -392,7 +393,8 @@ def build_web_search_tool(
         allowed = capability_allowed(model, "web_search", api_mode, effort=effort)
     if not allowed:
         raise HomeAssistantError(
-            f"{options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL)} does not support Responses Web Search at reasoning_effort={effort}."
+            f"{model} does not support Responses Web Search"
+            f"{reasoning_effort_context(effort)}. Disable Web Search or choose a compatible model."
         )
     return {
         "type": "web_search",

@@ -48,6 +48,23 @@ def test_image_introducer_keeps_preceding_boundary_pending(line_break):
     assert first + sanitizer.feed(source[split:]) + sanitizer.finish() == "Intro Next"
 
 
+@pytest.mark.parametrize("urls", [True, False])
+@pytest.mark.parametrize("suffix", ["", " next", ".", " ![more](https://x.com/b)"])
+def test_raw_image_spacing_is_independent_of_chunk_boundaries(urls, suffix):
+    source = "A ![alt](https://x.com/a)" + suffix
+
+    def stream(parts):
+        sanitizer = StreamingSpeechSanitizer(urls=urls)
+        return "".join(sanitizer.feed(part) for part in parts) + sanitizer.finish()
+
+    expected = stream([source])
+    if not suffix:
+        assert expected == "A"
+    assert stream(source) == expected
+    for split in range(1, len(source)):
+        assert stream([source[:split], source[split:]]) == expected, split
+
+
 def test_trailing_exclamation_stays_literal_without_an_image():
     all_splits("Intro\n\n! Just punctuation\nNext", "Intro! Just punctuation\nNext")
     all_splits("Intro\n\n![not an image]\nNext", "Intro![not an image]\nNext")
