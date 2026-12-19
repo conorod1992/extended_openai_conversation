@@ -140,6 +140,7 @@ for (const committed of [false, true]) for (const refreshed of [false, true]) {
     assert.equal(source._configDirty, false);
     source._configurationSaving = true;
     retainPanelDrafts(source);
+    target._configData.revision = "r2";
     target._configData.config.max_tokens = 373;
     target._configData.title = "Submitted";
     target._draft.max_tokens = 477;

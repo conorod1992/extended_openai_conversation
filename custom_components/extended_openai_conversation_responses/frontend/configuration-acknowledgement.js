@@ -49,9 +49,6 @@ export function configurationSubmissionIsCurrent(panel, submission) {
 
 // Replacement panels on the same HA connection share the recovery obligation.
 const configurationSaveRecovery = new WeakMap();
-// A replacement can settle the connection's read obligation before the
-// detached editor transfers its edits. Keep their comparison local to it.
-const recoverySubmissions = new WeakMap();
 const recoveryOwners = panel => {
   const connection = panel.hass?.connection || panel;
   if (!configurationSaveRecovery.has(connection)) configurationSaveRecovery.set(connection, new Map());
@@ -67,7 +64,9 @@ export function markConfigurationSaveRecovery(panel, owner, committed = false, c
   recoveryOwners(panel).set(recoveryKey(owner), {source:panel, submission:owner, committed, conflict,
     baseline:owner.baseline, fields:owner.fields});
   if (configurationSubmissionIsCurrent(panel, owner)) {
-    recoverySubmissions.set(panel, owner);
+    // A replacement can settle the shared read obligation before this
+    // editor transfers its edits. Keep the comparison with the draft.
+    panel._eocRecoverySubmission = owner;
     panel._syncConfigDirty?.();
     panel._invalidateCleanConfiguration?.(owner.agentId);
     panel._configDataStale = true;
@@ -76,7 +75,6 @@ export function markConfigurationSaveRecovery(panel, owner, committed = false, c
 
 export function settleConfigurationSaveRecovery(panel, owner, expected) {
   if (expected && uncertainConfigurationSave(panel, owner) === expected) {
-    if (expected.source === panel) recoverySubmissions.delete(panel);
     recoveryOwners(panel).delete(recoveryKey(owner));
   }
 }
@@ -142,20 +140,23 @@ export function configurationAuthoringBaseline(panel, baseline = panel._configDa
   return configurationEditBaseline(panel, baseline);
 }
 
-export function configurationEditBaseline(panel, baseline = panel._configData) {
-  const comparison = configurationDraftBaseline(panel, baseline);
-  const submission = recoverySubmissions.get(panel);
-  if (!submission || !configurationSubmissionIsCurrent(panel, submission) || !panel._draft || !comparison?.config) return comparison;
+export function editedRecoverySubmission(panel) {
+  const submission = panel._eocRecoverySubmission;
+  if (!submission || !configurationSubmissionIsCurrent(panel, submission) || !panel._draft) return null;
   // A return to the old saved value is still an edit against the submitted
   // value. Leave unchanged submissions on their original baseline because
   // an uncertain response does not establish that the write committed.
   const fields = submission.fields.filter(key => !same(field(panel._draft, key), field(submission.draft, key)));
   const writesTitle = submission.writesTitle && panel._draftTitle !== submission.title;
-  return acknowledgedFieldsBaseline(comparison, {config:submission.draft, title:submission.title}, {fields, writesTitle});
+  return fields.length || writesTitle ? {submission, fields, writesTitle} : null;
 }
 
-export function releaseConfigurationRecoveryDraft(panel) {
-  recoverySubmissions.delete(panel);
+export function configurationEditBaseline(panel, baseline = panel._configData) {
+  const comparison = configurationDraftBaseline(panel, baseline);
+  const edits = editedRecoverySubmission(panel);
+  if (!edits || !comparison?.config) return comparison;
+  const {draft, title} = edits.submission;
+  return acknowledgedFieldsBaseline(comparison, {config:draft, title}, edits);
 }
 
 export function discardConfigurationDraft(panel) {
@@ -169,7 +170,7 @@ export function discardConfigurationDraft(panel) {
   panel._eocConfigurationConflictFields = null;
   const recovery = uncertainConfigurationSave(panel);
   if (recovery?.source === panel) recovery.submission = null;
-  releaseConfigurationRecoveryDraft(panel);
+  panel._eocRecoverySubmission = null;
   const replacement = panel._eocRestoredConfiguration;
   if (replacement && configurationSubmissionIsCurrent(panel, replacement)) {
     // The replacement's saved values are still unknown. Reset its comparison
@@ -192,40 +193,32 @@ export function discardConfigurationDraft(panel) {
 export function mergeConfigurationRead(panel, current, baseline, saved) {
   const comparison = configurationAuthoringBaseline(panel, baseline);
   const pending = panel._eocConfigurationSubmission;
+  const inFlight = pending && !pending.acknowledged && configurationSubmissionIsCurrent(panel, pending);
   const recovery = uncertainConfigurationSave(panel);
-  const uncertain = recovery?.source === panel && recovery.submission && configurationSubmissionIsCurrent(panel, recovery.submission)
-    ? recovery.submission : null;
-  const protectedFields = pending && !pending.acknowledged && configurationSubmissionIsCurrent(panel, pending) ? pending.fields : uncertain?.fields || [];
+  const submission = inFlight ? pending : recovery?.source === panel ? recovery.submission : null;
+  const protectedFields = submission && configurationSubmissionIsCurrent(panel, submission) ? submission.fields : [];
   panel._eocModelIntent?.acceptReasoningRead?.(panel, saved.config, {comparisonConfig:comparison.config, protectedFields});
   const next = mergeAcknowledgedDraft(current.draft, comparison.config, saved.config);
   let title = current.title !== comparison.title ? current.title : saved.title;
-  if (pending && !pending.acknowledged && configurationSubmissionIsCurrent(panel, pending)) {
-    // Reads made before the write commits cannot acknowledge its submitted
-    // fields, nor erase a later reversion to the original saved value.
-    for (const key of pending.fields) {
-      if (Object.hasOwn(current.draft, key)) next[key] = clone(current.draft[key]);
-      else delete next[key];
-    }
-    if (pending.writesTitle) title = current.title;
-  } else if (uncertain) {
-    for (const key of uncertain.fields) {
-      if (recovery.committed && same(field(current.draft, key), field(uncertain.draft, key))) {
-        if (Object.hasOwn(saved.config, key)) next[key] = clone(saved.config[key]);
-        else delete next[key];
-      } else if (Object.hasOwn(current.draft, key)) next[key] = clone(current.draft[key]);
-      else delete next[key];
-    }
-    if (uncertain.writesTitle) title = recovery.committed && current.title === uncertain.title ? saved.title : current.title;
+  // Only a known commit can canonicalize unchanged submitted values.
+  // Pending writes and uncertain replies must preserve even a reversion.
+  const committed = !inFlight && recovery?.committed;
+  for (const key of protectedFields) {
+    const values = committed && same(field(current.draft, key), field(submission.draft, key)) ? saved.config : current.draft;
+    copyField(next, values, key);
   }
+  if (submission?.writesTitle && configurationSubmissionIsCurrent(panel, submission)) title = committed && current.title === submission.title ? saved.title : current.title;
   return {draft:next, title};
+}
+
+function copyField(target, source, key) {
+  if (Object.hasOwn(source, key)) target[key] = clone(source[key]);
+  else delete target[key];
 }
 
 function acknowledgedFieldsBaseline(baseline, saved, submission) {
   const config = {...baseline.config};
-  for (const key of submission.fields) {
-    if (Object.hasOwn(saved.config, key)) config[key] = clone(saved.config[key]);
-    else delete config[key];
-  }
+  for (const key of submission.fields) copyField(config, saved.config, key);
   return {...baseline, config, title:submission.writesTitle ? saved.title : baseline.title};
 }
 
@@ -341,8 +334,7 @@ export function reconcileConfigurationAcknowledgement(panel, saved, submission, 
     // original submitted value remains an edit rather than becoming clean.
     for (const key of keys || new Set([...Object.keys(submitted), ...Object.keys(saved.config)])) {
       if (same(field(previous?.config || {}, key), field(submission.baseline, key))) continue;
-      if (Object.hasOwn(previous?.config || {}, key)) submitted[key] = clone(previous.config[key]);
-      else delete submitted[key];
+      copyField(submitted, previous?.config || {}, key);
     }
     const previousDraft = panel._draft;
     const nextDraft = mergeAcknowledgedDraft(previousDraft, submitted, saved.config, keys);

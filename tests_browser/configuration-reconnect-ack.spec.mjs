@@ -80,12 +80,13 @@ async function startPendingSave(page, panel, afterCommit, tokensOnly = false) {
       if (request.section === "configuration" && request.action === "save") {
         state.writes.push(structuredClone(request));
         if (state.writes.length === 1) {
-          const saved = afterCommit ? await original(request) : null;
+          let saved = afterCommit ? await original(request) : null;
           state.entered = true;
           await new Promise(resolve => {state.releaseAcknowledgement = resolve;});
+          if (!afterCommit) saved = await original(request);
           if (state.failure === "lost") throw {code:3, message:"Response lost"};
           if (state.failure === "malformed") return {};
-          return afterCommit ? saved : original(request);
+          return saved;
         }
       }
       return original(request);
@@ -97,6 +98,27 @@ async function startPendingSave(page, panel, afterCommit, tokensOnly = false) {
   await expect.poll(() => page.evaluate(() => window.reconnectAck.entered)).toBe(true);
   if (!tokensOnly) await panel.locator('[data-config="__title"]').fill("Jarvis");
 }
+
+for (const bundled of [false, true]) test(`reverted token limit survives a precommit replacement read and lost response (${bundled ? "bundle" : "source"})`, async ({page}) => {
+  const diagnostics = trackPageErrors(page);
+  await page.goto(fixtureUrl("assistant/basics", bundled ? "&bundle=1" : ""));
+  const panel = page.locator("extended-openai-management-panel");
+  const tokens = panel.locator('[data-config="max_tokens"]');
+  await expect(tokens).toHaveValue("1200");
+  await startPendingSave(page, panel, false, true);
+  await tokens.fill("1200");
+  await replacePanel(page);
+  await expect(tokens).toHaveValue("1200");
+  await page.evaluate(() => {
+    window.reconnectAck.failure = "lost";
+    window.reconnectAck.releaseAcknowledgement();
+  });
+  await expect.poll(() => panel.evaluate(host => [host._configData.config.max_tokens, host._draft.max_tokens, host._configDirty]))
+    .toEqual([1400, 1200, true]);
+  await expect(tokens).toHaveValue("1200");
+  expect(await page.evaluate(() => window.reconnectAck.writes.length)).toBe(1);
+  await expectHarnessClean(page, diagnostics);
+});
 
 for (const bundled of [false, true]) for (const failure of ["malformed", "lost"]) {
   test(`reverted token limit conflicts after one replacement and ${failure} response (${bundled ? "bundle" : "source"})`, async ({page}) => {

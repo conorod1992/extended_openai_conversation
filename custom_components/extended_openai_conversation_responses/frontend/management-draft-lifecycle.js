@@ -1,7 +1,7 @@
 import {clone, same} from "./unsaved-state.js";
 import {pageCoordinator} from "./management-page-drafts.js";
 import {recoverDisconnectedEditor, showRecoveredDraftCopy, reviewRecoveredScope, scopeNeedsRecoveryReview, pendingRetentionFields} from "./management-state-safety.js";
-import {mergeConfigurationRead, configurationDraftBaseline, configurationAuthoringBaseline, configurationSubmissionIsCurrent, captureConfigurationOwner, releaseConfigurationRecoveryDraft} from "./configuration-acknowledgement.js";
+import {mergeConfigurationRead, configurationDraftBaseline, configurationAuthoringBaseline, configurationSubmissionIsCurrent, captureConfigurationOwner, editedRecoverySubmission} from "./configuration-acknowledgement.js";
 import {planConfigurationRecovery, combineRecoveredConfiguration, recoveredConfigurationChanges} from "./configuration-draft-recovery.js";
 import {hasPageSaveAcknowledgement} from "./page-save-acknowledgement.js";
 import {transferVoiceMappingDraft, voiceMappingDraftDirty} from "./voice-mapping-draft.js";
@@ -216,7 +216,7 @@ function restoreDraftSource(panel, source, key) {
         source._eocPendingRetention = null;
       }
       panel._syncConfigDirty();
-      releaseConfigurationRecoveryDraft(source);
+      source._eocRecoverySubmission = null;
       source._setConfigDirty(false);
       recoveryConfigurationCopies.get(panel)?.delete(source);
       panel._render();
@@ -307,7 +307,12 @@ function prepareFullRecoveryBaseline(panel, source, key) {
       && panel._configData?.projection !== "retention" && (panel._eocConfigurationReadEpoch || 0) > previous.epoch) completed.add(previous.sourceRecovery);
   const restored = panel._eocRestoredConfiguration;
   const replacement = restored && configurationSubmissionIsCurrent(panel, restored) ? restored : null;
-  const sourceRecovery = [source._eocRestoredConfiguration, source._eocPendingRetention]
+  // A precommit destination still sees the reverted value as clean. Read
+  // again before consuming the source or a later refresh can erase the edit.
+  const submission = editedRecoverySubmission(source)?.submission;
+  const precommit = submission && (!panel._configData?.config || panel._configDataStale
+    || panel._configData.revision === submission.revision) ? submission : null;
+  const sourceRecovery = [source._eocRestoredConfiguration, source._eocPendingRetention, precommit]
     .find(value => value && configurationSubmissionIsCurrent(source, value));
   // An existing full destination may predate the source's committed import or
   // retention save. Its mere presence cannot certify the transferred retry.
