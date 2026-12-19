@@ -49,6 +49,9 @@ export function configurationSubmissionIsCurrent(panel, submission) {
 
 // Replacement panels on the same HA connection share the recovery obligation.
 const configurationSaveRecovery = new WeakMap();
+// A replacement can settle the connection's read obligation before the
+// detached editor transfers its edits. Keep their comparison local to it.
+const recoverySubmissions = new WeakMap();
 const recoveryOwners = panel => {
   const connection = panel.hass?.connection || panel;
   if (!configurationSaveRecovery.has(connection)) configurationSaveRecovery.set(connection, new Map());
@@ -64,6 +67,8 @@ export function markConfigurationSaveRecovery(panel, owner, committed = false, c
   recoveryOwners(panel).set(recoveryKey(owner), {source:panel, submission:owner, committed, conflict,
     baseline:owner.baseline, fields:owner.fields});
   if (configurationSubmissionIsCurrent(panel, owner)) {
+    recoverySubmissions.set(panel, owner);
+    panel._syncConfigDirty?.();
     panel._invalidateCleanConfiguration?.(owner.agentId);
     panel._configDataStale = true;
   }
@@ -71,6 +76,7 @@ export function markConfigurationSaveRecovery(panel, owner, committed = false, c
 
 export function settleConfigurationSaveRecovery(panel, owner, expected) {
   if (expected && uncertainConfigurationSave(panel, owner) === expected) {
+    if (expected.source === panel) recoverySubmissions.delete(panel);
     recoveryOwners(panel).delete(recoveryKey(owner));
   }
 }
@@ -132,8 +138,24 @@ export function configurationDraftBaseline(panel, baseline = panel._configData) 
 // configuration/revision separate for persistence and acknowledgement.
 export function configurationAuthoringBaseline(panel, baseline = panel._configData) {
   const restored = panel._eocRestoredConfiguration;
-  return restored && configurationSubmissionIsCurrent(panel, restored)
-    ? {config:restored.draft, title:restored.title} : configurationDraftBaseline(panel, baseline);
+  if (restored && configurationSubmissionIsCurrent(panel, restored)) return {config:restored.draft, title:restored.title};
+  return configurationEditBaseline(panel, baseline);
+}
+
+export function configurationEditBaseline(panel, baseline = panel._configData) {
+  const comparison = configurationDraftBaseline(panel, baseline);
+  const submission = recoverySubmissions.get(panel);
+  if (!submission || !configurationSubmissionIsCurrent(panel, submission) || !panel._draft || !comparison?.config) return comparison;
+  // A return to the old saved value is still an edit against the submitted
+  // value. Leave unchanged submissions on their original baseline because
+  // an uncertain response does not establish that the write committed.
+  const fields = submission.fields.filter(key => !same(field(panel._draft, key), field(submission.draft, key)));
+  const writesTitle = submission.writesTitle && panel._draftTitle !== submission.title;
+  return acknowledgedFieldsBaseline(comparison, {config:submission.draft, title:submission.title}, {fields, writesTitle});
+}
+
+export function releaseConfigurationRecoveryDraft(panel) {
+  recoverySubmissions.delete(panel);
 }
 
 export function discardConfigurationDraft(panel) {
@@ -147,6 +169,7 @@ export function discardConfigurationDraft(panel) {
   panel._eocConfigurationConflictFields = null;
   const recovery = uncertainConfigurationSave(panel);
   if (recovery?.source === panel) recovery.submission = null;
+  releaseConfigurationRecoveryDraft(panel);
   const replacement = panel._eocRestoredConfiguration;
   if (replacement && configurationSubmissionIsCurrent(panel, replacement)) {
     // The replacement's saved values are still unknown. Reset its comparison

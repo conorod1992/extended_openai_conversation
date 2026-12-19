@@ -1,0 +1,1 @@
+import{n as e,r as t,t as n}from"./retention-settings-ui-wNHx1CCK.js";export{n as bindRetentionSettings,e as renderRetentionSettings,t as usageRetentionDeletionNotice};

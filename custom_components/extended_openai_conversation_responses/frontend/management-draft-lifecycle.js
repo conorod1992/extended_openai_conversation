@@ -1,7 +1,7 @@
 import {clone, same} from "./unsaved-state.js";
 import {pageCoordinator} from "./management-page-drafts.js";
 import {recoverDisconnectedEditor, showRecoveredDraftCopy, reviewRecoveredScope, scopeNeedsRecoveryReview, pendingRetentionFields} from "./management-state-safety.js";
-import {mergeConfigurationRead, configurationDraftBaseline, configurationAuthoringBaseline, configurationSubmissionIsCurrent, captureConfigurationOwner} from "./configuration-acknowledgement.js";
+import {mergeConfigurationRead, configurationDraftBaseline, configurationAuthoringBaseline, configurationSubmissionIsCurrent, captureConfigurationOwner, releaseConfigurationRecoveryDraft} from "./configuration-acknowledgement.js";
 import {planConfigurationRecovery, combineRecoveredConfiguration, recoveredConfigurationChanges} from "./configuration-draft-recovery.js";
 import {hasPageSaveAcknowledgement} from "./page-save-acknowledgement.js";
 import {transferVoiceMappingDraft, voiceMappingDraftDirty} from "./voice-mapping-draft.js";
@@ -216,6 +216,7 @@ function restoreDraftSource(panel, source, key) {
         source._eocPendingRetention = null;
       }
       panel._syncConfigDirty();
+      releaseConfigurationRecoveryDraft(source);
       source._setConfigDirty(false);
       recoveryConfigurationCopies.get(panel)?.delete(source);
       panel._render();

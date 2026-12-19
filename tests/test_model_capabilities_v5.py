@@ -46,13 +46,14 @@ def test_gpt_56_api_effort_and_functions(model):
 
 
 @pytest.mark.parametrize("api", ["responses", "auto"])
-def test_unsupported_web_search_omits_unset_effort(api):
-    options = {"chat_model": "unlisted-model", "api_mode": api, "web_search": True}
+@pytest.mark.parametrize("model", ["unlisted-model", "o1-mini"])
+def test_unsupported_web_search_omits_unset_effort(api, model):
+    options = {"chat_model": model, "api_mode": api, "web_search": True}
     entry = {"api_provider": "openai"}
     with pytest.raises(BasicProviderSettingError) as error:
         build_provider_request_snapshot(options, entry, tools_required=False)
     message = str(error.value)
-    assert "unlisted-model" in message and "Disable Web Search" in message
+    assert model in message and "Disable Web Search" in message
     assert "None" not in message and "effort" not in message
 
 

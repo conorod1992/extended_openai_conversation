@@ -2,7 +2,7 @@ import {getConfigurationTools, getRouteFeature, routeAssetPromise} from "./manag
 import {pageCoordinator, currentPageScope} from "./management-page-drafts.js";
 import {same, clone} from "./unsaved-state.js";
 import {cacheTimestampIsFresh, SECTION_CACHE_TTL_MS} from "./management-cache.js";
-import {configurationDraftBaseline, configurationSubmissionIsCurrent, captureConfigurationOwner} from "./configuration-acknowledgement.js";
+import {configurationEditBaseline, configurationSubmissionIsCurrent, captureConfigurationOwner} from "./configuration-acknowledgement.js";
 import {editorControls, dialogState, setDialogBaseline, showRecoveredDraftCopy} from "./management-dialogs.js";
 export {showRecoveredDraftCopy, reviewRecoveredScope, scopeNeedsRecoveryReview} from "./management-dialogs.js";
 import {voiceMappingDraftDirty} from "./voice-mapping-draft.js";
@@ -44,7 +44,7 @@ function configBaselineReady(panel) {
 function configKeyChanged(panel, key) {
   if (!configBaselineReady(panel)) return false;
   if (pendingRetentionFields(panel).includes(key)) return true;
-  const baseline = configurationDraftBaseline(panel);
+  const baseline = configurationEditBaseline(panel);
   if (key === "__title") return panel._draftTitle !== baseline.title;
   if (key === "voice_device_mappings" && voiceMappingDraftDirty(panel)) return true;
   return !same(panel._draft[key], baseline.config[key]);
@@ -58,7 +58,7 @@ export function pendingRetentionFields(panel) {
 export function rebuildConfigDirtyKeys(panel) {
   const changed = new Set();
   if (configBaselineReady(panel)) {
-    const snapshot = configurationDraftBaseline(panel);
+    const snapshot = configurationEditBaseline(panel);
     const baseline = snapshot.config;
     const draft = panel._draft;
     const keys = new Set([...Object.keys(baseline), ...Object.keys(draft)]);

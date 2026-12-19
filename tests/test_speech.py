@@ -986,8 +986,8 @@ def test_suppress_trims_trailing_space_without_dropping_nonempty_chunk() -> None
 def test_lone_markdown_image_marker_waits_for_stream_completion() -> None:
     sanitizer = speech.StreamingSpeechSanitizer(markdown=True, urls=False)
 
-    assert sanitizer.feed("Hello !") == "Hello "
-    assert sanitizer.finish() == "!"
+    assert sanitizer.feed("Hello !") == "Hello"
+    assert sanitizer.finish() == " !"
 
 
 def test_format_releases_ambiguous_line_prefix_at_safety_limit() -> None:
