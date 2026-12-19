@@ -1,6 +1,9 @@
 import {captureConfigurationOwner, configurationSubmissionIsCurrent} from "./configuration-acknowledgement.js";
 import {beginOperation, invalidateOperation} from "./operation-ownership.js";
 
+import {benchMarkup} from "./model-bench.js";
+export {bindBench} from "./model-bench.js";
+
 export function diagnosticStatusMeta(status) {
   const normalized = String(status || "").toLowerCase();
   if (normalized === "passed") return {label: "Passed", icon: "✓", className: "passed"};
@@ -36,13 +39,14 @@ export function diagnosticResultMarkup(panel, result) {
 }
 
 export function diagnosticsMarkup(panel, agent) {
-  return `<style>${FEATURE_STATUS_STYLES}</style><section class="page-intro"><h1>Diagnostics</h1><p>Check this assistant's current setup and test its provider connection.</p></section><section class="metric-grid">${panel._metric("Assistant", agent.title)}${panel._metric("Provider", agent.provider)}${panel._metric("Model", agent.model)}${panel._metric("Conversation archive", agent.archive_enabled ? "Enabled" : "Disabled")}${panel._metric("Guest Mode", panel._titleCase(String(agent.guest_mode?.state || "inactive").replaceAll("_", " ")))}</section><section class="content-card"><div class="card-heading"><div><h2>Test assistant</h2><p>Checks the assistant configuration and sends one minimal request to verify the selected provider and model. It does not run Home Assistant actions.</p></div></div><div class="section-actions"><button type="button" id="test-agent">Run diagnostics</button></div><div id="test-result" class="diagnostic-result" aria-live="polite"></div><small>If a check fails, its result below will show what needs attention.</small></section>`;
+  return `<style>${FEATURE_STATUS_STYLES}</style><section class="page-intro"><h1>Diagnostics</h1><p>Check this assistant's current setup and test its provider connection.</p></section><section class="metric-grid">${panel._metric("Assistant", agent.title)}${panel._metric("Provider", agent.provider)}${panel._metric("Model", agent.model)}${panel._metric("Conversation archive", agent.archive_enabled ? "Enabled" : "Disabled")}${panel._metric("Guest Mode", panel._titleCase(String(agent.guest_mode?.state || "inactive").replaceAll("_", " ")))}</section><section class="content-card"><div class="card-heading"><div><h2>Test assistant</h2><p>Checks the assistant configuration and sends one minimal request to verify the selected provider and model. It does not run Home Assistant actions.</p></div></div><div class="section-actions"><button type="button" id="test-agent">Run diagnostics</button></div><div id="test-result" class="diagnostic-result" aria-live="polite"></div><small>If a check fails, its result below will show what needs attention.</small></section>${panel._data?.is_admin ? benchMarkup : ""}`;
 }
 
 const DIAGNOSTICS_VIEW = "usage-maintenance/diagnostics";
 
 export function retireDiagnostics(panel) {
   invalidateOperation(panel, "diagnostics");
+  invalidateOperation(panel, "model-bench");
   const root = panel.shadowRoot;
   const output = root?.querySelector("#test-result");
   if (!output?.querySelector(".diagnostic-loading")) return;

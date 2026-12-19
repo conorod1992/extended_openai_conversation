@@ -2716,6 +2716,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     }
     if (view === "usage-maintenance/usage") q("#clear-details")?.addEventListener("click", (event) => this._clearUsageDetails(event.currentTarget));
     q("#test-agent")?.addEventListener("click", () => this._testAgent());
+    getRouteFeature("status")?.bindBench(this);
     if (view === "capabilities/guest-mode") {
       getRouteFeature("capabilities/guest-mode")?.bindGuestInterval(this);
       q("#guest-indefinite")?.addEventListener("change", (event) => { const end = q("#guest-end"); if (end) end.disabled = event.target.checked; });

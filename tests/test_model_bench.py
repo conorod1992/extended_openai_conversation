@@ -1,0 +1,118 @@
+"""Exercise the synthetic bench through the admin Management boundary."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from custom_components.extended_openai_conversation_responses import (
+    management_ui,
+    model_bench,
+)
+from homeassistant.exceptions import HomeAssistantError
+from tests.test_management_ui import _entry_pair, _hass, _message
+
+
+@pytest.fixture
+def bench(monkeypatch):
+    entry, agent = _entry_pair()
+    agent.data["prompt"] = "PRIVATE HOME"
+    hass = _hass(entry)
+    client = entry.runtime_data = SimpleNamespace(base_url="https://api.openai.com/v1/")
+    call = SimpleNamespace(
+        type="function_call",
+        status="completed",
+        name="turn_off",
+        arguments='{"entity_id":"switch.test"}',
+    )
+    response = SimpleNamespace(status="completed", output=[call], usage=None)
+    create = AsyncMock(return_value=response)
+    client.with_options = Mock(
+        return_value=SimpleNamespace(responses=SimpleNamespace(create=create))
+    )
+    usage = SimpleNamespace(async_record_request=AsyncMock())
+    monkeypatch.setattr(model_bench, "async_get_usage", AsyncMock(return_value=usage))
+
+    async def command(action="bench_trial", admin=True, **extra):
+        return await management_ui.async_management_command(
+            hass, "user", admin, _message("diagnostics", action, **extra)
+        )
+
+    return SimpleNamespace(
+        command=command,
+        hass=hass,
+        entry=entry,
+        client=client,
+        create=create,
+        response=response,
+        call=call,
+        usage=usage,
+    )
+
+
+async def test_bench_synthetic_request(bench):
+    models = (await bench.command("bench_models"))["models"]
+    assert {"gpt-6-luna", "gpt-6.2-sol"} <= set(models)
+    bench.create.assert_not_awaited()
+    result = await bench.command(name="gpt-6-luna")
+    assert result["passed"] and result["ms"] >= 0
+    bench.client.with_options.assert_called_once_with(max_retries=0)
+    kwargs = bench.create.await_args.kwargs
+    assert "PRIVATE HOME" not in str(kwargs)
+    assert kwargs["store"] is kwargs["stream"] is False
+    assert kwargs["model"] == "gpt-6-luna"
+    assert [tool["name"] for tool in kwargs["tools"]] == ["turn_off"]
+    assert "switch.test" in kwargs["input"]
+    bench.hass.services.async_call.assert_not_awaited()
+    bench.usage.async_record_request.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "target",
+        "name",
+        "extra",
+        "duplicate",
+        "invalid",
+        "missing",
+        "multiple",
+        "unfinished",
+    ],
+)
+async def test_bench_rejects_bad_actions(bench, fault):
+    if fault == "target":
+        bench.call.arguments = '{"entity_id":"switch.real"}'
+    elif fault == "name":
+        bench.call.name = "turn_on"
+    elif fault == "extra":
+        bench.call.arguments = '{"entity_id":"switch.test","extra":true}'
+    elif fault == "duplicate":
+        bench.call.arguments = '{"entity_id":"switch.real","entity_id":"switch.test"}'
+    elif fault == "invalid":
+        bench.call.arguments = "{"
+    elif fault == "unfinished":
+        bench.call.status = "in_progress"
+    else:
+        bench.response.output = [] if fault == "missing" else [bench.call, bench.call]
+    assert not (await bench.command(name="gpt-6-luna"))["passed"]
+    bench.hass.services.async_call.assert_not_awaited()
+
+
+async def test_bench_guards(bench):
+    with pytest.raises(HomeAssistantError):
+        await bench.command(admin=False, name="gpt-6-luna")
+    with pytest.raises(HomeAssistantError):
+        await bench.command(name="unknown-model")
+    bench.entry.data["base_url"] = "https://example.invalid/v1"
+    with pytest.raises(HomeAssistantError):
+        await bench.command(name="gpt-6-luna")
+    bench.create.assert_not_awaited()
+
+
+async def test_bench_timeout_does_not_retry(bench):
+    bench.create.side_effect = TimeoutError
+    with pytest.raises(HomeAssistantError, match=r"Could not connect|timed out"):
+        await bench.command(name="gpt-6-luna")
+    bench.create.assert_awaited_once()
+    assert not bench.usage.async_record_request.await_args.kwargs["successful"]
