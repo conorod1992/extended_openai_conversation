@@ -163,9 +163,8 @@ async def test_explicit_native_action_authorizes_against_current_exposure(
     agent._get_exposed_entities.assert_called_once_with()
 
 
-async def test_group_load_cannot_restore_skipped_sources_on_next_provider_round(
-    hass, monkeypatch
-):
+async def _load_group_in_conversation(hass, monkeypatch):
+    """Complete one turn that makes lookup available through a Function Group."""
     from dataclasses import replace
 
     from custom_components.extended_openai_conversation_responses import entity
@@ -269,20 +268,23 @@ async def test_group_load_cannot_restore_skipped_sources_on_next_provider_round(
             function_group_loader=agent._load_function_groups,
             function_group_catalogue=agent._preview_function_group_catalogue,
         )
-        first, second = [
-            {tool["name"] for tool in call.kwargs["tools"]}
-            for call in wire._client.responses.create.await_args_list
-        ]
-        assert "lookup" not in first and "lookup" in second
-        assert not (first | second) & {"knowledge_search", "memory_search"}
-        conv._ACTIVE_TURN.set(
-            replace(
-                conv._ACTIVE_TURN.get(), request_skips=frozenset({"function_tools"})
-            )
-        )
-        assert agent._get_function_tools() == []
     finally:
         conv._ACTIVE_TURN.reset(token)
+    return agent, session, log, wire._client.responses.create
+
+
+async def test_group_load_cannot_restore_skipped_sources_on_next_provider_round(
+    hass, monkeypatch
+):
+    from dataclasses import replace
+
+    agent, session, _, create = await _load_group_in_conversation(hass, monkeypatch)
+    first, second = [
+        {tool["name"] for tool in call.kwargs["tools"]}
+        for call in create.await_args_list
+    ]
+    assert "lookup" not in first and "lookup" in second
+    assert not (first | second) & {"knowledge_search", "memory_search"}
     token = conv._ACTIVE_TURN.set(
         replace(conv._ACTIVE_TURN.get(), function_group_session=session)
     )
@@ -290,5 +292,50 @@ async def test_group_load_cannot_restore_skipped_sources_on_next_provider_round(
         assert {"lookup", "knowledge_search", "memory_search"} <= {
             tool["spec"]["name"] for tool in agent._get_function_tools()
         }
+    finally:
+        conv._ACTIVE_TURN.reset(token)
+
+
+async def test_skip_rejects_attempted_call_to_previously_available_function(
+    hass, monkeypatch
+):
+    from dataclasses import replace
+
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        FunctionNotFound,
+    )
+    from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
+        tool_result_data,
+    )
+    from homeassistant.components import conversation
+    from tests.test_tool_exchange_protocol import (
+        _function_call_stream,
+        _retained_results,
+    )
+
+    agent, session, log, create = await _load_group_in_conversation(hass, monkeypatch)
+    assert "lookup" in {tool["name"] for tool in create.await_args.kwargs["tools"]}
+    log.async_add_user_content(conversation.UserContent(content="Quick question"))
+    # Simulate a provider returning the old name despite its omission on this turn.
+    create.side_effect = [_function_call_stream([("attempt", "lookup", {})])]
+    agent._execute_function_tool = AsyncMock()
+    token = conv._ACTIVE_TURN.set(
+        replace(
+            conv._ACTIVE_TURN.get(),
+            function_group_session=session,
+            request_skips=frozenset({"function_tools"}),
+        )
+    )
+    try:
+        assert agent._get_function_tools() == []
+        with pytest.raises(FunctionNotFound):
+            await agent._async_handle_chat_log(
+                log, [], [], function_tools_factory=agent._get_function_tools
+            )
+        assert not create.await_args.kwargs.get("tools")
+        agent._execute_function_tool.assert_not_awaited()
+        result = _retained_results(log)[-1]
+        assert result.tool_call_id == "attempt"
+        assert tool_result_data(result)["result"]["status"] == "error"
     finally:
         conv._ACTIVE_TURN.reset(token)

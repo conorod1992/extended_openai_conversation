@@ -60,7 +60,7 @@ export function applySentencePatternHelper(value, selectionStart, selectionEnd, 
 
 const requestInputs = [
   ["exposed_states", "Exposed device states", "Skip automatic state collection and camera inspection. Tools can still look up states."],
-  ["function_tools", "Function Tools", "Stop the model from calling configured and built-in functions, including groups and memory tools. Local rule actions still run."],
+  ["function_tools", "Function Tools", "EOAI will omit Function Tool definitions and reject requests from the model to run them during this request. Local rule actions are unaffected."],
   ["saved_memories", "Saved memories", "Skip automatic recall and saved memory tools. Temporary memories are separate."],
   ["knowledge", "Knowledge sources", "Skip searches of this assistant’s knowledge sources."],
 ];
@@ -107,7 +107,8 @@ export function requestRulesDialog() {
 <p id="rule-ai-input-help" class="help" hidden></p>
 <label id="rule-ai-custom-label" hidden><span id="rule-ai-custom-title">Custom request</span><textarea id="rule-ai-input-custom" rows="4" maxlength="2048" aria-labelledby="rule-ai-custom-title" aria-describedby="rule-ai-custom-help"></textarea><small id="rule-ai-custom-help"></small></label>
 <h4>Context and tools for this request only</h4>
-<p class="help">For questions about current device states, leave one or both of the first two settings at the assistant default. Skipping context does not remove earlier messages.</p>
+<p class="help">These settings do not change assistant permissions or remove information already shared in this conversation.</p>
+<p class="help">For questions about current device states, leave one or both of the first two settings at the assistant default.</p>
 <div class="form-grid">${requestInputs.map(([key,label,help]) => `<div><label>${label}<select id="rule-skip-${key}" aria-describedby="rule-help-${key}"><option value="default">Use assistant default</option><option value="skip">Skip</option></select></label><small id="rule-help-${key}">${help}</small></div>`).join("")}</div>
 </div>
 </section>

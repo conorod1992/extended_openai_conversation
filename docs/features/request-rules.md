@@ -114,13 +114,19 @@ For a general question like “Quick question, why is the sky blue?”, you can 
 | Setting | What Skip does |
 | --- | --- |
 | Exposed device states | Omits the automatic list of exposed entities and their states. Camera inspection also needs that list. An allowed function can still look up a state. |
-| Function Tools | Prevents the model from calling configured and built-in functions, including Function Groups, imported Home Assistant tools, memory and knowledge tools, and camera inspection. Automatic context can still be included. |
+| Function Tools | EOAI will omit Function Tool definitions and reject requests from the model to run them during this request. Local rule actions are unaffected. |
 | Saved memories | Omits automatic saved memory recall and saved memory tools. Temporary memories are separate. |
 | Knowledge sources | Removes the assistant’s Knowledge Library search tools. |
 
 For “Is the washing machine still running?”, leave exposed device states, Function Tools or both at **Use assistant default**, depending on how the assistant gets the current state.
 
-These choices do not erase conversation history, disable provider Web Search, or limit what your custom templates, rule conditions or local actions can do. A matching rule can still run local actions before sending text to AI. Use a fresh conversation when testing which details come from earlier messages.
+#### Privacy and permissions
+
+These settings do not change assistant permissions or remove information already shared in this conversation. For example, if the assistant mentioned your address earlier, it may still see that message even when you skip saved memories. Skipping a source does not delete its records. Start a fresh conversation to avoid carrying over earlier messages.
+
+If the model asks to run a function it used earlier, **Skip Function Tools** still blocks execution for this request. This includes configured and built-in functions, Function Groups, imported Home Assistant tools, memory and knowledge tools, and camera inspection. Automatic context can still be included unless you skip it separately.
+
+These controls do not disable provider Web Search or limit custom templates, rule conditions or local actions. A rule can run local actions before sending text to AI. The next request uses the usual settings unless it matches a rule with its own skips.
 
 ### Repair rules that captured a routing choice
 

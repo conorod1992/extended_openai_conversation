@@ -151,6 +151,8 @@ for (const width of [390, 1280]) test(`Request-only skips stay with AI handoffs 
     .map(name => panel.getByRole("combobox", {name, exact:true}));
   await expect(selectors[0]).toBeHidden();
   await behaviour.selectOption("model_routing");
+  await expect(panel.getByText("These settings do not change assistant permissions or remove information already shared in this conversation.", {exact:true})).toBeVisible();
+  await expect(selectors[1]).toHaveAccessibleDescription("EOAI will omit Function Tool definitions and reject requests from the model to run them during this request. Local rule actions are unaffected.");
   for (const selector of selectors) {
     await expect(selector).toHaveValue("default");
     await selector.focus();
