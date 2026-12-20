@@ -25,7 +25,7 @@ import {
   refreshPageSaveBar,
   savePageChanges,
 } from "./management-page-drafts.js";
-import {cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
+import {invalidateUsageWindows, cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline, dialogState} from "./management-dialogs.js";
 import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
 import {bindManagementNavigation, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
@@ -1279,11 +1279,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     }
     if (agentId && (effects?.usageWindows || usageRetentionWrite)) {
       if (agentId === this._agentId) this._usageWindowGeneration = (this._usageWindowGeneration || 0) + 1;
-      for (const key of this._sectionCache.keys()) {
-        if (!key.startsWith(`${agentId}|usage-maintenance/usage`)) continue;
-        this._sectionCache.delete(key);
-        this._eocSectionCacheTimes.delete(key);
-      }
+      invalidateUsageWindows(this, agentId);
     }
     if (agentId && effects) {
       if (currentAgent) this._cacheGeneration += 1;
@@ -1628,7 +1624,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           : previousOverview;
         result = {...startOverviewSnapshot(overviewAgent, previous, primary, failure, this._data?.is_admin), catalogueEpoch};
       } else if (view === "usage-maintenance/usage") {
-        const usageWindow = this._usageHistoryWindow;
+        const usageWindow = this._usageHistoryWindow, epoch = this._usageEpoch;
         const cachedSummary = cache.fresh && cache.result?.summary;
         const cachedDays = cache.fresh && usageDaysMatchWindow(this, cache.result?.days);
         const summaryPromise = cachedSummary
@@ -1646,7 +1642,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           settledPrimary.days = this._result?.days;
           settledPrimary.load_errors = settledPrimary.load_errors.filter(issue => issue.key !== "days");
         }
-        usagePrimaryComplete = !windowChanged && settledPrimary.load_errors.length === 0
+        usagePrimaryComplete = epoch === this._usageEpoch && !windowChanged && settledPrimary.load_errors.length === 0
           && usageDaysMatchWindow(this, settledPrimary.days) && !(cachedSummary && cachedDays);
         result = {
           ...(showCached ? cache.result : {}),

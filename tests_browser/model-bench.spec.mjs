@@ -346,3 +346,36 @@ test("A failed run on the wrong tier keeps its warning visible and leaves timing
   await expect(output.getByText("Average difference vs baseline · 50 ms slower")).toBeVisible();
   await expect(output.getByText(/9000 ms · Served on Fast/)).toBeVisible();
 });
+
+
+for (const lost of [false,true]) test("Usage after potentially billed trials, lost acknowledgement="+lost, async ({page}) => {
+  await page.setViewportSize({width:lost ? 390 : 1280, height:844});
+  await page.goto(fixtureUrl("usage-maintenance/usage",lost ? "&bundle=1" : ""));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect.poll(() => panel.evaluate(h => h._result?.summary?.today?.total_tokens)).toBe(1234);
+  await panel.evaluate(async (host, lost) => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.trials = [];
+    window.dailyReads = 0;
+    host.hass.callWS = async m => {
+      if (m.action === "bench_models") return {models:["luna","sol"], tiers:{luna:["default"],sol:["default"]}, presets:["simple","large"]};
+      if (m.action === "bench_trial") {
+        window.trials.push(m.name);
+        if (lost) throw new Error("Connection lost");
+        return {passed:true,preset:m.settings.preset,ms:700,actual_tier:"default"};
+      }
+      const result = await call(m);
+      if (m.section === "usage" && m.action === "daily") window.dailyReads++;
+      if (m.section === "usage" && m.action === "summary") result.today.total_tokens = 1234 + window.trials.length * 10000;
+      return result;
+    };
+    await host._navigate("usage-maintenance","diagnostics");
+  }, lost);
+  await panel.locator("#bench-load").click();
+  await panel.locator("#bench-preset").selectOption("large");
+  await panel.locator("#bench-run").press("Enter");
+  await expect(panel.locator("#bench-status")).toContainText(lost ? "may be billed" : "Comparison complete.");
+  await panel.evaluate(host => host._navigate("usage-maintenance","usage"));
+  await expect.poll(() => panel.evaluate(h => h._result?.summary?.today?.total_tokens)).toBe(lost ? 11234 : 61234);
+  expect(await page.evaluate(() => [window.trials.length,window.dailyReads])).toEqual([lost ? 1 : 6,1]);
+});

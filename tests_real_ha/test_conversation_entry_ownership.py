@@ -289,3 +289,111 @@ async def test_snapshot_boundary_precedes_maintenance_and_restores_failed_entrie
         and gate._reader_depth == {}
         and gate._reader_tasks == {}
     )
+
+
+async def _process_rule(hass, admin, agent, text):
+    return await hass.services.async_call(
+        DOMAIN,
+        SERVICE_PROCESS,
+        {"agent_id": agent.entity_id, "text": text, "language": "en"},
+        blocking=True,
+        return_response=True,
+        context=Context(user_id=admin.id),
+    )
+
+
+async def test_request_route_skipping_functions_uses_tool_free_wire(
+    hass, hass_admin_user, monkeypatch
+):
+    from tests_real_ha.test_provider_wire_e2e import (
+        _agent,
+        _chat_sse_text,
+        _install_wire,
+    )
+
+    agent = await _agent(
+        hass,
+        "chat_completions",
+        model="gpt-5.6",
+        reasoning_effort="none",
+        web_search=False,
+        max_function_calls_per_conversation=5,
+        continue_conversation="ha_default",
+    )
+    await agent._request_rules.async_create(
+        {
+            "name": "Quick question",
+            "phrases": ["quick question"],
+            "action_type": "model_routing",
+            "action": {
+                "scope": "request",
+                "continue_to_ai": True,
+                "reasoning_effort": "high",
+            },
+            "request_skips": ["function_tools"],
+        }
+    )
+    wire = _install_wire(
+        monkeypatch, agent, [_chat_sse_text("First"), _chat_sse_text("Second")]
+    )
+    for text in ("quick question", "ordinary question"):
+        await _process_rule(hass, hass_admin_user, agent, text)
+    first, second = [request["body"] for request in wire.requests]
+    assert first["reasoning_effort"] == "high" and not first.get("tools")
+    assert second["reasoning_effort"] == "none" and second["tools"]
+
+
+async def test_reciprocal_rule_maintenance_does_not_deadlock(hass, hass_admin_user):
+    from tests_real_ha.test_conversation_sequence_journeys import _local
+
+    entries = [
+        _make_entry(name, include_ai_task=False, local_intents=True)
+        for name in ["North", "South"]
+    ]
+    for entry in entries:
+        await _setup_entry(hass, entry)
+    agents = [conversation.async_get_agent(hass, e.entry_id) for e in entries]
+    barrier = asyncio.Barrier(2)
+    simultaneous = False
+
+    async def join(call):
+        if simultaneous:
+            await barrier.wait()
+
+    hass.services.async_register("probe", "join", join)
+    for a, b in zip(agents, agents[::-1], strict=True):
+        await a._request_rules.async_create(
+            _local(
+                "cross rebuild",
+                [
+                    {"action": "probe.join"},
+                    {
+                        "action": DOMAIN + ".rebuild_memory_embeddings",
+                        "data": {
+                            "config_entry": b.entry.entry_id,
+                            "agent_id": b.entity_id,
+                        },
+                    },
+                ],
+                "Done",
+            )
+        )
+
+    async def run(agent):
+        return await _process_rule(hass, hass_admin_user, agent, "cross rebuild")
+
+    control = await run(agents[0])
+    simultaneous = True
+    async with asyncio.timeout(15):
+        results = await asyncio.gather(
+            *(run(a) for a in agents), return_exceptions=True
+        )
+    simultaneous = False
+    after = await run(agents[1])
+    assert control["successful"] and after["successful"]
+    assert all(result["handled_locally"] for result in results)
+    assert any(not result["successful"] for result in results)
+    for agent in agents:
+        assert (await backup.async_create_backup(hass, agent.entry, agent.subentry))[
+            "json"
+        ]

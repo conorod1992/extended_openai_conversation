@@ -435,16 +435,17 @@ def ha_tool_discovery_references(
     return references if references and function_call_budget_available(options) else []
 
 
-def conversation_tools_required(options: Mapping[str, Any]) -> bool:
+def conversation_tools_required(
+    options: Mapping[str, Any], *, skip_function_tools: bool = False
+) -> bool:
     """Bound saved Conversation validation to the tools its fresh requests expose."""
     from .const import CONF_CONTINUE_CONVERSATION, CONTINUE_CONVERSATION_CONDITIONAL
 
     # A nonzero budget exposes the lifecycle Function and ordinary/Group tools.
     # Conditional continuation independently requires its finalizer at zero.
     return (
-        function_call_budget_available(options)
-        or options.get(CONF_CONTINUE_CONVERSATION) == CONTINUE_CONVERSATION_CONDITIONAL
-    )
+        not skip_function_tools and function_call_budget_available(options)
+    ) or options.get(CONF_CONTINUE_CONVERSATION) == CONTINUE_CONVERSATION_CONDITIONAL
 
 
 def _configured_tools_required(options: Mapping[str, Any]) -> bool:
@@ -991,6 +992,7 @@ def validate_runtime_readiness(
     ha_snapshot: ToolSnapshot | None = None,
     previous_model_capabilities: Mapping[str, Any] | None = None,
     reserve_ha_tools: bool = False,
+    skip_function_tools: bool = False,
     responses_required: bool = False,
     validated_catalogue: tuple[list[dict[str, Any]], list[dict[str, Any]]]
     | None = None,
@@ -1021,7 +1023,9 @@ def validate_runtime_readiness(
     )
     from .skills import SkillManager
 
-    tools_required = conversation_tools_required(options)
+    tools_required = conversation_tools_required(
+        options, skip_function_tools=skip_function_tools
+    )
     snapshot = build_provider_request_snapshot(
         options,
         entry_data,
@@ -1047,7 +1051,9 @@ def validate_runtime_readiness(
                 options.get(CONF_FUNCTION_GROUPS, []), configured
             )
         )
-    budget_available = function_call_budget_available(options)
+    budget_available = not skip_function_tools and function_call_budget_available(
+        options
+    )
     reserve_configured_ha_tools = reserve_ha_tools
     if ha_snapshot is not None:
         configured = ha_snapshot.with_delayed_action_preference(options).project(

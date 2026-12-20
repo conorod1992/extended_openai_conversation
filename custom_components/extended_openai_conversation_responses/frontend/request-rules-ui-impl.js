@@ -1,3 +1,4 @@
+import {requestInputs} from "./request-rule-response-summary.js";
 import {requestRuleMutationNeedsRecovery} from "./request-rule-acknowledgement.js";
 import {watchSelectorYaml, assertSelectorYamlReady, isSelectorValueEvent} from "./native-selector-drafts.js";
 import {hasRoutingCapture, setReasoningOptions, syncRequestRuleRoutingControls} from "./request-rule-routing-controls.js";
@@ -57,13 +58,6 @@ export function applySentencePatternHelper(value, selectionStart, selectionEnd, 
     selectionEnd: editEnd,
   };
 }
-
-const requestInputs = [
-  ["exposed_states", "Exposed device states", "Skip automatic state collection and camera inspection. Tools can still look up states."],
-  ["function_tools", "Function Tools", "EOAI will omit Function Tool definitions and reject requests from the model to run them during this request. Local rule actions are unaffected."],
-  ["saved_memories", "Saved memories", "Skip automatic recall and saved memory tools. Temporary memories are separate."],
-  ["knowledge", "Knowledge sources", "Skip searches of this assistant’s knowledge sources."],
-];
 
 export function requestRulesDialog() {
   return `<dialog id="rule-dialog" class="editor-dialog wide request-rule-dialog" aria-labelledby="rule-dialog-title">

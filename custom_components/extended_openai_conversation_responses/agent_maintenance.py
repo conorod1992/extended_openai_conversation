@@ -30,6 +30,15 @@ _READER_GATES: ContextVar[tuple[ReferenceType[AgentMaintenanceGate], ...]] = Con
 )
 
 
+def _live_reader_gates() -> tuple[ReferenceType[AgentMaintenanceGate], ...]:
+    """Ignore expired ancestors inherited through copied task contexts."""
+    if not (peers := _READER_GATES.get()):
+        return ()
+    return tuple(
+        peer for peer in peers if (gate := peer()) is not None and gate._owns_reader()
+    )
+
+
 class AgentRestoreRecoveryRequired(HomeAssistantError):
     """An unsettled restore temporarily blocks normal agent work."""
 
@@ -161,14 +170,7 @@ class AgentMaintenanceGate:
                 # logical request so a waiting writer cannot deadlock on its parent.
                 self._reader_depth[owner] = depth + 1
             else:
-                # Drop expired ancestors before propagating the chain again.
-                peers = _READER_GATES.get()
-                if peers:
-                    peers = tuple(
-                        peer
-                        for peer in peers
-                        if (gate := peer()) is not None and gate._owns_reader()
-                    )
+                peers = _live_reader_gates()
                 # Never queue a new reader behind a writer while holding a
                 # peer's lease. Mutual delegation with two queued backups
                 # would leave each backup waiting for the other's caller.
@@ -227,6 +229,15 @@ class AgentMaintenanceGate:
                 raise HomeAssistantError(
                     "This operation needs exclusive assistant access. Run it "
                     "outside the active conversation or Request Rule."
+                )
+            # A caller holding another assistant's reader cannot wait here:
+            # the other reader may be attempting the reciprocal operation.
+            # Check under the condition lock before registering as a writer.
+            if (
+                self._active_readers or self._writer_active or self._waiting_writers
+            ) and _live_reader_gates():
+                raise HomeAssistantError(
+                    "The other assistant is busy. Run maintenance after its current work finishes."
                 )
             self._waiting_writers += 1
             try:

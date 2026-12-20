@@ -1,5 +1,5 @@
 import {requestRuleMutationNeedsRecovery, requireRequestRuleAcknowledgement} from "./request-rule-acknowledgement.js";
-import {localRuleActionSummary} from "./request-rule-response-summary.js";
+import {localRuleActionSummary, skippedInputLabels} from "./request-rule-response-summary.js";
 import {formatWordingAlternatives} from "./wording-alternatives.js";
 import {adoptKeyedElements, elementFromMarkup, keyedElement, placeChildren, pruneKeys} from "./keyed-collection.js";
 import {requestRuleEmptyContent, requestRuleGroupFilterValue, requestRuleGroupMatches, updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
@@ -21,6 +21,8 @@ export function requestRuleSummary(rule = {}, defaults = {}) {
     const source = rule.matching_behavior === "defaults" ? "Default matching" : "Custom matching";
     matching = `${phraseLabel} · ${match} · ${source}`;
   }
+  const skips = skippedInputLabels(rule);
+  if (skips.length) matching += ` · Skipped for this request if sent to AI: ${skips.join(", ")}`;
   if (rule.action_type === "local_action") {
     return {
       action: localRuleActionSummary(rule.action),
@@ -33,7 +35,7 @@ export function requestRuleSummary(rule = {}, defaults = {}) {
     matching,
     hiddenPhrases: Math.max(0, phrases.length - 4),
   };
-  if (rule.action?.continue_to_ai && !rule.action.model && !rule.action.reasoning_effort) return {action:"Sends to AI using current settings",matching,hiddenPhrases:Math.max(0,phrases.length-4)};
+  if (rule.action?.continue_to_ai && !rule.action.model && !rule.action.reasoning_effort) return {action:skips.length ? "Sends to AI using current model settings" : "Sends to AI using current settings",matching,hiddenPhrases:Math.max(0,phrases.length-4)};
   const model = rule.action?.model ? `Model: ${rule.action.model}` : "Keep current model";
   const reasoning = rule.action?.reasoning_effort ? `${titleCase(rule.action.reasoning_effort)} reasoning` : "Keep current reasoning";
   const scope = rule.action?.scope === "conversation" ? "rest of conversation" : "this request only";

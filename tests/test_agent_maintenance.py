@@ -739,3 +739,25 @@ async def test_dependency_reader_cannot_queue_behind_a_waiting_peer_writer():
     await asyncio.wait_for(writer, 2)
     assert writer_entered.is_set()
     assert await dependency_check()
+
+
+async def test_busy_peer_exclusive_rejects_live_reader_only():
+    source, target = AgentMaintenanceGate(), AgentMaintenanceGate()
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def delayed():
+        await release.wait()
+        await _enter_writer(target, entered)
+
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks, target.exclusive():
+        async with source.shared():
+            with pytest.raises(agent_maintenance.HomeAssistantError, match="busy"):
+                await asyncio.create_task(_enter_writer(target, entered))
+            assert not target._waiting_writers
+            tasks.create_task(delayed())
+        release.set()
+        while not target._waiting_writers:
+            await asyncio.sleep(0)
+        assert not entered.is_set()
+    assert entered.is_set()

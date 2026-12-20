@@ -1,4 +1,5 @@
 import {captureConfigurationOwner, configurationSubmissionIsCurrent} from "./configuration-acknowledgement.js";
+import {invalidateUsageWindows} from "./management-cache.js";
 import {beginOperation} from "./operation-ownership.js";
 
 export const benchMarkup = `<section class="content-card" id="model-bench">
@@ -216,6 +217,7 @@ export function bindBench(panel) {
     const size = rows.length;
     const start = Math.floor(Math.random() * size);
     const requests = Number(count.value) * size;
+    const agentId = panel._agentId;
     let stopped = false;
     stop.onclick = () => {
       stopped = true;
@@ -232,6 +234,12 @@ export function bindBench(panel) {
         status.textContent = `Testing ${title(choice)} · Request ${i+1} of ${requests}`;
         const result = await panel._call("diagnostics", "bench_trial", {
           name:choice.name, settings:{service_tier:choice.tier, preset:scenario},
+        }).finally(() => {
+          // Usage can be recorded even when the acknowledgement is lost or
+          // this view has closed. Never retry a potentially billed trial.
+          invalidateUsageWindows(panel, agentId);
+          panel._sectionCache.delete(agentId + "|overview");
+          panel._eocSectionCacheTimes.delete(agentId + "|overview");
         });
         if (!current()) return;
         if ((result.preset ?? "simple") !== scenario) throw new Error("Scenario changed. Reload Diagnostics before retrying.");

@@ -3584,12 +3584,23 @@ def validate_routed_request_options(
     *,
     ha_snapshot: ToolSnapshot | None = None,
     reserve_ha_tools: bool = False,
+    rule: Mapping[str, Any] | None = None,
 ) -> None:
     """Validate the complete Conversation request selected by a route."""
     from .request import validate_runtime_readiness
 
+    # A retained route must also work on later turns without this rule's skips.
+    skip_function_tools = (
+        rule is not None
+        and rule.get("action", {}).get("scope", "request") == "request"
+        and "function_tools" in rule.get("request_skips", ())
+    )
     validate_runtime_readiness(
-        options, entry_data, ha_snapshot=ha_snapshot, reserve_ha_tools=reserve_ha_tools
+        options,
+        entry_data,
+        ha_snapshot=ha_snapshot,
+        reserve_ha_tools=reserve_ha_tools,
+        skip_function_tools=skip_function_tools,
     )
 
 
@@ -3627,7 +3638,9 @@ def incompatible_inherited_model_rule(
 
     provider = api_provider_from_data(entry_data)
 
-    def validate(options: Mapping[str, Any], effort: str) -> None:
+    def validate(
+        options: Mapping[str, Any], effort: str, rule: Mapping[str, Any]
+    ) -> None:
         _validate_effective_reasoning(
             capability_model_identity(options, entry_data), effort, provider=provider
         )
@@ -3635,17 +3648,18 @@ def incompatible_inherited_model_rule(
             {**options, CONF_REASONING_EFFORT: effort},
             entry_data,
             reserve_ha_tools=True,
+            rule=rule,
         )
 
     for rule in rules:
         if (effort := saved_inherited_reasoning_effort(rule)) is None:
             continue
         try:
-            validate(current, effort)
+            validate(current, effort, rule)
         except HomeAssistantError:
             continue
         try:
-            validate(candidate, effort)
+            validate(candidate, effort, rule)
         except HomeAssistantError:
             return rule
     return None
@@ -3693,6 +3707,7 @@ def validate_rule_model_request(
         entry_data,
         ha_snapshot=ha_snapshot,
         reserve_ha_tools=reserve_ha_tools,
+        rule=rule,
     )
 
 
@@ -4235,7 +4250,7 @@ async def _async_evaluate_matched_rule(
         )
     if request_options is not None:
         validate_routed_request_options(
-            {**request_options, **combined_override}, entry_data or {}
+            {**request_options, **combined_override}, entry_data or {}, rule=rule
         )
     if action["scope"] == "conversation" and (
         can_retain_conversation_route is None or can_retain_conversation_route()

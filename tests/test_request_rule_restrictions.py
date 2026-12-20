@@ -339,3 +339,75 @@ async def test_skip_rejects_attempted_call_to_previously_available_function(
         assert tool_result_data(result)["result"]["status"] == "error"
     finally:
         conv._ACTIVE_TURN.reset(token)
+
+
+async def test_skip_functions_only_relaxes_request_routes(hass):
+    from custom_components.extended_openai_conversation_responses import (
+        request_rule_match_preview as preview,
+        request_rules as rr,
+    )
+
+    base = {
+        "chat_model": "gpt-5.6",
+        "api_mode": "chat_completions",
+        "reasoning_effort": "none",
+        "web_search": False,
+        "max_function_calls_per_conversation": 5,
+        "continue_conversation": "ha_default",
+    }
+    action = {"scope": "request", "continue_to_ai": True, "reasoning_effort": "high"}
+    rule = validate_rule({**RULE, "action": action, "request_skips": ALL})
+    # Effort-only rules inherit the current model, whereas explicit routes
+    # must also pass the write-time check below.
+    assert (
+        rr.incompatible_inherited_model_rule(
+            [rule], base, {**base, "chat_model": "gpt-4o"}, {}
+        )
+        is rule
+    )
+    action["model"] = "gpt-5.6"
+    rule = validate_rule({**RULE, "action": action, "request_skips": ALL})
+    rr.validate_rule_model_request(rule, base, {})
+    for changes, options in [
+        ({"request_skips": ["knowledge"]}, base),
+        ({"action": {**action, "scope": "conversation"}}, base),
+        ({}, {**base, "continue_conversation": "conditional"}),
+        ({}, {**base, "web_search": True}),
+    ]:
+        other = validate_rule({**rule, **changes})
+        with pytest.raises(rr.HomeAssistantError):
+            rr.validate_rule_model_request(other, options, {})
+    rules = SimpleNamespace(
+        async_match=AsyncMock(
+            return_value=RuleMatch(rule, "quick question", False, 100)
+        )
+    )
+    result = await preview.async_request_rule_match_preview(
+        hass, rules, "quick question", request_options=base
+    )
+    assert result["would_do"]["request_skips"] == ALL
+    assert result["matched_rules"][0]["would_do"]["request_skips"] == ALL
+
+
+@pytest.mark.parametrize("stop", [True, False])
+async def test_local_preview_only_lists_skips_for_possible_handoff(hass, stop):
+    from custom_components.extended_openai_conversation_responses import (
+        request_rule_match_preview as preview,
+    )
+
+    action = {
+        "actions": [{"stop": "done"} if stop else {"delay": 1}],
+        "continue_to_ai": True,
+    }
+    rule = validate_rule(
+        {**RULE, "action_type": "local_action", "action": action, "request_skips": ALL}
+    )
+    rules = SimpleNamespace(
+        async_match=AsyncMock(
+            return_value=RuleMatch(rule, "quick question", False, 100)
+        )
+    )
+    result = await preview.async_request_rule_match_preview(
+        hass, rules, "quick question"
+    )
+    assert result["would_do"].get("request_skips") == (None if stop else ALL)

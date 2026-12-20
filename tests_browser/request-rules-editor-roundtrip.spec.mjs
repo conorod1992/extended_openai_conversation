@@ -165,10 +165,30 @@ for (const width of [390, 1280]) test(`Request-only skips stay with AI handoffs 
   await expect(selectors[0]).toBeHidden();
   await behaviour.selectOption("model_routing");
   await panel.locator("#rule-save").click();
+  const card = panel.locator(".request-rule-card").filter({hasText:"Quick question"});
+  const names = "Exposed device states, Function Tools, Saved memories, Knowledge sources";
+  await expect(card).toContainText(names);
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    host.hass.callWS = async m => m.action !== "test_match" ? call(m) : {
+      matched:true, rule:{name:"Quick question", action_type:"model_routing", match_type:"sentence_pattern"},
+      matched_phrase:"quick question {topic}", execution:{status:"unchecked", diagnostics:[]},
+      would_do:{routing_changes:false, request_skips:["exposed_states","function_tools","knowledge","saved_memories"]},
+      matched_rules:[{ai_input:{mode:"original", provider_input:"quick question weather"}}],
+    };
+  });
+  await panel.locator("#rule-match-test-text").fill("quick question weather");
+  await panel.locator("#rule-match-test").press("Enter");
+  const result = panel.locator("#rule-match-test-result");
+  await expect(result).toContainText("Skipped for this request");
+  for (const name of names.split(", ")) await expect(result).toContainText(name);
+  expect(await result.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   await openRule(panel, "Quick question");
   for (const selector of selectors) await expect(selector).toHaveValue("skip");
   await selectors[1].selectOption("default");
   await panel.locator("#rule-save").click();
+  await expect(card).toContainText("Exposed device states, Saved memories, Knowledge sources");
+  await expect(card).not.toContainText("Function Tools");
   await openRule(panel, "Quick question");
   await expect(selectors[1]).toHaveValue("default");
   await expect(selectors[0]).toHaveValue("skip");
