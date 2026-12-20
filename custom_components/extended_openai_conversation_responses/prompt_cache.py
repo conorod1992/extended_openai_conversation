@@ -130,6 +130,19 @@ def optimize_responses_kwargs(
     return optimized
 
 
+def cache_sdk_kwargs(optimized: dict[str, Any]) -> dict[str, Any]:
+    """Adapt explicit cache options for the supported SDK range."""
+    if "prompt_cache_options" in optimized:
+        # The supported SDK floor lacks this typed keyword. extra_body sends
+        # the same provider field without relying on the SDK's generated API.
+        optimized = dict(optimized)
+        cache_options = optimized.pop("prompt_cache_options")
+        extra_body = dict(optimized.get("extra_body") or {})
+        extra_body.setdefault("prompt_cache_options", cache_options)
+        optimized["extra_body"] = extra_body
+    return optimized
+
+
 class _PerformanceResponsesProxy:
     def __init__(self, delegate: Any, direct_openai: bool) -> None:
         self._delegate = delegate
@@ -137,14 +150,7 @@ class _PerformanceResponsesProxy:
 
     async def create(self, *args: Any, **kwargs: Any) -> Any:
         optimized = optimize_responses_kwargs(kwargs, direct_openai=self._direct_openai)
-        if "prompt_cache_options" in optimized:
-            # The supported SDK floor lacks this typed keyword. extra_body sends
-            # the same provider field without relying on the SDK's generated API.
-            optimized = dict(optimized)
-            cache_options = optimized.pop("prompt_cache_options")
-            extra_body = dict(optimized.get("extra_body") or {})
-            extra_body.setdefault("prompt_cache_options", cache_options)
-            optimized["extra_body"] = extra_body
+        optimized = cache_sdk_kwargs(optimized)
         return await self._delegate.create(*args, **optimized)
 
     def __getattr__(self, name: str) -> Any:

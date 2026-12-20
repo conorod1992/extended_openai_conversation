@@ -210,3 +210,139 @@ async def test_bench_choices_and_invalid_tiers(bench):
         with pytest.raises(HomeAssistantError, match="processing tier"):
             await bench.command(name="gpt-6-luna", settings={"service_tier": invalid})
     bench.create.assert_not_awaited()
+
+
+async def test_large_home_has_one_correct_heater(bench):
+    assert (await bench.command("bench_models"))["presets"] == ["simple", "large"]
+    for target in (
+        "switch.test",
+        "switch.guest_bedroom_heater",
+        "switch.west_bedroom_heater",
+        "switch.loft_bedroom_heater",
+        "switch.office_heater",
+        "switch.north_bedroom_heater",
+    ):
+        bench.call.arguments = json.dumps({"entity_id": target})
+        result = await bench.command(name="gpt-6-luna", settings={"preset": "large"})
+        assert result["passed"] == (target == "switch.north_bedroom_heater")
+        assert result["preset"] == "large"
+        assert (
+            result["cached_tokens"]
+            is result["input_tokens"]
+            is result["output_tokens"]
+            is None
+        )
+    # Derive the answer independently from the inventory visible to the model.
+    rooms = {}
+    for line in model_bench._LARGE_PREFIX.splitlines():
+        if " | state: " not in line:
+            continue
+        entity, _, floor, area, state = line.split(" | ")
+        rooms.setdefault((floor, area), {})[entity.rsplit("_", 1)[1]] = (
+            entity,
+            state[7:],
+        )
+    assert len(rooms) == 28
+    candidates = [
+        (int(room["temperature"][1].split()[0]), room)
+        for (floor, area), room in rooms.items()
+        if floor == "floor: Upstairs"
+        and area.endswith(" bedroom")
+        and room["occupancy"][1] == "unoccupied"
+    ]
+    assert len(candidates) >= 3
+    warmest = max(temp for temp, _ in candidates)
+    (winner,) = [room for temp, room in candidates if temp == warmest]
+    assert winner["window"][1] == "open"
+    assert winner["heater"] == ("switch.north_bedroom_heater", "on")
+    bench.response.output.append(bench.call)
+    assert not (await bench.command(name="gpt-6-luna", settings={"preset": "large"}))[
+        "passed"
+    ]
+    bench.hass.services.async_call.assert_not_awaited()
+
+
+async def test_bench_rejects_bad_presets_before_spending(bench):
+    for preset in ("custom", None, {}, [], False):
+        with pytest.raises(HomeAssistantError, match="scenario"):
+            await bench.command(name="gpt-6-luna", settings={"preset": preset})
+    with pytest.raises(HomeAssistantError):
+        await bench.command(
+            name="gpt-6-luna", admin=False, settings={"preset": "large"}
+        )
+    bench.create.assert_not_awaited()
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.2-sol", "gpt-5.4-mini"])
+async def test_large_bench_sdk_cache_and_privacy(bench, model):
+    sent = []
+
+    def provider(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_bench",
+                "object": "response",
+                "model": model,
+                "status": "completed",
+                "service_tier": "default",
+                "output": [
+                    {
+                        **vars(bench.call),
+                        "id": "fc_test",
+                        "call_id": "call_test",
+                        "arguments": '{"entity_id":"switch.north_bedroom_heater"}',
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 10040,
+                    "output_tokens": 30,
+                    "total_tokens": 10070,
+                    "input_tokens_details": {
+                        "cached_tokens": 0 if len(sent) == 1 else 9984
+                    },
+                },
+            },
+        )
+
+    async with AsyncOpenAI(
+        api_key="synthetic",
+        base_url="https://api.openai.com/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)),
+    ) as client:
+        bench.entry.runtime_data = debug.DebugOpenAIClientProxy(client)
+        for cached in (0, 9984):
+            result = await bench.command(
+                name=model, settings={"preset": "large", "prompt": "PRIVATE CUSTOM"}
+            )
+            assert result["passed"] and result["cached_tokens"] == cached
+            assert result["input_tokens"] == 10040 and result["output_tokens"] == 30
+            assert (
+                bench.usage.async_record_request.await_args.kwargs[
+                    "usage"
+                ].cached_input_tokens
+                == cached
+            )
+    first, second = sent
+    assert first == second
+    assert "PRIVATE" not in str(first)
+    assert "previous_response_id" not in first
+    assert first["store"] is first["stream"] is False
+    assert first["prompt_cache_key"] == "eoai-bench-large-v1"
+    prefix, task = first["input"]
+    assert task["role"] == "user" and task["content"] == model_bench._LARGE_TASK
+    if model == "gpt-5.4-mini":
+        assert "prompt_cache_options" not in first
+        assert prefix["content"] == model_bench._LARGE_PREFIX
+    else:
+        assert prefix["role"] == "developer"
+        assert first["prompt_cache_options"] == {"mode": "explicit", "ttl": "30m"}
+        assert prefix["content"] == [
+            {
+                "type": "input_text",
+                "text": model_bench._LARGE_PREFIX,
+                "prompt_cache_breakpoint": {"mode": "explicit"},
+            }
+        ]
+    bench.hass.services.async_call.assert_not_awaited()

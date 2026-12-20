@@ -3,9 +3,14 @@ import {beginOperation} from "./operation-ownership.js";
 
 export const benchMarkup = `<section class="content-card" id="model-bench">
   <h2>Model Test Bench</h2>
-  <p>Compare two or three model and tier choices on “Turn off the test switch” using OpenAI Responses. The switch is simulated. Only the test prompt and tool are sent. Home Assistant performs no device actions.</p>
+  <p>Compare two or three model and tier choices using OpenAI Responses. Tests use fictional devices and send no home data. Home Assistant performs no device actions.</p>
   <button type="button" class="secondary" id="bench-load">Choose models</button>
   <div class="config-stack" hidden id="bench-options">
+    <label>Test scenario<select id="bench-preset" aria-describedby="bench-task">
+      <option value="simple">Simple device control</option>
+      <option value="large" disabled>Large home and reasoning</option>
+    </select></label>
+    <p id="bench-task"></p>
     ${["first","second","third"].map((id,i) => `<div class="section-actions" ${i === 2 ? "hidden" : ""}>
       <label>${["First","Second","Third"][i]} model<select id="bench-${id}"></select></label>
       <label>Processing tier ${i+1}<select id="bench-${id}-tier"></select></label>
@@ -82,6 +87,10 @@ function report(output, rows, count) {
     line("span", `${s.passed} of ${trials.length} passed · ${s.n} used for timing`);
     line("strong", s.n ? `${s.median} ms median` : "No eligible times");
     if (s.n) line("div", `${Math.round(s.average * 10) / 10} ms average`);
+    if (trials[0]?.preset === "large") {
+      const known = trials.filter(t => t.cached_tokens != null);
+      line("small", `Cache hits · ${known.filter(t => t.cached_tokens > 0).length} of ${known.length} reported` + (known.length < trials.length ? " · Partial data" : ""));
+    }
     if (s.n < s.passed) line("small", "Only verified tier matches are included.");
     if (s.unverified) line("small", "Includes times with unverified tiers.");
     if (s.mixed) line("small", "Includes multiple processing tiers.");
@@ -106,6 +115,11 @@ function report(output, rows, count) {
       const note = actual ? "Served on " + actual : "Tier unverified";
       row.textContent = `${trial.passed ? "Pass" : "Failed to request the correct action"} · ${trial.ms} ms · ${note}`;
       if (!s.automatic && trial.actual_tier !== tier) row.textContent += " · Excluded from timings";
+      if (trial.preset) {
+        const tokens = document.createElement("div");
+        tokens.textContent = `Tokens · ${trial.input_tokens ?? "unknown"} input · ${trial.cached_tokens ?? "unknown"} cached · ${trial.output_tokens ?? "unknown"} output`;
+        row.append(tokens);
+      }
       list.append(row);
     }
     results.append(heading, list);
@@ -130,7 +144,7 @@ export function bindBench(panel) {
   if (!box) return;
   const get = id => box.querySelector("#bench-" + id);
   const load = get("load"), run = get("run"), stop = get("stop"), status = get("status");
-  const count = get("count"), toggle = get("toggle"), output = get("results");
+  const preset = get("preset"), count = get("count"), toggle = get("toggle"), output = get("results");
   const fields = ["first","second","third"].map(id => ({model:get(id), tier:get(id+"-tier")}));
   const third = fields[2].model.closest("div");
   const choices = () => fields.slice(0, third.hidden ? 2 : 3).map(({model,tier}) => ({
@@ -139,11 +153,15 @@ export function bindBench(panel) {
   const update = () => {
     const rows = choices();
     run.disabled = new Set(rows.map(title)).size !== rows.length;
-    run.textContent = `Compare · ${rows.length * Number(count.value)} requests`;
+    const requests = rows.length * Number(count.value);
+    run.textContent = `Compare · ${requests} requests`;
+    get("task").textContent = preset.value === "large"
+      ? `Find the warmest unoccupied upstairs bedroom and turn off its heater only if the window is open. About 10,000 input tokens per request (${requests * 10},000 total). This costs more than simple control. Prompt caching may affect timings and charges.`
+      : "Turn off one simulated test switch.";
     status.textContent = run.disabled ? "Choose different model and tier combinations." : "";
     output.replaceChildren();
   };
-  count.onchange = update;
+  preset.onchange = count.onchange = update;
   toggle.onclick = () => {
     third.hidden = !third.hidden;
     toggle.textContent = third.hidden ? "Add third model" : "Remove third model";
@@ -163,11 +181,12 @@ export function bindBench(panel) {
     load.disabled = true;
     status.textContent = "Loading models…";
     try {
-      const {models,tiers} = await panel._call("diagnostics", "bench_models");
+      const {models,tiers,presets} = await panel._call("diagnostics", "bench_models");
       if (!current()) return;
       if (!tiers || !models.length || models.some(id => !tiers[id]?.length || tiers[id].some(t => !labels.has(t)))) {
         throw new Error("Processing tiers unavailable. Refresh Diagnostics and try again.");
       }
+      preset.options[1].disabled = !presets?.includes("large");
       fields.forEach(({model,tier},i) => {
         model.replaceChildren(...models.map(id => new Option(id, id)));
         model.selectedIndex = i % models.length;
@@ -190,6 +209,7 @@ export function bindBench(panel) {
   run.onclick = async () => {
     const current = ownership();
     const rows = choices();
+    const scenario = preset.value;
     const size = rows.length;
     const start = Math.floor(Math.random() * size);
     const requests = Number(count.value) * size;
@@ -208,9 +228,10 @@ export function bindBench(panel) {
         const choice = rows[(start + round + i) % size];
         status.textContent = `Testing ${title(choice)} · Request ${i+1} of ${requests}`;
         const result = await panel._call("diagnostics", "bench_trial", {
-          name:choice.name, settings:{service_tier:choice.tier},
+          name:choice.name, settings:{service_tier:choice.tier, preset:scenario},
         });
         if (!current()) return;
+        if ((result.preset ?? "simple") !== scenario) throw new Error("Scenario changed. Reload Diagnostics before retrying.");
         choice.trials.push(result);
         report(output, rows, requests / size);
       }

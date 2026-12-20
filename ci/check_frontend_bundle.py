@@ -127,8 +127,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Diagnostics Model Test Bench adds the virtual switch comparison controls.
 # Tier verification and optional third choice add about 1.6 kB.
 # Comparison statistics and timing guidance add about 1.8 kB.
+# Large-home selection and provider usage details add about 1.4 kB.
 # Keep the separate CSS and management entry limits.
-CEILINGS = {"javascript": 1_004_000, "css": 65_000, "management_entry": 132_500}
+CEILINGS = {"javascript": 1_005_500, "css": 65_000, "management_entry": 132_500}
 
 
 def measure(dist: Path) -> dict[str, int]:

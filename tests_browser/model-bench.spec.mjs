@@ -12,6 +12,7 @@ async function setup(page, bundle, hold = false) {
     Math.random = () => 0;
     host.hass.callWS = async request => {
       if (request.action === "bench_models") return {
+        presets:["simple","large"],
         models:["luna","sol","terra"],
         tiers:{luna:["default","auto","fast"], sol:["default","auto","fast","ultrafast"], terra:["default","auto"]},
       };
@@ -260,4 +261,51 @@ test("Auto reports mixed and unverified tiers before expanding details", async (
   await expect(output.getByText("Includes times with unverified tiers.")).toBeVisible();
   await expect(output.getByText("Includes multiple processing tiers.")).toBeVisible();
   await expect(output).not.toContainText("Median vs baseline");
+});
+
+for (const width of [360,1280]) test("Large home estimates and reported cache use on "+width+"px", async ({page}) => {
+  await page.setViewportSize({width,height:844});
+  const panel = await setup(page,true);
+  const el = id => panel.locator("#bench-"+id);
+  await expect(el("preset")).toHaveValue("simple");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS;
+    host.hass.callWS = async request => {
+      const row = await call(request);
+      if (request.action !== "bench_trial") return row;
+      const n = window.trials.length;
+      return {...row,preset:request.settings.preset,input_tokens:10120,output_tokens:40,
+        cached_tokens:n<=2 ? 0 : n===4 ? null : 9984};
+    };
+  });
+  await el("preset").focus();
+  await el("preset").press("ArrowDown");
+  await expect(el("task")).toContainText("60,000 total");
+  await el("toggle").click();
+  await el("count").selectOption("5");
+  await expect(el("task")).toContainText("150,000 total");
+  await el("toggle").click();
+  await el("count").selectOption("3");
+  await el("run").press("Enter");
+  await expect(el("status")).toHaveText("Comparison complete.");
+  const output = el("results");
+  await expect(output).toContainText("Cache hits · 1 of 2 reported · Partial data");
+  await expect(output).toContainText("Cache hits · 2 of 3 reported");
+  await output.locator("summary").first().press("Space");
+  await expect(output.getByText(/10120 input · 0 cached · 40 output/).first()).toBeVisible();
+  await expect(output.getByText(/unknown cached/)).toBeVisible();
+  expect(await panel.locator("#model-bench").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await el("preset").selectOption("simple");
+  await expect(output).toBeEmpty();
+  await expect(el("task")).toContainText("test switch");
+  expect(await page.evaluate(() => window.trials.length)).toBe(6);
+});
+
+test("An older backend cannot silently substitute the small test",async ({page}) => {
+  const panel = await setup(page,false);
+  await panel.locator("#bench-preset").selectOption("large");
+  await panel.locator("#bench-run").click();
+  await expect(panel.locator("#bench-status")).toContainText("Scenario changed");
+  await expect(panel.locator("#bench-results")).toBeEmpty();
+  expect(await page.evaluate(() => window.trials)).toEqual(["luna"]);
 });

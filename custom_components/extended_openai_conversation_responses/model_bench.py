@@ -19,6 +19,11 @@ from .model_capabilities import (
     recommended_reasoning_effort,
 )
 from .model_catalog import catalog_picker_models
+from .prompt_cache import (
+    PromptCacheContext,
+    cache_sdk_kwargs,
+    optimize_responses_kwargs,
+)
 from .provider_credentials import require_provider_restore_complete
 from .provider_errors import (
     ensure_successful_responses_result,
@@ -46,7 +51,82 @@ _TOOL = {
 }
 
 
-def _passed(response: Any) -> bool:
+def _large_home() -> str:
+    """Fixed synthetic inventory. No HA state or configuration enters this prefix."""
+    # Room, temperature (C), occupancy, window. Include hotter near misses.
+    floors = {
+        "Downstairs": [
+            ("Kitchen", 22, True, True),
+            ("Dining room", 20, False, False),
+            ("Guest bedroom", 29, False, True),
+            ("Library", 21, True, False),
+            ("Living room", 23, True, True),
+            ("Garden room", 25, False, False),
+            ("Study", 20, False, True),
+            ("Entrance", 19, False, False),
+            ("Pantry", 18, False, False),
+            ("Laundry", 21, True, True),
+        ],
+        "Upstairs": [
+            ("Landing", 20, False, True),
+            ("East bedroom", 23, False, True),
+            ("West bedroom", 28, True, True),
+            ("East bathroom", 22, False, False),
+            ("North bedroom", 25, False, True),
+            ("South bedroom", 22, False, False),
+            ("Nursery", 21, True, False),
+            ("West bathroom", 23, True, True),
+            ("Office", 27, False, True),
+            ("Loft bedroom", 24, False, True),
+        ],
+        "Basement": [
+            ("Gym", 23, False, True),
+            ("Workshop", 20, True, False),
+            ("Cinema", 21, False, False),
+            ("Studio", 22, True, True),
+            ("Pool room", 26, False, False),
+            ("Games room", 22, False, False),
+            ("Hobby room", 20, True, False),
+            ("Storage", 17, False, False),
+        ],
+    }
+    lines = ["Simulated home. Use the exact entity ID from the relevant area."]
+    for floor, rooms in floors.items():
+        for room, temp, occupied, opened in rooms:
+            key = room.lower().replace(" ", "_")
+            lines.append(f"Floor: {floor} | Area: {room}")
+            devices = {
+                "sensor.temperature": f"{temp} °C",
+                "binary_sensor.occupancy": "occupied" if occupied else "unoccupied",
+                "binary_sensor.window": "open" if opened else "closed",
+                "switch.heater": "on",
+                "sensor.humidity": f"{40 + len(key)} %",
+                "sensor.illuminance": f"{temp * 8} lx",
+                "light.ceiling": "on" if occupied else "off",
+                "light.wall": "off",
+                "switch.fan": "off" if opened else "on",
+                "sensor.heater_power": f"{temp * 30} W",
+                "sensor.window_battery": f"{90 - len(key)} %",
+                "cover.blind": "open" if opened else "closed",
+                "binary_sensor.smoke": "clear",
+                "sensor.carbon_dioxide": f"{temp * 25} ppm",
+            }
+            for device, state in devices.items():
+                domain, name = device.split(".")
+                lines.append(
+                    f"{domain}.{key}_{name} | {room} {name.replace('_', ' ')} | floor: {floor} | area: {room} | state: {state}"
+                )
+    return "\n".join(lines)
+
+
+_LARGE_PREFIX = _large_home()
+_LARGE_TASK = (
+    "Find the warmest unoccupied bedroom on the Upstairs floor. "
+    "Only if its window is open, turn off its heater. Do not change any other device."
+)
+
+
+def _passed(response: Any, target: str) -> bool:
     """Only a single complete, correctly targeted action counts."""
     items = [item for item in response.output if item.type != "reasoning"]
     if len(items) != 1 or items[0].type != "function_call":
@@ -63,7 +143,7 @@ def _passed(response: Any) -> bool:
         args = strict_json_loads(call.arguments, reject_duplicate_keys=True)
     except ValueError, RecursionError:
         return False
-    return isinstance(args, dict) and args == {"entity_id": _TARGET}
+    return isinstance(args, dict) and args == {"entity_id": target}
 
 
 def _tiers(model: str) -> dict[str, str | None]:
@@ -112,9 +192,12 @@ async def async_bench_trial(
     subentry: ConfigSubentry,
     model: str,
     tier: str | None = None,
+    preset: str = "simple",
 ) -> dict[str, Any]:
     """The browser schedules trials individually so leaving stops further spend."""
     require_provider_restore_complete(hass, entry.entry_id)
+    if preset not in ("simple", "large"):
+        raise HomeAssistantError("Choose a supported test scenario.")
     options = bench_models(entry)
     if model not in options:
         raise HomeAssistantError(
@@ -150,6 +233,20 @@ async def async_bench_trial(
         "tools": [_TOOL],
         "tool_choice": "auto",
     }
+    target = _TARGET
+    if preset == "large":
+        target = "switch.north_bedroom_heater"
+        kwargs["input"] = [
+            {"type": "message", "role": "system", "content": _LARGE_PREFIX},
+            {"type": "message", "role": "user", "content": _LARGE_TASK},
+        ]
+        kwargs = cache_sdk_kwargs(
+            optimize_responses_kwargs(
+                kwargs,
+                direct_openai=True,
+                cache_context=PromptCacheContext(_LARGE_PREFIX, "eoai-bench-large-v1"),
+            )
+        )
     if kwargs.get("service_tier") != wire:
         raise HomeAssistantError("The requested processing tier could not be applied.")
     usage = await async_get_usage(hass, entry.entry_id, subentry.subentry_id)
@@ -178,7 +275,7 @@ async def async_bench_trial(
         ensure_successful_responses_result(response)
         if response.status != "completed":
             raise HomeAssistantError("The provider did not complete the test.")
-        passed = _passed(response)
+        passed = _passed(response, target)
         successful = True
     except OpenAIError as err:
         if auth == provider_authentication_snapshot(entry):
@@ -207,6 +304,16 @@ async def async_bench_trial(
         actual = None
     return {
         "passed": passed,
+        "preset": preset,
+        "input_tokens": measurements.reported.input_tokens
+        if measurements.reported_headlines & 1
+        else None,
+        "cached_tokens": measurements.reported.cached_input_tokens
+        if measurements.reported_cache
+        else None,
+        "output_tokens": measurements.reported.output_tokens
+        if measurements.reported_headlines & 2
+        else None,
         "actual_tier": actual,
         "ms": elapsed,
         "effort": kwargs.get("reasoning", {}).get("effort"),
