@@ -54,6 +54,7 @@ nav:
       - Local handling: features/local-handling.md
       - Broadcast: features/broadcast.md
       - Request Rules: features/request-rules.md
+      - Notify me when something happens: features/conditional-notifications.md
       - Function Groups: features/function-groups.md
       - Scheduled Actions and delayed Function Tools: features/delayed-function-tools.md
       - Skills: features/skills.md

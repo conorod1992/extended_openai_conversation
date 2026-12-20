@@ -137,6 +137,47 @@ async function setHaSelector(locator, value) {
   }, value);
 }
 
+for (const width of [390, 1280]) test(`Request-only skips stay with AI handoffs at ${width}px`, async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.setViewportSize({width, height:844});
+  await page.goto(fixtureUrl("capabilities/request-rules", width === 390 ? "&bundle=1" : ""));
+  const panel = panelFor(page);
+  await panel.locator("#rule-add").click();
+  await panel.locator("#rule-name").fill("Quick question");
+  await panel.locator("#rule-phrases").fill("quick question {topic}");
+  await panel.locator("#rule-match").selectOption("sentence_pattern");
+  const behaviour = panel.locator("#rule-action-type");
+  const selectors = ["Exposed device states", "Function Tools", "Saved memories", "Knowledge sources"]
+    .map(name => panel.getByRole("combobox", {name, exact:true}));
+  await expect(selectors[0]).toBeHidden();
+  await behaviour.selectOption("model_routing");
+  for (const selector of selectors) {
+    await expect(selector).toHaveValue("default");
+    await selector.focus();
+    await selector.press("End");
+    await expect(selector).toHaveValue("skip");
+    await expect(selector).toBeInViewport();
+  }
+  expect(await panel.locator("#rule-ai-input-settings").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await behaviour.selectOption("conversation_settings");
+  await expect(selectors[0]).toBeHidden();
+  await behaviour.selectOption("model_routing");
+  await panel.locator("#rule-save").click();
+  await openRule(panel, "Quick question");
+  for (const selector of selectors) await expect(selector).toHaveValue("skip");
+  await selectors[1].selectOption("default");
+  await panel.locator("#rule-save").click();
+  await openRule(panel, "Quick question");
+  await expect(selectors[1]).toHaveValue("default");
+  await expect(selectors[0]).toHaveValue("skip");
+  await behaviour.selectOption("local_action");
+  await panel.locator("#rule-local-continue-to-ai").check();
+  await expect(selectors[0]).toHaveValue("skip");
+  await panel.locator("#rule-local-continue-to-ai").uncheck();
+  await expect(selectors[0]).toBeHidden();
+  await expectHarnessClean(page, errors);
+});
+
 async function openRule(panel, name) {
   const card = panel.locator(".request-rule-card").filter({hasText:name});
   await expect(card).toBeVisible();

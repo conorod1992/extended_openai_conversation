@@ -139,6 +139,7 @@ Browse the [documentation site](https://conorod1992.github.io/extended_openai_co
 | Store short-lived facts that expire | [Temporary Memory](https://conorod1992.github.io/extended_openai_conversation/features/temporary-memory/) |
 | Give the agent larger reference material | [Knowledge Library](https://conorod1992.github.io/extended_openai_conversation/features/knowledge-library/) |
 | Keep/search previous conversations | [Conversation Archive](https://conorod1992.github.io/extended_openai_conversation/features/conversation-archive/) |
+| Get an alert when a device changes state | [Notify me when something happens](https://conorod1992.github.io/extended_openai_conversation/features/conditional-notifications/) (optional companion integration) |
 | Handle predictable requests specially | [Request Rules](https://conorod1992.github.io/extended_openai_conversation/features/request-rules/) |
 | Add or organise model-callable tools | [Functions](https://conorod1992.github.io/extended_openai_conversation/functions/) and [Function Groups](https://conorod1992.github.io/extended_openai_conversation/features/function-groups/) |
 | Add reusable instructions for a task | [Skills](https://conorod1992.github.io/extended_openai_conversation/features/skills/) and [Manual installation](https://conorod1992.github.io/extended_openai_conversation/skills/discover-skills/) |

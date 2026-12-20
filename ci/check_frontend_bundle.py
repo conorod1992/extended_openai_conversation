@@ -129,7 +129,8 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Comparison statistics and timing guidance add about 1.8 kB.
 # Large-home selection and provider usage details add about 1.4 kB.
 # Keep the separate CSS and management entry limits.
-CEILINGS = {"javascript": 1_005_500, "css": 65_000, "management_entry": 132_500}
+# Request Rule context selectors bring total JS to 1,006,360 bytes.
+CEILINGS = {"javascript": 1_006_500, "css": 65_000, "management_entry": 132_500}
 
 
 def measure(dist: Path) -> dict[str, int]:

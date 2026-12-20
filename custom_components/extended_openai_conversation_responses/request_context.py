@@ -38,6 +38,7 @@ class ConversationTurnContext:
     temporary_scope: str | None = None
     function_group_session: FunctionGroupSession | None = None
     memory_session: tuple[str, int] | None = None
+    request_skips: frozenset[str] = frozenset()
 
 
 _NO_TURN = ConversationTurnContext()

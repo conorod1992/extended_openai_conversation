@@ -2182,6 +2182,7 @@ def validate_rule(
         "conditions",
         "group_id",
         "continue_matching",
+        "request_skips",
         "ai_input_mode",
         "ai_input_capture",
         "ai_input_custom",
@@ -2314,6 +2315,16 @@ def validate_rule(
             raise ValueError(f"{input_label} must be present on every match")
     if ai_input_mode != "original" and not action["continue_to_ai"]:
         raise ValueError(f"{input_label} requires Continue to AI")
+    skips = value.get("request_skips", [])
+    if not isinstance(skips, list) or any(
+        item not in ("exposed_states", "function_tools", "saved_memories", "knowledge")
+        for item in skips
+    ):
+        raise ValueError(
+            "Invalid request_skips. Choose only supported AI context and tools."
+        )
+    if skips and not action["continue_to_ai"]:
+        raise ValueError("Skipping context or tools requires Continue to AI")
     conditions = value.get("conditions", [])
     if not isinstance(conditions, list) or len(conditions) > MAX_ACTIONS:
         raise ValueError("Only when conditions must be a list of at most 20 conditions")
@@ -2404,6 +2415,7 @@ def validate_rule(
         "conditions": deepcopy(conditions),
         "group_id": group_id,
         **({"continue_matching": True} if needs_matching_repair else {}),
+        **({"request_skips": sorted(set(skips))} if skips else {}),
         "ai_input_mode": ai_input_mode,
         "ai_input_capture": ai_input_capture,
         **({"ai_input_custom": ai_input_custom} if ai_input_mode == "custom" else {}),

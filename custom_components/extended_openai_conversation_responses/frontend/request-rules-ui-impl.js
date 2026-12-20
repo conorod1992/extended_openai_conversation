@@ -58,6 +58,13 @@ export function applySentencePatternHelper(value, selectionStart, selectionEnd, 
   };
 }
 
+const requestInputs = [
+  ["exposed_states", "Exposed device states", "Skip automatic state collection and camera inspection. Tools can still look up states."],
+  ["function_tools", "Function Tools", "Stop the model from calling configured and built-in functions, including groups and memory tools. Local rule actions still run."],
+  ["saved_memories", "Saved memories", "Skip automatic recall and saved memory tools. Temporary memories are separate."],
+  ["knowledge", "Knowledge sources", "Skip searches of this assistant’s knowledge sources."],
+];
+
 export function requestRulesDialog() {
   return `<dialog id="rule-dialog" class="editor-dialog wide request-rule-dialog" aria-labelledby="rule-dialog-title">
 <form id="rule-form">
@@ -99,6 +106,9 @@ export function requestRulesDialog() {
 <label id="rule-ai-capture-label" hidden>Captured value<select id="rule-ai-input-capture" aria-describedby="rule-ai-input-help"></select></label>
 <p id="rule-ai-input-help" class="help" hidden></p>
 <label id="rule-ai-custom-label" hidden><span id="rule-ai-custom-title">Custom request</span><textarea id="rule-ai-input-custom" rows="4" maxlength="2048" aria-labelledby="rule-ai-custom-title" aria-describedby="rule-ai-custom-help"></textarea><small id="rule-ai-custom-help"></small></label>
+<h4>Context and tools for this request only</h4>
+<p class="help">For questions about current device states, leave one or both of the first two settings at the assistant default. Skipping context does not remove earlier messages.</p>
+<div class="form-grid">${requestInputs.map(([key,label,help]) => `<div><label>${label}<select id="rule-skip-${key}" aria-describedby="rule-help-${key}"><option value="default">Use assistant default</option><option value="skip">Skip</option></select></label><small id="rule-help-${key}">${help}</small></div>`).join("")}</div>
 </div>
 </section>
 <section id="rule-response-section">
@@ -525,7 +535,9 @@ export function bindRequestRuleEditor(panel) {
         }
         routingAction={model,...(azureModel?{azure_model:azureModel}:{}),reasoning_effort:effort,scope:settingsOnly?"conversation":q("#rule-scope").value,reset,continue_to_ai:handoff,success_response:ruleResponseValue(q("#rule-routing-success").value,previous?.action?.success_response)};
       }
+      const skips = handoff ? requestInputs.map(([key]) => key).filter(key => q("#rule-skip-"+key).value === "skip") : [];
       const rule={
+        ...(skips.length ? {request_skips:skips} : {}),
         ai_input_mode:inputMode,
         ai_input_capture:inputMode==="capture"?q("#rule-ai-input-capture").value:null,
         ...(inputMode==="custom" ? {ai_input_custom:ruleResponseValue(custom,previous?.ai_input_custom)} : {}),
@@ -612,6 +624,9 @@ export function openRequestRuleEditor(panel,id=null) {
   q("#rule-native-response-reviewed").checked=false;
   q("#rule-matching-repair").hidden=!(rule?.continue_matching && !rule.action?.continue_to_ai);
   q("#rule-matching-repair-confirm").checked=false;
+  for (const [key] of requestInputs) {
+    q("#rule-skip-"+key).value = rule?.request_skips?.includes(key) ? "skip" : "default";
+  }
   q("#rule-ai-input-mode").value=rule?.ai_input_mode||"original";
   q("#rule-ai-input-capture").innerHTML=rule?.ai_input_capture?`<option value="${panel._e(rule.ai_input_capture)}">${panel._e(rule.ai_input_capture)}</option>`:"";
   q("#rule-ai-input-custom").value=rule?.ai_input_custom||"";
