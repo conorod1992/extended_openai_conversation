@@ -14,7 +14,7 @@ First check **Developer tools → States** for an entity that reports your washe
 
 1. Choose **Create notification** and name it **Laundry ready**.
 2. Choose a **State** trigger and select the cycle entity. Enter `finished` in **To**. Leave **From** blank so the last stage can be spinning, rinsing or another state.
-3. Choose **Once**. Enter **Laundry** as the title and **The washing machine has finished.** as the message. Check that delivery includes **Persistent notification** in Home Assistant.
+3. Choose **Once**. Enter **Laundry** as the title and **The washing machine has finished.** as the message. For delivery in Home Assistant, clear **Use my notification defaults** and select **Persistent notification**.
 4. Review the summary and choose **Create notification**. Check **Active** before the cycle ends.
 
 The next matching change should produce a notification in Home Assistant. If the machine is already finished, saving the watch does not create that change. Check **History** for activity and delivery results if the alert is missing.

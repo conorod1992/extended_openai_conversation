@@ -57,7 +57,7 @@ async def test_request_only_admission_and_context(monkeypatch, skips):
     agent.subentry.data.update(
         {
             conv.CONF_KNOWLEDGE_ENABLED: True,
-            "memory_enabled": True,
+            "memory_mode": "automatic",
             conv.CONF_EXPOSED_ENTITIES_ENABLED: True,
         }
     )
@@ -105,3 +105,190 @@ async def test_request_only_admission_and_context(monkeypatch, skips):
         else:
             assert ("knowledge_search" in names[0]) == ("knowledge" not in turn)
             assert ("memory_search" in names[0]) == ("saved_memories" not in turn)
+
+
+async def test_explicit_native_action_authorizes_against_current_exposure(
+    hass, monkeypatch
+):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from custom_components.extended_openai_conversation_responses import tool_exchange
+    from custom_components.extended_openai_conversation_responses.action_timing import (
+        model_timing_spec,
+    )
+    from custom_components.extended_openai_conversation_responses.function_call_budget import (
+        FunctionCallBudget,
+    )
+    from tests.test_action_timing import _TARGETED_ACTION, _preset
+    from tests.test_function_tool_error_recovery import (
+        _call,
+        _chat_log,
+        _entity,
+        _result,
+        _retain_calls,
+    )
+
+    agent = _entity(hass)
+    visible = [{"entity_id": "light.timing_test"}]
+    agent._get_exposed_entities = Mock(return_value=visible)
+    agent._execute_function_tool.side_effect = lambda _tool, call, *_: _result(
+        agent, call
+    )
+    prepare = AsyncMock(return_value=SimpleNamespace(effects=None))
+    monkeypatch.setattr(tool_exchange, "async_prepare_native_plan", prepare)
+    tool = _preset()
+    name = tool["spec"]["name"]
+    calls = [_call("now", name, {**_TARGETED_ACTION, "timing": {"mode": "now"}})]
+    log = _chat_log(hass)
+    _retain_calls(log, calls)
+    token = conv._ACTIVE_TURN.set(
+        replace(conv._ACTIVE_TURN.get(), request_skips=frozenset({"exposed_states"}))
+    )
+    try:
+        await tool_exchange.async_execute_tool_exchange(
+            agent,
+            log,
+            calls,
+            [tool],
+            FunctionCallBudget(1),
+            None,
+            [],
+            timing_specs={name: model_timing_spec(tool["spec"])},
+            timing_zone="UTC",
+        )
+    finally:
+        conv._ACTIVE_TURN.reset(token)
+    assert prepare.await_args.args[4] == visible
+    agent._get_exposed_entities.assert_called_once_with()
+
+
+async def test_group_load_cannot_restore_skipped_sources_on_next_provider_round(
+    hass, monkeypatch
+):
+    from dataclasses import replace
+
+    from custom_components.extended_openai_conversation_responses import entity
+    from custom_components.extended_openai_conversation_responses.agent_config import (
+        agent_config_defaults,
+    )
+    from custom_components.extended_openai_conversation_responses.const import (
+        FUNCTION_GROUP_LOADER_TOOL_NAME,
+    )
+    from custom_components.extended_openai_conversation_responses.function_groups import (
+        FunctionGroupRuntime,
+    )
+    from custom_components.extended_openai_conversation_responses.function_tool_policy import (
+        CONTINUE_CONVERSATION_TOOL_NAME,
+    )
+    from custom_components.extended_openai_conversation_responses.guest_mode import (
+        GuestCapabilityPolicy,
+    )
+    from custom_components.extended_openai_conversation_responses.request import (
+        ProviderRequestSnapshot,
+    )
+    from tests.test_function_groups import _group, _tool
+    from tests.test_tool_exchange_protocol import (
+        _chat_log,
+        _entity,
+        _function_call_stream,
+    )
+
+    snapshot = ProviderRequestSnapshot(
+        api_mode="responses",
+        api_kwargs={"model": "test"},
+        provider_tools=(),
+        tool_limit=32,
+    )
+    monkeypatch.setattr(
+        entity, "build_provider_request_snapshot", lambda *_a, **_kw: snapshot
+    )
+    wire = _entity(
+        hass,
+        [
+            _function_call_stream(
+                [("load", FUNCTION_GROUP_LOADER_TOOL_NAME, {"groups": ["wanted"]})]
+            ),
+            _function_call_stream(
+                [
+                    (
+                        "final",
+                        CONTINUE_CONVERSATION_TOOL_NAME,
+                        {"response": "Done", "continue_conversation": False},
+                    )
+                ]
+            ),
+        ],
+    )
+    options = agent_config_defaults()
+    options.update(
+        functions=[_tool("lookup")],
+        function_groups=[_group("wanted", ["lookup"])],
+        knowledge_enabled=True,
+        memory_mode="automatic",
+        current_datetime_enabled=False,
+        prompt="Be helpful",
+        exposed_entities_enabled=True,
+        exposed_entities_template="AUTOMATIC STATES",
+    )
+    agent = conv.ExtendedOpenAIAgentEntity(
+        wire.entry, SimpleNamespace(subentry_id="agent-1", title="Agent", data=options)
+    )
+    agent.hass = hass
+    agent.entity_id = "conversation.test"
+    agent._usage = None
+    agent._knowledge = SimpleNamespace(source_count=1)
+    agent._memory = SimpleNamespace(initialized=True)
+    agent._current_memory_scope_id = lambda: "alice"
+    monkeypatch.setattr(
+        agent, "_effective_guest_policy", GuestCapabilityPolicy.unrestricted
+    )
+    session = FunctionGroupRuntime().begin("conversation", 30)
+    token = conv._ACTIVE_TURN.set(
+        replace(
+            conv._ACTIVE_TURN.get(),
+            function_group_session=session,
+            request_skips=frozenset({"saved_memories", "knowledge", "exposed_states"}),
+        )
+    )
+    try:
+        log = _chat_log(hass)
+        prompt = agent._build_system_prompt(
+            [],
+            SimpleNamespace(device_id=None),
+            SimpleNamespace(satellite_id=None),
+            include_skills=False,
+        )
+        assert "AUTOMATIC STATES" not in prompt
+        await agent._async_handle_chat_log(
+            log,
+            [],
+            [],
+            conditional_continue=True,
+            function_tools_factory=agent._get_function_tools,
+            function_group_loader=agent._load_function_groups,
+            function_group_catalogue=agent._preview_function_group_catalogue,
+        )
+        first, second = [
+            {tool["name"] for tool in call.kwargs["tools"]}
+            for call in wire._client.responses.create.await_args_list
+        ]
+        assert "lookup" not in first and "lookup" in second
+        assert not (first | second) & {"knowledge_search", "memory_search"}
+        conv._ACTIVE_TURN.set(
+            replace(
+                conv._ACTIVE_TURN.get(), request_skips=frozenset({"function_tools"})
+            )
+        )
+        assert agent._get_function_tools() == []
+    finally:
+        conv._ACTIVE_TURN.reset(token)
+    token = conv._ACTIVE_TURN.set(
+        replace(conv._ACTIVE_TURN.get(), function_group_session=session)
+    )
+    try:
+        assert {"lookup", "knowledge_search", "memory_search"} <= {
+            tool["spec"]["name"] for tool in agent._get_function_tools()
+        }
+    finally:
+        conv._ACTIVE_TURN.reset(token)
