@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from contextvars import Context
+from contextvars import Context, copy_context
 from types import SimpleNamespace
 
 import pytest
@@ -263,6 +263,90 @@ async def test_different_agents_do_not_share_maintenance_barrier(hass) -> None:
         reader = asyncio.create_task(second_reader())
         await asyncio.wait_for(second_entered.wait(), timeout=1)
         await reader
+
+
+@pytest.mark.parametrize("child_task", [False, True])
+async def test_mutual_delegation_with_two_pending_backups(hass, monkeypatch, child_task):
+    """Both conversations must unwind without either backup bypassing readers."""
+    from custom_components.extended_openai_conversation_responses import backup
+
+    entry = SimpleNamespace(entry_id="entry")
+    agents = [
+        SimpleNamespace(hass=hass, entry=entry, subentry=SimpleNamespace(subentry_id=name))
+        for name in ("a", "b")
+    ]
+    gates = [get_agent_maintenance_gate(hass, "entry", name) for name in ("a", "b")]
+    ready = asyncio.Barrier(3)
+    delegate = asyncio.Event()
+    attempted = asyncio.Barrier(2)
+
+    async def collect(_hass, _entry, subentry):
+        gate = get_agent_maintenance_gate(hass, "entry", subentry.subentry_id)
+        assert gate.owns_exclusive() and not gate._active_readers
+        return {"agent": subentry.subentry_id}
+
+    monkeypatch.setattr(backup, "async_collect_backup_snapshot", collect)
+    monkeypatch.setattr(backup, "finalize_backup_snapshot", dict)
+
+    async def request(agent):
+        async with agent_maintenance.conversation_request_lease(agent):
+            pytest.fail("Delegation bypassed a pending backup")
+
+    async def conversation(index):
+        async with agent_maintenance.conversation_request_lease(agents[index]):
+            await ready.wait()
+            await delegate.wait()
+            with pytest.raises(agent_maintenance.HomeAssistantError, match="maintenance"):
+                call = request(agents[1 - index])
+                await (asyncio.create_task(call) if child_task else call)
+            # Keep both readers alive until both attempts have observed contention.
+            await attempted.wait()
+
+    async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+        for index in range(2):
+            group.create_task(conversation(index))
+        await ready.wait()
+        backups = [
+            group.create_task(backup.async_create_backup(hass, entry, agent.subentry))
+            for agent in agents
+        ]
+        while not all(gate._waiting_writers for gate in gates):
+            await asyncio.sleep(0)
+        delegate.set()
+
+    assert [task.result() for task in backups] == [{"agent": "a"}, {"agent": "b"}]
+    for gate in gates:
+        assert gate._active_readers == gate._waiting_writers == 0
+        assert not gate._writer_active and not gate._reader_tasks
+        async with gate.shared():
+            assert gate._active_readers == 1
+
+
+async def test_delegation_checks_live_leases_only():
+    """Free peers accept delegation; expired child contexts queue normally."""
+    source, target = AgentMaintenanceGate(), AgentMaintenanceGate()
+    entered = asyncio.Event()
+
+    async def delegated():
+        async with target.shared():
+            entered.set()
+
+    async with source.shared():
+        await asyncio.create_task(delegated())
+        assert entered.is_set()
+        entered.clear()
+        inherited = copy_context()
+
+    async with target.exclusive(), source.shared():
+        with pytest.raises(agent_maintenance.HomeAssistantError, match="maintenance"):
+            await asyncio.wait_for(delegated(), 2)
+        # A different reader is now active on the same source. The old
+        # context owns neither that lease nor any other live reader.
+        late = asyncio.create_task(delegated(), context=inherited)
+        await asyncio.sleep(0)
+        assert not late.done() and not entered.is_set()
+    await asyncio.wait_for(late, 2)
+    assert entered.is_set()
 
 
 async def test_service_lease_waits_behind_exclusive_restore() -> None:
@@ -655,3 +739,25 @@ async def test_dependency_reader_cannot_queue_behind_a_waiting_peer_writer():
     await asyncio.wait_for(writer, 2)
     assert writer_entered.is_set()
     assert await dependency_check()
+
+
+async def test_busy_peer_exclusive_rejects_live_reader_only():
+    source, target = AgentMaintenanceGate(), AgentMaintenanceGate()
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def delayed():
+        await release.wait()
+        await _enter_writer(target, entered)
+
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks, target.exclusive():
+        async with source.shared():
+            with pytest.raises(agent_maintenance.HomeAssistantError, match="busy"):
+                await asyncio.create_task(_enter_writer(target, entered))
+            assert not target._waiting_writers
+            tasks.create_task(delayed())
+        release.set()
+        while not target._waiting_writers:
+            await asyncio.sleep(0)
+        assert not entered.is_set()
+    assert entered.is_set()

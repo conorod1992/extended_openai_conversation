@@ -61,7 +61,7 @@ for (const bundled of [false, true]) {
   });
 }
 
-async function startPendingSave(page, panel, afterCommit) {
+async function startPendingSave(page, panel, afterCommit, tokensOnly = false) {
   await panel.evaluate((host, afterCommit) => {
     host.hass = {...host.hass, user:{id:"admin", is_admin:true}};
     const original = host.hass.callWS.bind(host.hass);
@@ -80,20 +80,73 @@ async function startPendingSave(page, panel, afterCommit) {
       if (request.section === "configuration" && request.action === "save") {
         state.writes.push(structuredClone(request));
         if (state.writes.length === 1) {
-          const saved = afterCommit ? await original(request) : null;
+          let saved = afterCommit ? await original(request) : null;
           state.entered = true;
           await new Promise(resolve => {state.releaseAcknowledgement = resolve;});
-          return afterCommit ? saved : original(request);
+          if (!afterCommit) saved = await original(request);
+          if (state.failure === "lost") throw {code:3, message:"Response lost"};
+          if (state.failure === "malformed") return {};
+          return saved;
         }
       }
       return original(request);
     };
   }, afterCommit);
-  await panel.locator('[data-config="__title"]').fill("Submitted title A");
+  if (!tokensOnly) await panel.locator('[data-config="__title"]').fill("Submitted title A");
   await panel.locator('[data-config="max_tokens"]').fill("1400");
   await panel.locator("#save-config").click();
   await expect.poll(() => page.evaluate(() => window.reconnectAck.entered)).toBe(true);
-  await panel.locator('[data-config="__title"]').fill("Jarvis");
+  if (!tokensOnly) await panel.locator('[data-config="__title"]').fill("Jarvis");
+}
+
+for (const bundled of [false, true]) test(`reverted token limit survives a precommit replacement read and lost response (${bundled ? "bundle" : "source"})`, async ({page}) => {
+  const diagnostics = trackPageErrors(page);
+  await page.goto(fixtureUrl("assistant/basics", bundled ? "&bundle=1" : ""));
+  const panel = page.locator("extended-openai-management-panel");
+  const tokens = panel.locator('[data-config="max_tokens"]');
+  await expect(tokens).toHaveValue("1200");
+  await startPendingSave(page, panel, false, true);
+  await tokens.fill("1200");
+  await replacePanel(page);
+  await expect(tokens).toHaveValue("1200");
+  await page.evaluate(() => {
+    window.reconnectAck.failure = "lost";
+    window.reconnectAck.releaseAcknowledgement();
+  });
+  await expect.poll(() => panel.evaluate(host => [host._configData.config.max_tokens, host._draft.max_tokens, host._configDirty]))
+    .toEqual([1400, 1200, true]);
+  await expect(tokens).toHaveValue("1200");
+  expect(await page.evaluate(() => window.reconnectAck.writes.length)).toBe(1);
+  await expectHarnessClean(page, diagnostics);
+});
+
+for (const bundled of [false, true]) for (const failure of ["malformed", "lost"]) {
+  test(`reverted token limit conflicts after one replacement and ${failure} response (${bundled ? "bundle" : "source"})`, async ({page}) => {
+    const diagnostics = trackPageErrors(page);
+    await page.goto(fixtureUrl("assistant/basics", bundled ? "&bundle=1" : ""));
+    const panel = page.locator("extended-openai-management-panel");
+    const tokens = panel.locator('[data-config="max_tokens"]');
+    await expect(tokens).toHaveValue("1200");
+    await startPendingSave(page, panel, true, true);
+    await tokens.fill("1500");
+    await tokens.fill("1200");
+    await replacePanel(page);
+    await expect(tokens).toHaveValue("1400");
+    await tokens.fill("1600");
+    await page.evaluate(failure => {
+      window.reconnectAck.failure = failure;
+      window.reconnectAck.releaseAcknowledgement();
+    }, failure);
+    const copy = panel.getByLabel("Recovered configuration values");
+    await expect(copy).toBeVisible();
+    expect(JSON.parse(await copy.inputValue())).toEqual({config:{max_tokens:1200}});
+    await expect(tokens).toHaveValue("1600");
+    await panel.getByRole("button", {name:"Discard recovered edits"}).click();
+    await expect(copy).toHaveCount(0);
+    expect(await panel.evaluate(host => host._draft.max_tokens)).toBe(1600);
+    expect(await page.evaluate(() => window.reconnectAck.writes.length)).toBe(1);
+    await expectHarnessClean(page, diagnostics);
+  });
 }
 
 for (const bundled of [false, true]) for (const afterCommit of [false, true]) for (const failRefresh of [false, true]) {

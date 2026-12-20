@@ -81,6 +81,7 @@ from .native_action_plan import (
     stock_native_implementation,
 )
 from .public_errors import sanitize_backend_error
+from .request_context import _ACTIVE_TURN
 from .request_diagnostics import record_tool_decision
 from .safety_hardening import _validate_execute_service_request
 from .timing_dispatch import (
@@ -735,6 +736,10 @@ async def _async_preflight_timing_call(
                 context = (
                     getattr(llm_context, "context", None) or get_active_ha_context()
                 )
+                # A rule can omit the prompt snapshot without disabling explicit
+                # tools. Resolve Assist visibility for authorization only.
+                if "exposed_states" in _ACTIVE_TURN.get().request_skips:
+                    exposed_entities = entity._get_exposed_entities()
                 if prepared_composite:
                     plan = await async_prepare_composite_plan(
                         entity.hass,

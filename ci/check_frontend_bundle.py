@@ -124,7 +124,13 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # navigation and assistant isolation add 251 bytes, including 57 in the entry.
 # Request Rule creation modes, satellite replay settings and requested-call
 # help bring total JS to 995,897 bytes. Keep the existing entry and CSS limits.
-CEILINGS = {"javascript": 995_950, "css": 65_000, "management_entry": 132_500}
+# Diagnostics Model Test Bench adds the virtual switch comparison controls.
+# Tier verification and optional third choice add about 1.6 kB.
+# Comparison statistics and timing guidance add about 1.8 kB.
+# Large-home selection and provider usage details add about 1.4 kB.
+# Keep the separate CSS and management entry limits.
+# Request Rule skip summaries and trial Usage invalidation bring JS to 1,007,658 bytes.
+CEILINGS = {"javascript": 1_007_750, "css": 65_000, "management_entry": 132_500}
 
 
 def measure(dist: Path) -> dict[str, int]:

@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
-from weakref import WeakSet
+from weakref import ReferenceType, WeakSet, ref
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -22,6 +22,21 @@ if TYPE_CHECKING:
     from homeassistant.helpers.storage import Store
 
 _AGENT_MAINTENANCE_GATES = f"{DOMAIN}.agent_maintenance_gates"
+
+# Child tasks inherit the request context and can outlive it. Never keep a
+# gate alive through a copied context or treat a released lease as ownership.
+_READER_GATES: ContextVar[tuple[ReferenceType[AgentMaintenanceGate], ...]] = ContextVar(
+    "extended_openai_reader_gates", default=()
+)
+
+
+def _live_reader_gates() -> tuple[ReferenceType[AgentMaintenanceGate], ...]:
+    """Ignore expired ancestors inherited through copied task contexts."""
+    if not (peers := _READER_GATES.get()):
+        return ()
+    return tuple(
+        peer for peer in peers if (gate := peer()) is not None and gate._owns_reader()
+    )
 
 
 class AgentRestoreRecoveryRequired(HomeAssistantError):
@@ -119,6 +134,9 @@ class AgentMaintenanceGate:
             and self._exclusive_owner.get() is self._active_owner
         )
 
+    def _owns_reader(self) -> bool:
+        return self._reader_owner.get() in self._reader_depth
+
     @contextmanager
     def recovery_work(self) -> Iterator[None]:
         """Permit only the exclusive owner's recovery to access affected stores."""
@@ -142,7 +160,7 @@ class AgentMaintenanceGate:
             yield
             return
         owner = self._reader_owner.get()
-        owner_token = None
+        tokens = None
 
         async with self._condition:
             depth = self._reader_depth.get(owner, 0) if owner is not None else 0
@@ -152,8 +170,12 @@ class AgentMaintenanceGate:
                 # logical request so a waiting writer cannot deadlock on its parent.
                 self._reader_depth[owner] = depth + 1
             else:
-                if not wait_for_writer and (
-                    self._writer_active or self._waiting_writers
+                peers = _live_reader_gates()
+                # Never queue a new reader behind a writer while holding a
+                # peer's lease. Mutual delegation with two queued backups
+                # would leave each backup waiting for the other's caller.
+                if (self._writer_active or self._waiting_writers) and (
+                    not wait_for_writer or peers
                 ):
                     raise HomeAssistantError(
                         "Another assistant has pending maintenance. Wait for it to "
@@ -164,7 +186,10 @@ class AgentMaintenanceGate:
                 )
                 self.require_available()
                 owner = object()
-                owner_token = self._reader_owner.set(owner)
+                tokens = (
+                    self._reader_owner.set(owner),
+                    _READER_GATES.set((*peers, ref(self))),
+                )
                 self._reader_depth[owner] = 1
                 self._active_readers += 1
             task = asyncio.current_task()
@@ -190,7 +215,9 @@ class AgentMaintenanceGate:
                     self._active_readers -= 1
                     if self._active_readers == 0:
                         self._condition.notify_all()
-            if owner_token is not None:
+            if tokens is not None:
+                owner_token, gates_token = tokens
+                _READER_GATES.reset(gates_token)
                 self._reader_owner.reset(owner_token)
 
     @asynccontextmanager
@@ -198,10 +225,19 @@ class AgentMaintenanceGate:
         """Drain readers and exclude new work for one maintenance operation."""
         acquired = False
         async with self._condition:
-            if self._reader_depth.get(self._reader_owner.get(), 0):
+            if self._owns_reader():
                 raise HomeAssistantError(
                     "This operation needs exclusive assistant access. Run it "
                     "outside the active conversation or Request Rule."
+                )
+            # A caller holding another assistant's reader cannot wait here:
+            # the other reader may be attempting the reciprocal operation.
+            # Check under the condition lock before registering as a writer.
+            if (
+                self._active_readers or self._writer_active or self._waiting_writers
+            ) and _live_reader_gates():
+                raise HomeAssistantError(
+                    "The other assistant is busy. Run maintenance after its current work finishes."
                 )
             self._waiting_writers += 1
             try:

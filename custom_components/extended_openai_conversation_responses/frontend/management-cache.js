@@ -32,3 +32,14 @@ export function pruneCacheTimes(panel) {
     for (const key of times.keys()) if (!cache.has(key)) times.delete(key);
   }
 }
+
+
+export function invalidateUsageWindows(panel, agentId) {
+  // Let an active window selection finish without caching a pre-trial read.
+  if (agentId === panel._agentId) panel._usageEpoch = (panel._usageEpoch || 0) + 1;
+  for (const key of panel._sectionCache.keys()) {
+    if (!key.startsWith(`${agentId}|usage-maintenance/usage`)) continue;
+    panel._sectionCache.delete(key);
+    panel._eocSectionCacheTimes.delete(key);
+  }
+}

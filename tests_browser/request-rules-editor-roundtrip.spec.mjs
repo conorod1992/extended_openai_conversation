@@ -137,6 +137,69 @@ async function setHaSelector(locator, value) {
   }, value);
 }
 
+for (const width of [390, 1280]) test(`Request-only skips stay with AI handoffs at ${width}px`, async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.setViewportSize({width, height:844});
+  await page.goto(fixtureUrl("capabilities/request-rules", width === 390 ? "&bundle=1" : ""));
+  const panel = panelFor(page);
+  await panel.locator("#rule-add").click();
+  await panel.locator("#rule-name").fill("Quick question");
+  await panel.locator("#rule-phrases").fill("quick question {topic}");
+  await panel.locator("#rule-match").selectOption("sentence_pattern");
+  const behaviour = panel.locator("#rule-action-type");
+  const selectors = ["Exposed device states", "Function Tools", "Saved memories", "Knowledge sources"]
+    .map(name => panel.getByRole("combobox", {name, exact:true}));
+  await expect(selectors[0]).toBeHidden();
+  await behaviour.selectOption("model_routing");
+  await expect(panel.getByText("These settings do not change assistant permissions or remove information already shared in this conversation.", {exact:true})).toBeVisible();
+  await expect(selectors[1]).toHaveAccessibleDescription("EOAI will omit Function Tool definitions and reject requests from the model to run them during this request. Local rule actions are unaffected.");
+  for (const selector of selectors) {
+    await expect(selector).toHaveValue("default");
+    await selector.focus();
+    await selector.press("End");
+    await expect(selector).toHaveValue("skip");
+    await expect(selector).toBeInViewport();
+  }
+  expect(await panel.locator("#rule-ai-input-settings").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await behaviour.selectOption("conversation_settings");
+  await expect(selectors[0]).toBeHidden();
+  await behaviour.selectOption("model_routing");
+  await panel.locator("#rule-save").click();
+  const card = panel.locator(".request-rule-card").filter({hasText:"Quick question"});
+  const names = "Exposed device states, Function Tools, Saved memories, Knowledge sources";
+  await expect(card).toContainText(names);
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    host.hass.callWS = async m => m.action !== "test_match" ? call(m) : {
+      matched:true, rule:{name:"Quick question", action_type:"model_routing", match_type:"sentence_pattern"},
+      matched_phrase:"quick question {topic}", execution:{status:"unchecked", diagnostics:[]},
+      would_do:{routing_changes:false, request_skips:["exposed_states","function_tools","knowledge","saved_memories"]},
+      matched_rules:[{ai_input:{mode:"original", provider_input:"quick question weather"}}],
+    };
+  });
+  await panel.locator("#rule-match-test-text").fill("quick question weather");
+  await panel.locator("#rule-match-test").press("Enter");
+  const result = panel.locator("#rule-match-test-result");
+  await expect(result).toContainText("Skipped for this request");
+  for (const name of names.split(", ")) await expect(result).toContainText(name);
+  expect(await result.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await openRule(panel, "Quick question");
+  for (const selector of selectors) await expect(selector).toHaveValue("skip");
+  await selectors[1].selectOption("default");
+  await panel.locator("#rule-save").click();
+  await expect(card).toContainText("Exposed device states, Saved memories, Knowledge sources");
+  await expect(card).not.toContainText("Function Tools");
+  await openRule(panel, "Quick question");
+  await expect(selectors[1]).toHaveValue("default");
+  await expect(selectors[0]).toHaveValue("skip");
+  await behaviour.selectOption("local_action");
+  await panel.locator("#rule-local-continue-to-ai").check();
+  await expect(selectors[0]).toHaveValue("skip");
+  await panel.locator("#rule-local-continue-to-ai").uncheck();
+  await expect(selectors[0]).toBeHidden();
+  await expectHarnessClean(page, errors);
+});
+
 async function openRule(panel, name) {
   const card = panel.locator(".request-rule-card").filter({hasText:name});
   await expect(card).toBeVisible();

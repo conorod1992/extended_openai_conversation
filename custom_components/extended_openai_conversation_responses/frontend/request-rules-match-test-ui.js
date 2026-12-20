@@ -1,3 +1,5 @@
+import {skippedInputLabels} from "./request-rule-response-summary.js";
+
 const matchLabel = (value) => ({equals:"Equals",starts_with:"Starts with",ends_with:"Ends with",contains:"Contains",sentence_pattern:"Sentence pattern"}[value] || value);
 
 export const REQUEST_RULE_MATCH_MAX_CHARS = 2048;
@@ -14,7 +16,8 @@ function localActionSummary(response) {
 
 function routingSummary(response) {
   const action = response?.would_do || {};
-  if (action.routing_changes === false) return "Would send the selected AI input using current settings.";
+  if (action.routing_changes === false) return skippedInputLabels(action).length
+    ? "Would use the current model settings for this request." : "Would send the selected AI input using current settings.";
   const consumed = Boolean(action.consumed);
   const conversation = action.scope === "conversation";
   if (action.reset) {
@@ -45,9 +48,11 @@ export function formatRequestRuleMatchResult(panel, response) {
     ? "The request would stop here."
     : rule.action_type === "local_action" ? localActionSummary(response) : routingSummary(response);
   const aiInput = response.matched_rules?.[0]?.ai_input;
+  const skips = aiInput && execution?.status !== "blocked" && !response.would_do?.needs_repair ? skippedInputLabels(response.would_do) : [];
+  const skipDetail = skips.length ? `<div><dt>${aiInput.conditional ? "Skipped if sent to AI" : "Skipped for this request"}</dt><dd>${skips.map(label => panel._e(label)).join("<br>")}</dd></div>` : "";
   const inputDetail = aiInput ? `<div><dt>${aiInput.conditional ? "Possible AI input" : "AI input"}</dt><dd>${aiInput.mode === "capture" ? panel._e(aiInput.capture) : aiInput.mode === "custom" ? "Custom request" : "Original request"} → ${panel._e(aiInput.provider_input)}</dd></div>` : "";
   const readiness = execution ? `<div><dt>Execution readiness</dt><dd>${execution.status === "blocked" ? "Blocked." : "Checked at runtime."} ${panel._e(execution.diagnostics.join(" "))}</dd></div>` : "";
-  return `<div class="notice on rule-match-preview"><strong>Matched: ${panel._e(rule.name || "Unnamed rule")}</strong><p>${actionType} · ${panel._e(matchLabel(rule.match_type))}</p><dl class="match-preview-details"><div><dt>Matched phrase</dt><dd>${panel._e(response.matched_phrase || "—")}</dd></div>${captured.length ? `<div><dt>Captured values</dt><dd>${captured.map(([name,value]) => `${panel._e(name)} → ${panel._e(value)}`).join("<br>")}</dd></div>` : ""}${skipped ? `<div><dt>Skipped</dt><dd>${panel._e(skipped)}: Only when conditions were false</dd></div>` : ""}${readiness}${inputDetail}<div><dt>Would happen</dt><dd>${panel._e(wouldDo)}</dd></div></dl></div>`;
+  return `<div class="notice on rule-match-preview"><strong>Matched: ${panel._e(rule.name || "Unnamed rule")}</strong><p>${actionType} · ${panel._e(matchLabel(rule.match_type))}</p><dl class="match-preview-details"><div><dt>Matched phrase</dt><dd>${panel._e(response.matched_phrase || "—")}</dd></div>${captured.length ? `<div><dt>Captured values</dt><dd>${captured.map(([name,value]) => `${panel._e(name)} → ${panel._e(value)}`).join("<br>")}</dd></div>` : ""}${skipped ? `<div><dt>Skipped</dt><dd>${panel._e(skipped)}: Only when conditions were false</dd></div>` : ""}${readiness}${inputDetail}${skipDetail}<div><dt>Would happen</dt><dd>${panel._e(wouldDo)}</dd></div></dl></div>`;
 }
 
 export function renderRequestRuleMatchTester() {

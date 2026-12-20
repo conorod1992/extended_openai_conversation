@@ -135,3 +135,17 @@ for (const type of ["local_action", "model_routing"]) {
   assert.match(repair, /needs repair/);
   assert.match(repair, /request would stop here/);
 }
+
+
+const restricted = {
+  matched:true, rule:{name:"Local", action_type:"local_action"},
+  would_do:{conditional:true, request_skips:["function_tools","<unknown>"]},
+  matched_rules:[{ai_input:{conditional:true, provider_input:"hello"}}],
+};
+const possible = formatRequestRuleMatchResult(panel, restricted);
+assert.match(possible, /Skipped if sent to AI/);
+assert.match(possible, /Function Tools/);
+assert.doesNotMatch(possible, /unknown/);
+for (const change of [{matched_rules:[]}, {execution:{status:"blocked", diagnostics:[]}}]) {
+  assert.doesNotMatch(formatRequestRuleMatchResult(panel, {...restricted, ...change}), /Function Tools/);
+}

@@ -74,6 +74,7 @@ from .const import (
     CONF_CONTINUE_CONVERSATION,
     CONF_CONVERSATION_CONTINUITY,
     CONF_CONVERSATION_TIMEOUT_MINUTES,
+    CONF_EXPOSED_ENTITIES_ENABLED,
     CONF_FUNCTION_GROUPS,
     CONF_GUEST_MODE_ENABLED,
     CONF_KNOWLEDGE_ENABLED,
@@ -1522,6 +1523,18 @@ class ExtendedOpenAIAgentEntity(
                             )
                             request_successful = evaluation.successful
                             return result
+                        # This handoff only, independent of any retained routing choice.
+                        if evaluation is not None and evaluation.match.rule.get(
+                            "request_skips"
+                        ):
+                            _ACTIVE_TURN.set(
+                                replace(
+                                    _ACTIVE_TURN.get(),
+                                    request_skips=frozenset(
+                                        evaluation.match.rule["request_skips"]
+                                    ),
+                                )
+                            )
                         model_input = user_input
                         routing_rule = None
                         if (
@@ -1824,7 +1837,11 @@ class ExtendedOpenAIAgentEntity(
             ]
         references = ha_tool_discovery_references(discovery_tools, groups, options)
         snapshot = ToolSnapshot(require_positive_delay=recognized_delayed)
-        if references and not self._effective_guest_policy().guest_active:
+        if (
+            references
+            and "function_tools" not in _ACTIVE_TURN.get().request_skips
+            and not self._effective_guest_policy().guest_active
+        ):
             snapshot = replace(
                 await async_discover(self.hass, llm_context, references),
                 require_positive_delay=recognized_delayed,
@@ -1894,8 +1911,15 @@ class ExtendedOpenAIAgentEntity(
         llm_context = _request_llm_context(user_input)
 
         # Get exposed entities for function tools
-        exposed_entities = self._get_exposed_entities()
-        camera_route = _ACTIVE_CAMERA_ROUTE.get()
+        skips = _ACTIVE_TURN.get().request_skips
+        exposed_entities = (
+            [] if "exposed_states" in skips else self._get_exposed_entities()
+        )
+        camera_route = (
+            None
+            if skips.intersection({"function_tools", "exposed_states"})
+            else _ACTIVE_CAMERA_ROUTE.get()
+        )
         # Do not resolve an old prompt name against a new camera after
         # memory retrieval, translation loading or request preparation.
         camera_menu = (
@@ -1907,10 +1931,14 @@ class ExtendedOpenAIAgentEntity(
         )
 
         record_debug_phase("memory_retrieval")
-        retrieved_memories = await self._async_retrieve_memories(
-            llm_context,
-            user_input.text,
-            runtime_reconciled=_ACTIVE_RUNTIME_RECONCILED.get(),
+        retrieved_memories = (
+            []
+            if "saved_memories" in skips
+            else await self._async_retrieve_memories(
+                llm_context,
+                user_input.text,
+                runtime_reconciled=_ACTIVE_RUNTIME_RECONCILED.get(),
+            )
         )
         temporary_memories = await self._async_retrieve_temporary_memories()
         retrieved_memories = (
@@ -1925,9 +1953,10 @@ class ExtendedOpenAIAgentEntity(
         )
 
         record_debug_phase("prompt_preparation")
-        await async_prepare_exposed_entity_context(
-            self.hass, self.subentry.data, exposed_entities
-        )
+        if "exposed_states" not in skips:
+            await async_prepare_exposed_entity_context(
+                self.hass, self.subentry.data, exposed_entities
+            )
         system_prompt = ""
         last_prompt_variant: tuple[frozenset[str], bool, bool, bool] | None = None
 
@@ -1981,7 +2010,10 @@ class ExtendedOpenAIAgentEntity(
             if callable(check_aba):
                 check_aba()
             continue_mode = _get_continue_conversation_mode(self.subentry.data)
-            group_session_active = _ACTIVE_TURN.get().function_group_session is not None
+            group_session_active = (
+                "function_tools" not in skips
+                and _ACTIVE_TURN.get().function_group_session is not None
+            )
             # Also remove evidence withdrawn between turns before serializing it.
             withhold_hidden_history(chat_log, self._get_exposed_entities)
             authentication = provider_authentication_snapshot(
@@ -2380,9 +2412,12 @@ class ExtendedOpenAIAgentEntity(
         policy = self._effective_guest_policy()
         scope = _ACTIVE_TURN.get().scope
         render_started = time.monotonic()
+        skips = _ACTIVE_TURN.get().request_skips
         effective = render_effective_prompt(
             self.hass,
-            self.subentry.data,
+            {**self.subentry.data, CONF_EXPOSED_ENTITIES_ENABLED: False}
+            if "exposed_states" in skips
+            else self.subentry.data,
             exposed_entities=exposed_entities,
             current_device_id=(
                 None
@@ -2393,11 +2428,12 @@ class ExtendedOpenAIAgentEntity(
             skills=self._get_enabled_skills() if include_skills else [],
             memories=memories,
             temporary_memories=temporary_memories,
-            knowledge_available=self._knowledge_available,
+            knowledge_available="knowledge" not in skips and self._knowledge_available,
             guest_policy=policy,
             memory_scope_available=(
                 None
-                if optional_manager_ready(getattr(self, "_memory", None))
+                if "saved_memories" not in skips
+                and optional_manager_ready(getattr(self, "_memory", None))
                 else False
             ),
             temporary_scope_available=(
@@ -2881,6 +2917,8 @@ class ExtendedOpenAIAgentEntity(
 
     def _get_function_tools(self) -> list[dict[str, Any]]:
         """Get the effective configured and integration-owned function tools."""
+        if "function_tools" in _ACTIVE_TURN.get().request_skips:
+            return []
         assembly_started = time.monotonic()
         try:
             configured_tools = catalogue = self._get_configured_function_tools()
@@ -2940,6 +2978,7 @@ class ExtendedOpenAIAgentEntity(
     ) -> list[dict[str, Any]]:
         """Assemble the integration tools for the active request and owner."""
         scope = _ACTIVE_TURN.get().scope
+        skips = _ACTIVE_TURN.get().request_skips
         result = assemble_integration_function_tools(
             self.subentry.data,
             {
@@ -2948,14 +2987,15 @@ class ExtendedOpenAIAgentEntity(
                 if isinstance(tool, dict)
             },
             memory_scope_available=(
-                optional_manager_ready(getattr(self, "_memory", None))
+                "saved_memories" not in skips
+                and optional_manager_ready(getattr(self, "_memory", None))
                 and self._current_memory_scope_id() is not None
             ),
             temporary_scope_available=(
                 optional_manager_ready(self._temporary_memory)
                 and _ACTIVE_TURN.get().temporary_scope is not None
             ),
-            knowledge_available=self._knowledge_available,
+            knowledge_available="knowledge" not in skips and self._knowledge_available,
             archive_available=self._archive_reads_available
             and (scope is None or scope.allows_retention),
             archive_session_available=self._archive_session_available,
@@ -3265,6 +3305,14 @@ class ExtendedOpenAIAgentEntity(
                     )
                 raise
             guest_entities = exposed_entities
+            # Explicit functions can still need Assist exposure at execution.
+            # Native calls already refresh this above, Guest Mode narrows it below.
+            if (
+                not policy.guest_active
+                and function_type != "native"
+                and "exposed_states" in _ACTIVE_TURN.get().request_skips
+            ):
+                guest_entities = self._get_exposed_entities()
             if policy.guest_active:
                 latest_entry = self.hass.config_entries.async_get_entry(
                     self.entry.entry_id

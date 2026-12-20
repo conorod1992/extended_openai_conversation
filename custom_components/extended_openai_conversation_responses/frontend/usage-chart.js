@@ -401,7 +401,7 @@ export function bindUsageDiagnostics(panel) {
     if (next === previous) return;
     const agentId = panel._agentId;
     const generation = panel._usageWindowGeneration = (panel._usageWindowGeneration || 0) + 1;
-    const visit = panel._loadToken;
+    const visit = panel._loadToken, epoch = panel._usageEpoch;
     const current = () => visit === panel._loadToken && generation === panel._usageWindowGeneration
       && panel._agentId === agentId && panel._viewKey?.() === "usage-maintenance/usage";
     selector.disabled = true;
@@ -414,7 +414,7 @@ export function bindUsageDiagnostics(panel) {
       const reuse = cached?.fresh && usageDaysMatchWindow(panel, cached.result, next);
       const days = reuse ? cached.result : await loadUsageWindow(panel, next);
       if (!current()) return;
-      if (allDaysKey && !reuse) writeSectionCache(panel, allDaysKey, days);
+      if (allDaysKey && !reuse && epoch === panel._usageEpoch) writeSectionCache(panel, allDaysKey, days);
       panel._usageHistoryWindow = next;
       panel._result = {
         ...(panel._result || {}),

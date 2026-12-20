@@ -6,14 +6,19 @@ import pytest
 
 from custom_components.extended_openai_conversation_responses import model_catalog
 from custom_components.extended_openai_conversation_responses.model_capabilities import (
+    APIPathError,
     ModelCapabilityError,
     capability_allowed,
     frontend_capabilities,
+    get_model_capabilities,
+    model_capability_snapshot,
     select_api_path,
     validate_api_path,
 )
 from custom_components.extended_openai_conversation_responses.request import (
+    BasicProviderSettingError,
     build_provider_request_snapshot,
+    build_web_search_tool,
     conversation_tools_required,
 )
 from homeassistant.exceptions import HomeAssistantError
@@ -40,6 +45,46 @@ def test_gpt_56_api_effort_and_functions(model):
     assert select_api_path(model, "auto", False, "max") == "responses"
 
 
+@pytest.mark.parametrize("api", ["responses", "auto"])
+@pytest.mark.parametrize("model", ["unlisted-model", "o1-mini"])
+def test_unsupported_web_search_omits_unset_effort(api, model):
+    options = {"chat_model": model, "api_mode": api, "web_search": True}
+    entry = {"api_provider": "openai"}
+    with pytest.raises(BasicProviderSettingError) as error:
+        build_provider_request_snapshot(options, entry, tools_required=False)
+    message = str(error.value)
+    assert model in message and "Disable Web Search" in message
+    assert "None" not in message and "effort" not in message
+
+
+def test_web_search_tool_guard_omits_unset_effort():
+    options = {"chat_model": "unlisted-model", "web_search": True}
+    with pytest.raises(HomeAssistantError, match="Disable Web Search") as error:
+        build_web_search_tool(options, "responses", {"api_provider": "openai"})
+    assert "None" not in str(error.value)
+    assert "effort" not in str(error.value)
+
+
+@pytest.mark.parametrize("api", ["responses", "chat_completions"])
+def test_unsupported_functions_omit_unset_effort(api):
+    with pytest.raises(ModelCapabilityError, match="function/tool calling") as error:
+        validate_api_path("unlisted-model", api, tools_required=True)
+    assert "None" not in str(error.value)
+    assert "effort" not in str(error.value)
+
+
+def test_web_search_preserves_explicit_none_and_repair_classification():
+    capabilities = deepcopy(get_model_capabilities("gpt-5.4"))
+    capabilities["tools"]["web_search"]["responses"] = {"support": "never"}
+    capabilities["responses_web_search"] = False
+    with (
+        model_capability_snapshot("gpt-5.4", capabilities),
+        pytest.raises(APIPathError) as error,
+    ):
+        validate_api_path("gpt-5.4", "responses", effort="none", web_search=True)
+    assert "reasoning effort 'none'" in str(error.value)
+
+
 def test_mini_web_search_condition_and_auto():
     assert not capability_allowed(
         "gpt-5-mini", "web_search", "responses", effort="minimal"
@@ -52,8 +97,10 @@ def test_mini_web_search_condition_and_auto():
             select_api_path("gpt-5-mini", "auto", effort=effort, web_search=True)
             == "responses"
         )
-    with pytest.raises(ModelCapabilityError, match="Web Search"):
+    with pytest.raises(ModelCapabilityError, match="Web Search") as error:
         validate_api_path("gpt-5-mini", "responses", effort="minimal", web_search=True)
+    assert type(error.value) is ModelCapabilityError
+    assert "reasoning effort 'minimal'" in str(error.value)
 
 
 def test_conversation_tool_requirement_tracks_budget_finalizer_and_loader():

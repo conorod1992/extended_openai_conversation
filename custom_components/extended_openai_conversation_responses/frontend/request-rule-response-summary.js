@@ -29,3 +29,15 @@ export function localRuleActionSummary(action = {}) {
   const reply = /\{[{%#]/.test(text) ? " · replies using a conversation response template" : ` · replies “${text}”`;
   return `${prefix} without an AI request${failed ? " · aborts" : stopped ? " · stops" : ""}${reply}`;
 }
+
+export const requestInputs = [
+  ["exposed_states", "Exposed device states", "Skip automatic state collection and camera inspection. Tools can still look up states."],
+  ["function_tools", "Function Tools", "EOAI will omit Function Tool definitions and reject requests from the model to run them during this request. Local rule actions are unaffected."],
+  ["saved_memories", "Saved memories", "Skip automatic recall and saved memory tools. Temporary memories are separate."],
+  ["knowledge", "Knowledge sources", "Skip searches of this assistant’s knowledge sources."],
+];
+
+export function skippedInputLabels(action) {
+  const skips = action?.request_skips;
+  return Array.isArray(skips) ? requestInputs.filter(([key]) => skips.includes(key)).map(([,label]) => label) : [];
+}

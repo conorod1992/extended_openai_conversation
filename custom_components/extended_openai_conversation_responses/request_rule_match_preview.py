@@ -259,6 +259,12 @@ async def async_request_rule_match_preview(
                     ai_input = resolved
         if ai_input is not None and action.get("conditional"):
             ai_input["conditional"] = True
+        if (
+            ai_input is not None
+            and summary["execution"]["status"] != "blocked"
+            and match.rule.get("request_skips")
+        ):
+            action["request_skips"] = list(match.rule["request_skips"])
         items.append(
             {
                 "rule": {"id": match.rule["id"], "name": match.rule["name"]},

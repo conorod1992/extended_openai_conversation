@@ -3220,6 +3220,25 @@ async def async_diagnostics_command(request: _ManagementRequest) -> dict[str, An
     entry = request.entry
     subentry = request.subentry
     action = request.message["action"]
+    if action in {"bench_models", "bench_trial"}:
+        from .model_bench import async_bench_trial, bench_models
+
+        _require_admin(request.is_admin)
+        if action == "bench_models":
+            tiers = bench_models(entry)
+            return {
+                "models": list(tiers),
+                "presets": ["simple", "large"],
+                "tiers": {model: list(choices) for model, choices in tiers.items()},
+            }
+        return await async_bench_trial(
+            hass,
+            entry,
+            subentry,
+            request.message.get("name", ""),
+            request.message.get("settings", {}).get("service_tier"),
+            request.message.get("settings", {}).get("preset", "simple"),
+        )
     if action == "test_agent":
         return (await async_test_agent(hass, entry, subentry)).as_dict()
 

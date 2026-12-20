@@ -83,7 +83,8 @@ def _read_text_bounded(path: Path, display_path: str | None = None) -> tuple[str
             "File grew beyond the read limit while it was being read "
             f"(limit: {FILE_READ_SIZE_LIMIT} bytes)"
         )
-    return content.decode("utf-8"), file_size
+    # The file may have changed since the initial size check.
+    return content.decode("utf-8"), len(content)
 
 
 def _checked_file_size(path: Path, display_path: str) -> int:

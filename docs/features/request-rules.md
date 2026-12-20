@@ -101,6 +101,33 @@ Use **Model** for ordinary providers and **Deployment name** for Azure. Leave th
 
 Previously saved routing rules keep their behaviour. Editing the trigger or match type does not change whether a saved rule calls AI. You can disable or edit a disabled rule even if its model is incompatible. Enabling a rule with a fixed model validates it against the current provider and tools.
 
+### Skip context or tools for one request
+
+For a general question like “Quick question, why is the sky blue?”, you can leave home details out of the automatic context. **Quick question** is an example trigger you create.
+
+1. Choose **Sentence pattern** and enter `quick question {question}`.
+2. Choose **Send request to AI**, then **Send only a captured value** and select `question`.
+3. Under **Context and tools for this request only**, choose **Skip** for all four items and save. Try “Quick question why is the sky blue?” Then ask a normal question without the trigger.
+
+**Use assistant default** leaves the usual settings and permission checks in place. **Skip** applies through later tool rounds of that request, even if a model choice lasts for the conversation. These controls are also available after local actions when you choose **Continue to AI**.
+
+| Setting | What Skip does |
+| --- | --- |
+| Exposed device states | Omits the automatic list of exposed entities and their states. Camera inspection also needs that list. An allowed function can still look up a state. |
+| Function Tools | EOAI will omit Function Tool definitions and reject requests from the model to run them during this request. Local rule actions are unaffected. |
+| Saved memories | Omits automatic saved memory recall and saved memory tools. Temporary memories are separate. |
+| Knowledge sources | Removes the assistant’s Knowledge Library search tools. |
+
+For “Is the washing machine still running?”, leave exposed device states, Function Tools or both at **Use assistant default**, depending on how the assistant gets the current state.
+
+#### Privacy and permissions
+
+These settings do not change assistant permissions or remove information already shared in this conversation. For example, if the assistant mentioned your address earlier, it may still see that message even when you skip saved memories. Skipping a source does not delete its records. Start a fresh conversation to avoid carrying over earlier messages.
+
+If the model asks to run a function it used earlier, **Skip Function Tools** still blocks execution for this request. This includes configured and built-in functions, Function Groups, imported Home Assistant tools, memory and knowledge tools, and camera inspection. Automatic context can still be included unless you skip it separately.
+
+These controls do not disable provider Web Search or limit custom templates, rule conditions or local actions. A rule can run local actions before sending text to AI. The next request uses the usual settings unless it matches a rule with its own skips.
+
 ### Repair rules that captured a routing choice
 
 Older rules that used a capture in **Model**, **Underlying Azure model**, or **Reasoning effort** retain their values when loaded or restored. An enabled affected rule that matches and passes its **Only when** conditions stops with a repair message before changing routes, trying lower-priority rules, or sending a request to AI.

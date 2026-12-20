@@ -1,4 +1,4 @@
-import {localRuleActionSummary} from "./request-rule-response-summary.js";
+import {localRuleActionSummary, skippedInputLabels} from "./request-rule-response-summary.js";
 import {assistantScopeLabel} from "./management-confirmation-scope.js";
 export {DECISION_GUIDANCE_STYLES, assistantScopeLabel, enhanceConfirmationScope} from "./management-confirmation-scope.js";
 import {friendlySettingValue, settingEffectMarkup} from "./management-setting-metadata.js";
@@ -51,6 +51,8 @@ export function requestRuleSummary(rule = {}, defaults = {}) {
     matching = `${phraseLabel} · ${match} · ${source}`;
   }
 
+  const skips = skippedInputLabels(rule);
+  if (skips.length) matching += ` · Skipped for this request if sent to AI: ${skips.join(", ")}`;
   if (rule.action_type === "local_action") {
     return {
       action: localRuleActionSummary(rule.action),
