@@ -57,8 +57,9 @@ function report(output, rows, count) {
   // Keep the disclosure and its keyboard focus across incoming trials.
   if (!output.childElementCount) {
     output.innerHTML = `<div class="metric-grid"></div>
-      <p class="bench-warning" hidden>The times varied as much as or more than the gap between some medians. Repeat the test to see if the difference holds.</p>
-      <details><summary>Individual results</summary><div></div></details>
+      <p>Times shown are the median of successful runs. This reduces the effect of unusually slow responses.</p>
+      <p class="bench-warning" hidden><b>The speed difference may not be consistent.</b> Run the comparison again to check.</p>
+      <details><summary>Individual results and statistics</summary><div></div></details>
       <details><summary>Will I notice the difference?</summary>
         <p>As a rough guide, under 100 ms can be hard to notice. A few hundred milliseconds may feel quicker, and half a second is often noticeable. This varies by person and task.</p>
         <p>These times exclude speech recognition, device actions and spoken replies. A slow first run can skew the average more than the median.</p>
@@ -78,36 +79,38 @@ function report(output, rows, count) {
     const s = stats[i];
     const card = document.createElement("section");
     card.className = "metric";
-    const line = (tag, text) => {
+    const line = (tag, text, parent = card) => {
       const node = document.createElement(tag);
       node.textContent = text;
-      card.append(node);
+      parent.append(node);
     };
     line("h3", title(choice));
-    line("span", `${s.passed} of ${trials.length} passed · ${s.n} used for timing`);
-    line("strong", s.n ? `${s.median} ms median` : "No eligible times");
-    if (s.n) line("div", `${Math.round(s.average * 10) / 10} ms average`);
-    if (trials[0]?.preset === "large") {
-      const known = trials.filter(t => t.cached_tokens != null);
-      line("small", `Cache hits · ${known.filter(t => t.cached_tokens > 0).length} of ${known.length} reported` + (known.length < trials.length ? " · Partial data" : ""));
+    line("strong", s.n ? `${s.median} ms` : "No eligible times");
+    const used = s.n < s.passed ? ` · ${s.n} used for timing` : "";
+    line("span", `${s.passed} of ${trials.length} passed` + used);
+    if (!s.automatic && trials.some(t => t.actual_tier !== tier)) {
+      line("small", "A different or unverified tier was excluded from timing.");
     }
-    if (s.n < s.passed) line("small", "Only verified tier matches are included.");
     if (s.unverified) line("small", "Includes times with unverified tiers.");
     if (s.mixed) line("small", "Includes multiple processing tiers.");
     if (!complete) line("small", `${trials.length} of ${count} runs complete`);
+    const compare = i > 0 && complete && comparable(base) && comparable(s);
     if (!i) line("b", "Baseline");
-    else if (complete && comparable(base) && comparable(s)) {
-      line("b", "Median vs baseline");
-      line("div", difference(base.median, s.median, true));
-      line("small", "Average difference · " + difference(base.average, s.average));
+    else if (compare) {
+      line("b", difference(base.median, s.median, true));
       const spread = Math.max(s.range, base.range);
       if (spread && spread >= Math.abs(base.median - s.median)) variable = true;
     } else if (complete) {
       line("small", "Each choice needs at least three eligible times, all with verified tiers.");
     }
     grid.append(card);
-    const heading = document.createElement("h4");
-    heading.textContent = title(choice) + (trials.length ? " · Effort " + (trials[0].effort ?? "unspecified") : "");
+    line("h4", title(choice) + (trials.length ? " · Effort " + (trials[0].effort ?? "unspecified") : ""), results);
+    if (s.n) line("div", `${Math.round(s.average * 10) / 10} ms average`, results);
+    if (compare) line("div", "Average difference vs baseline · " + difference(base.average, s.average), results);
+    if (trials[0]?.preset === "large") {
+      const known = trials.filter(t => t.cached_tokens != null);
+      line("div", `Cache hits · ${known.filter(t => t.cached_tokens > 0).length} of ${known.length} reported` + (known.length < trials.length ? " · Partial data" : ""), results);
+    }
     const list = document.createElement("ol");
     for (const trial of trials) {
       const row = document.createElement("li");
@@ -122,7 +125,7 @@ function report(output, rows, count) {
       }
       list.append(row);
     }
-    results.append(heading, list);
+    results.append(list);
   });
   output.querySelector(".bench-warning").hidden = !variable;
 }

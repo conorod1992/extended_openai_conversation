@@ -146,7 +146,8 @@ test("Same model across tiers separates action passes from verified timings", as
   await expect(results.locator("h3")).toHaveText(["luna · Standard","luna · Fast"]);
   await expect(results.locator(".metric").last()).toContainText("3 of 3 passed · 1 used for timing");
   await expect(results.locator(".metric").last()).toContainText("600 ms");
-  await expect(results).not.toContainText("Median vs baseline");
+  await expect(results.getByText(/different or unverified tier/)).toBeVisible();
+  await expect(results).not.toContainText(/ms quicker|ms slower|No change|Average difference/);
   await results.locator("summary").first().click();
   await expect(results).toContainText("Served on Standard · Excluded");
   await expect(results).toContainText("Tier unverified · Excluded");
@@ -177,15 +178,22 @@ for (const width of [390,1280]) test("Sol tier report on "+width+"px", async ({p
   const output = el("results");
   const cards = output.locator(".metric");
   await expect(cards.first()).toContainText("Baseline");
-  await expect(cards.first()).toContainText("977 ms median");
-  await expect(cards.first()).toContainText("1179.3 ms average");
+  await expect(cards.locator("strong")).toHaveText(["977 ms","954 ms","877 ms"]);
+  await expect(cards.locator("span")).toHaveText(Array(3).fill("3 of 3 passed"));
+  await expect(output.locator(".metric-grid")).not.toContainText(/average|median|used for timing|Cache hits/i);
+  await expect(output.getByText(/Times shown are the median/)).toHaveCount(1);
   await expect(cards.nth(1)).toContainText("23 ms quicker (2.4%)");
-  await expect(cards.nth(1)).toContainText("201.3 ms quicker");
   await expect(cards.last()).toContainText("100 ms quicker (10.2%)");
-  await expect(cards.last()).toContainText("271.3 ms quicker");
+  const details = output.locator("details").first();
+  await expect(details.locator("summary")).toHaveText("Individual results and statistics");
+  await expect(details.getByText("1179.3 ms average")).toBeHidden();
+  await expect(output.locator(".bench-warning")).toContainText("Run the comparison again to check.");
   await expect(output.locator(".bench-warning")).toBeVisible();
   await expect(output.locator("ol").first()).toBeHidden();
   await output.locator("summary").first().press("Enter");
+  await expect(details.getByText("1179.3 ms average")).toBeVisible();
+  await expect(details.getByText("Average difference vs baseline · 201.3 ms quicker")).toBeVisible();
+  await expect(details.getByText("Average difference vs baseline · 271.3 ms quicker")).toBeVisible();
   await expect(output.locator("li")).toHaveCount(9);
   await expect(output.locator("ol").last()).toContainText("466 ms");
   await output.locator("summary").last().press("Space");
@@ -217,7 +225,7 @@ for (const [scenario,baseline,other,delta] of [
   await expect(output).not.toContainText(/NaN|Infinity|9000 ms average/);
   const card = output.locator(".metric").last();
   if (delta) await expect(card).toContainText(delta);
-  else await expect(card).not.toContainText("Median vs baseline");
+  else await expect(card).not.toContainText(/ms quicker|ms slower|No change|Average difference/);
   if (scenario === "no passes") await expect(card).toContainText("No eligible times");
   if (scenario === "zero baseline") await expect(card).not.toContainText("%");
   await expect(output.locator(".bench-warning")).toBeHidden();
@@ -239,7 +247,7 @@ test("An interrupted comparison keeps the open details and omits provisional dif
     await expect(output.locator("li").first()).toBeVisible();
   }
   await expect(panel.locator("#bench-status")).toHaveText("Stopped.");
-  await expect(output).not.toContainText("Median vs baseline");
+  await expect(output).not.toContainText(/ms quicker|ms slower|No change|Average difference/);
 });
 
 test("Auto reports mixed and unverified tiers before expanding details", async ({page}) => {
@@ -257,10 +265,10 @@ test("Auto reports mixed and unverified tiers before expanding details", async (
   await panel.locator("#bench-run").click();
   await expect(panel.locator("#bench-status")).toHaveText("Comparison complete.");
   const output = panel.locator("#bench-results");
-  await expect(output.locator(".metric").first()).toContainText("3 of 3 passed · 3 used for timing");
+  await expect(output.locator(".metric").first()).toContainText("3 of 3 passed");
   await expect(output.getByText("Includes times with unverified tiers.")).toBeVisible();
   await expect(output.getByText("Includes multiple processing tiers.")).toBeVisible();
-  await expect(output).not.toContainText("Median vs baseline");
+  await expect(output).not.toContainText(/ms quicker|ms slower|No change|Average difference/);
 });
 
 for (const width of [360,1280]) test("Large home estimates and reported cache use on "+width+"px", async ({page}) => {
@@ -289,9 +297,12 @@ for (const width of [360,1280]) test("Large home estimates and reported cache us
   await el("run").press("Enter");
   await expect(el("status")).toHaveText("Comparison complete.");
   const output = el("results");
+  await expect(output.locator(".metric-grid")).not.toContainText("Cache hits");
+  await expect(output.getByText(/Cache hits · 1 of 2/)).toBeHidden();
   await expect(output).toContainText("Cache hits · 1 of 2 reported · Partial data");
   await expect(output).toContainText("Cache hits · 2 of 3 reported");
   await output.locator("summary").first().press("Space");
+  await expect(output.getByText(/Cache hits · 1 of 2/)).toBeVisible();
   await expect(output.getByText(/10120 input · 0 cached · 40 output/).first()).toBeVisible();
   await expect(output.getByText(/unknown cached/)).toBeVisible();
   expect(await panel.locator("#model-bench").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
@@ -308,4 +319,30 @@ test("An older backend cannot silently substitute the small test",async ({page})
   await expect(panel.locator("#bench-status")).toContainText("Scenario changed");
   await expect(panel.locator("#bench-results")).toBeEmpty();
   expect(await page.evaluate(() => window.trials)).toEqual(["luna"]);
+});
+
+test("A failed run on the wrong tier keeps its warning visible and leaves timing statistics intact", async ({page}) => {
+  const panel = await setup(page, true);
+  await panel.locator("#bench-count").selectOption("4");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS;
+    host.hass.callWS = async request => {
+      const row = await call(request);
+      if (request.action === "bench_trial" && !row.passed) return {...row,actual_tier:"fast",ms:9000};
+      return row;
+    };
+  });
+  await panel.locator("#bench-run").click();
+  await expect(panel.locator("#bench-status")).toHaveText("Comparison complete.");
+  const output = panel.locator("#bench-results");
+  const card = output.locator(".metric").last();
+  await expect(card.getByText(/different or unverified tier/)).toBeVisible();
+  await expect(card.locator("span")).toHaveText("3 of 4 passed");
+  await expect(card.locator("strong")).toHaveText("600 ms");
+  await expect(card).toContainText("150 ms slower (33.3%)");
+  await expect(output.locator("ol").last()).toBeHidden();
+  await output.locator("summary").first().press("Enter");
+  await expect(output.getByText("500 ms average")).toBeVisible();
+  await expect(output.getByText("Average difference vs baseline · 50 ms slower")).toBeVisible();
+  await expect(output.getByText(/9000 ms · Served on Fast/)).toBeVisible();
 });
