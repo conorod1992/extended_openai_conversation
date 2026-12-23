@@ -212,7 +212,7 @@ def test_released_plugin_uses_selected_core_bluetooth_constraints(
     """Both kinds of fixture install must repair a too-new bootstrap dependency."""
     from ci import install_ha_test_plugin as installer
 
-    ha, plugin = "2026.7.0", "0.13.350"
+    ha, plugin = "2026.7.0", "0.13.344"
     if generated:
         fixture = GENERATED_FIXTURES["2026.12.3"]
         ha, plugin = fixture.ha_version, fixture.plugin_version
