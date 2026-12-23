@@ -22,7 +22,11 @@ from homeassistant.core import Context
 from homeassistant.exceptions import Unauthorized
 from tests_real_ha.llm_tool_fixtures import native_tool_result
 from tests_real_ha.test_ai_task_provider_wire import MODES, _task_entity, _text_reply
-from tests_real_ha.test_ai_task_runtime import CallerAPI, ContextProbeTool
+from tests_real_ha.test_ai_task_runtime import (
+    CallerAPI,
+    ContextProbeTool,
+    _task_context,
+)
 from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_tool_call,
     _raw_client,
@@ -289,8 +293,10 @@ async def test_overlapping_caller_tools_keep_context_and_cancellation_request_lo
     bravo_user.add_to_hass(hass)
     for user in (alpha_user, bravo_user):
         user.mock_policy({"entities": {"entity_ids": {entity_id: {"control": True}}}})
-    alpha_context = Context(user_id=alpha_user.id)
-    bravo_context = Context(user_id=bravo_user.id)
+    # Require the supplied context by identity. HA 2026.7 cannot accept one,
+    # so each tool must see no caller and still have its own LLM context.
+    alpha_options = _task_context(Context(user_id=alpha_user.id))
+    bravo_options = _task_context(Context(user_id=bravo_user.id))
 
     admitted = {"alpha": asyncio.Event(), "bravo": asyncio.Event()}
     alpha_continuation = asyncio.Event()
@@ -364,7 +370,7 @@ async def test_overlapping_caller_tools_keep_context_and_cancellation_request_lo
             entity_id=entity_id,
             instructions="OVERLAP_TASK_ALPHA use the caller probe.",
             llm_api=alpha_api,
-            context=alpha_context,
+            **alpha_options,
         )
     )
     bravo_task = asyncio.create_task(
@@ -380,13 +386,13 @@ async def test_overlapping_caller_tools_keep_context_and_cancellation_request_lo
                 }
             ),
             llm_api=bravo_api,
-            context=bravo_context,
+            **bravo_options,
         )
     )
     try:
         await asyncio.wait_for(alpha_continuation.wait(), 10)
         assert len(alpha_probe.calls) == 1
-        assert alpha_probe.calls[0][1].context is alpha_context
+        assert alpha_probe.calls[0][1].context is alpha_options.get("context")
         assert alpha_probe.calls[0][0].tool_args == {"value": "alpha"}
         alpha_task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -395,7 +401,8 @@ async def test_overlapping_caller_tools_keep_context_and_cancellation_request_lo
         bravo = await asyncio.wait_for(bravo_task, 10)
         assert bravo.data == {"owner": "bravo", "status": "complete"}
         assert len(bravo_probe.calls) == 1
-        assert bravo_probe.calls[0][1].context is bravo_context
+        assert bravo_probe.calls[0][1] is not alpha_probe.calls[0][1]
+        assert bravo_probe.calls[0][1].context is bravo_options.get("context")
         assert bravo_probe.calls[0][0].tool_args == {"value": "bravo"}
         assert len(alpha_probe.calls) == len(bravo_probe.calls) == 1
 
