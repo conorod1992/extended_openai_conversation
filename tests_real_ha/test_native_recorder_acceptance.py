@@ -115,10 +115,18 @@ async def test_energy_filters_real_assist_read_and_guest_boundaries(
             }
             for entity_id in ids
         ],
-        "device_consumption": [],
+        "device_consumption": [{"stat_consumption": entity_id} for entity_id in ids],
     }
     energy_manager = await energy.async_get_manager(hass)
-    energy_manager.data = deepcopy(data)
+    stored = deepcopy(data)
+    if energy.data.STORAGE_VERSION == 2:
+        # Use Core's migration from the 2026.12 layout, not the legacy
+        # WebSocket response which still contains both sets of keys.
+        stored = await energy_manager._store._async_migrate_func(1, 5, stored)
+        assert "sources" in stored and "devices" in stored
+        assert "energy_sources" not in stored
+    await energy_manager.async_update(stored)
+    original = deepcopy(energy_manager.data)
     admitted = [{"entity_id": entity_id} for entity_id in ids]
     # Fixture state creation legitimately appears in HA's own debug log. Only
     # capture the reads below when checking for disclosure by the Energy tool.
@@ -128,6 +136,10 @@ async def test_energy_filters_real_assist_read_and_guest_boundaries(
         assert result["energy_sources"] == [
             data["energy_sources"][0],
             data["energy_sources"][3],
+        ]
+        assert result["device_consumption"] == [
+            data["device_consumption"][0],
+            data["device_consumption"][3],
         ]
         # This is the same live, narrowing resolver used by the Guest dispatch path.
         with native_read_scope(
@@ -139,13 +151,20 @@ async def test_energy_filters_real_assist_read_and_guest_boundaries(
         ):
             result = await NativeFunction().get_energy(hass, {}, {}, None, admitted)
         assert result["energy_sources"] == [data["energy_sources"][0]]
+        assert result["device_consumption"] == [data["device_consumption"][0]]
         async_expose_entity(hass, conversation.DOMAIN, ids[0], False)
         with native_read_scope(lambda: []):
-            assert await NativeFunction().get_energy(hass, {}, {}, None, admitted) == {
-                "energy_sources": [],
-                "device_consumption": [],
-            }
-    assert energy_manager.data == data
+            empty = await NativeFunction().get_energy(hass, {}, {}, None, admitted)
+            expected_keys = {"energy_sources", "device_consumption"}
+            # Older managers also store separate empty water/gas device lists.
+            if energy.data.STORAGE_VERSION == 1:
+                expected_keys.update(
+                    key
+                    for key in ("device_consumption_water", "device_consumption_gas")
+                    if key in original
+                )
+            assert empty == {key: [] for key in expected_keys}
+    assert energy_manager.data == original
     for hidden in ids[1:]:
         assert hidden not in repr(result)
         assert hidden not in caplog.text

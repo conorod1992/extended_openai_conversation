@@ -292,15 +292,24 @@ def test_final_gate_requires_every_row_of_the_actual_lifetime_matrix(
 
 
 @pytest.mark.parametrize(
-    "shas,expected", [([SOURCE, SOURCE], 0), ([WRONG, WRONG], 1), ([SOURCE, WRONG], 1)]
+    "event,shas,expected",
+    [
+        ("workflow_dispatch", [SOURCE, SOURCE], 0),
+        ("workflow_dispatch", [WRONG, WRONG], 1),
+        ("workflow_dispatch", [SOURCE, WRONG], 1),
+        # Normal Functions runs are excluded from the scheduled matrix.
+        ("schedule", [SOURCE], 0),
+        ("schedule", [WRONG], 1),
+    ],
 )
 def test_real_final_gate_requires_intended_candidate_even_when_jobs_agree(
-    tmp_path, monkeypatch, shas, expected
+    tmp_path, monkeypatch, event, shas, expected
 ):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.delenv("ENHANCED_EXPECTED_STABLE_HA_VERSION", raising=False)
     for key, value in {
+        "GITHUB_EVENT_NAME": event,
         "ENHANCED_CANDIDATE_SHA": SOURCE,
         "ENHANCED_CAMPAIGNS": '["runtime","functions"]',
         "ENHANCED_EXPECTED_STABLE_HA_VERSION": "2026.9.4",
@@ -310,14 +319,15 @@ def test_real_final_gate_requires_intended_candidate_even_when_jobs_agree(
         "ENHANCED_NEEDS": "{}",
     }.items():
         monkeypatch.setenv(key, value)
+    campaigns = ["runtime"] if event == "schedule" else ["runtime", "functions"]
     monkeypatch.setattr(
         gate,
         "actual_jobs",
-        lambda: {"runtime / normal": "success", "functions / normal": "success"},
+        lambda: {f"{campaign} / normal": "success" for campaign in campaigns},
     )
     # Execution completeness has its own negative tests; isolate candidate binding.
     monkeypatch.setattr(gate, "check_execution", lambda *args, **kwargs: [])
-    for campaign, sha in zip(("runtime", "functions"), shas, strict=True):
+    for campaign, sha in zip(campaigns, shas, strict=True):
         row = {**item(sha), "campaign": campaign}
         directory = tmp_path / campaign
         directory.mkdir()
@@ -330,7 +340,7 @@ def test_real_final_gate_requires_intended_candidate_even_when_jobs_agree(
     assert index["passed"] is (expected == 0)
     assert index["scope"] == "selected-campaigns"
     assert index["intensities"] == ["normal"]
-    assert index["expected_rows"] == 2
+    assert index["expected_rows"] == len(campaigns)
     assert index["full_programme_passed"] is False
     if expected:
         assert any(

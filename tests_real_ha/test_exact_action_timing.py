@@ -64,6 +64,7 @@ from homeassistant.helpers import (
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from tests_real_ha.entity_service_probe import register_entity_service_probe
+from tests_real_ha.llm_tool_fixtures import native_tool_result
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 from tests_real_ha.test_delayed_tool_due_reauthorization import (
     _ENTITY_ID as _RESTRICTED_ENTITY,
@@ -1634,7 +1635,9 @@ async def test_read_back_observes_earlier_held_write(
         annotations = SimpleNamespace(read_only=True)
 
         async def async_call(self, hass, tool_input, llm_context):
-            return {"state": hass.states.get(tool_input.tool_args["value"]).state}
+            return native_tool_result(
+                {"state": hass.states.get(tool_input.tool_args["value"]).state}
+            )
 
     reader = ReadState()
     llm.async_register_api(hass, AcceptanceAPI(hass, reader))
@@ -2089,7 +2092,7 @@ async def test_imported_tool_cannot_replace_rejected_future_call(
                 action["service_data"],
                 blocking=True,
             )
-            return {"success": True}
+            return native_tool_result({"success": True})
 
     tool = ImportedControl()
     api = AcceptanceAPI(hass, tool)

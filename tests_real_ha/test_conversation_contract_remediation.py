@@ -1,5 +1,6 @@
 """Native Rules, satellite task context and progressive Responses delivery."""
 
+from inspect import signature
 import json
 from types import SimpleNamespace
 
@@ -12,7 +13,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_FUNCTION_TOOLS,
     CONTINUE_CONVERSATION_CONDITIONAL,
 )
-from homeassistant.components.assist_pipeline.pipeline import (
+from homeassistant.components.assist_pipeline import (
     PipelineInput,
     PipelineRun,
     PipelineStage,
@@ -240,6 +241,16 @@ async def test_satellite_background_survives_followup_and_clears_for_new_owner(
     async def audio():
         yield b"fixture audio"
 
+    async def accept_audio(user_id):
+        context = Context(user_id=user_id)
+        accept = satellite.async_accept_pipeline_from_satellite
+        if "context" in signature(accept).parameters:
+            await accept(audio(), context=context)
+        else:
+            # Earlier HA consumes the satellite entity's recent context.
+            satellite.async_set_context(context)
+            await accept(audio())
+
     reply = _responses_sse_text if mode == "responses" else _chat_sse_text
     wire = _install_wire(monkeypatch, agent, [reply("Task reply") for _ in range(4)])
     background = "Background absent from announcement: task canary cobalt 741."
@@ -249,9 +260,7 @@ async def test_satellite_background_survives_followup_and_clears_for_new_owner(
         preannounce=False,
     )
     assert background not in satellite.announcement.message
-    await satellite.async_accept_pipeline_from_satellite(
-        audio(), context=Context(user_id=owner.id)
-    )
+    await accept_audio(owner.id)
     assert satellite._extra_system_prompt is None
     assert background in json.dumps(wire.requests[0]["body"])
     if continuity != "ha_default":
@@ -266,16 +275,10 @@ async def test_satellite_background_survives_followup_and_clears_for_new_owner(
         freezer.move_to(dt_util.utcnow() + timedelta(minutes=6))
         async_fire_time_changed(hass, fire_all=True)
         await hass.async_block_till_done(wait_background_tasks=True)
-    await satellite.async_accept_pipeline_from_satellite(
-        audio(), context=Context(user_id=owner.id)
-    )
+    await accept_audio(owner.id)
     assert background in json.dumps(wire.requests[1]["body"])
     # An authenticated owner boundary must clear task context even on the same device/ID.
-    await satellite.async_accept_pipeline_from_satellite(
-        audio(), context=Context(user_id=other.id)
-    )
-    from inspect import signature
-
+    await accept_audio(other.id)
     if "context" in signature(chat_session.async_get_chat_session).parameters:
         # New Core binds native session ownership before EOAI dispatch. A
         # different user must not reach the provider through the old session.
@@ -285,9 +288,7 @@ async def test_satellite_background_survives_followup_and_clears_for_new_owner(
             extra_system_prompt="",
             preannounce=False,
         )
-        await satellite.async_accept_pipeline_from_satellite(
-            audio(), context=Context(user_id=other.id)
-        )
+        await accept_audio(other.id)
     assert background not in json.dumps(wire.requests[2]["body"])
     # Starting another satellite conversation also resets the old background.
     await satellite.async_internal_start_conversation(
@@ -295,9 +296,7 @@ async def test_satellite_background_survives_followup_and_clears_for_new_owner(
         extra_system_prompt="New task context",
         preannounce=False,
     )
-    await satellite.async_accept_pipeline_from_satellite(
-        audio(), context=Context(user_id=owner.id)
-    )
+    await accept_audio(owner.id)
     assert background not in json.dumps(wire.requests[3]["body"])
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 from email.parser import Parser
+from importlib.metadata import distribution
 import json
 from pathlib import Path
 import re
@@ -317,6 +318,19 @@ def build_generated_plugin(
     return wheel
 
 
+def _install_released_plugin(ha_version: str, plugin: str) -> None:
+    """Install the matching fixtures and Core's tested Bluetooth dependency."""
+    pip = [sys.executable, "-m", "pip", "install"]
+    subprocess.run([*pip, plugin, f"homeassistant=={ha_version}"], check=True)
+    # The transitive lower bound alone can select a newer habluetooth that
+    # removed recover_adapter, patched by older HA pytest fixtures at setup.
+    # Follow the installed release's own constraint, never a global cap on Dev.
+    constraints = distribution("homeassistant").locate_file(
+        "homeassistant/package_constraints.txt"
+    )
+    subprocess.run([*pip, "--constraint", str(constraints), "habluetooth"], check=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ha_version")
@@ -334,16 +348,9 @@ def main() -> None:
     if fixture is None:
         if args.build_only:
             parser.error("--build-only is only valid for the pinned generated bridge")
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                f"pytest-homeassistant-custom-component=={args.plugin_version}",
-                f"homeassistant=={args.ha_version}",
-            ],
-            check=True,
+        _install_released_plugin(
+            args.ha_version,
+            f"pytest-homeassistant-custom-component=={args.plugin_version}",
         )
         return
     if args.ha_version != fixture.ha_version:
@@ -355,17 +362,7 @@ def main() -> None:
         return
     with tempfile.TemporaryDirectory(prefix="eoai-ha-wheel-") as temporary:
         wheel = build_generated_plugin(Path(temporary), fixture)
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                str(wheel),
-                f"homeassistant=={args.ha_version}",
-            ],
-            check=True,
-        )
+        _install_released_plugin(args.ha_version, str(wheel))
 
 
 if __name__ == "__main__":

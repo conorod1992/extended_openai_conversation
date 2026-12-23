@@ -81,6 +81,7 @@ case "${EOAI_UPCOMING_PROFILE:-full}" in
       tests_real_ha/test_config_entry_disable_enable.py
       tests_real_ha/test_frontend_asset_registration.py
       tests_real_ha/test_ha_llm_tool_acceptance.py::test_real_ha_llm_tool_catalog_add_reload_and_dispatch
+      tests_real_ha/test_native_recorder_acceptance.py::test_energy_filters_real_assist_read_and_guest_boundaries
     )
     ;;
   full)

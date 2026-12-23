@@ -465,7 +465,7 @@ def _encode_camera_stream(frame: bytes, path: Path) -> None:
 
 async def _unsigned_assist_intent(hass: Any, agent: Any, text: str) -> str:
     """Run Core's Assist intent stage on a synthetic, unauthenticated transcript."""
-    from homeassistant.components.assist_pipeline.pipeline import (
+    from homeassistant.components.assist_pipeline import (
         PipelineEventType,
         PipelineInput,
         PipelineRun,

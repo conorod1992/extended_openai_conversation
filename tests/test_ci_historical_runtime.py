@@ -205,6 +205,45 @@ def test_generated_bridge_does_not_accept_another_release(monkeypatch, ha_versio
     assert error.value.code == 2
 
 
+@pytest.mark.parametrize("generated", [False, True])
+def test_released_plugin_uses_selected_core_bluetooth_constraints(
+    monkeypatch, tmp_path, generated
+):
+    """Both kinds of fixture install must repair a too-new bootstrap dependency."""
+    from ci import install_ha_test_plugin as installer
+
+    ha, plugin = "2026.7.0", "0.13.344"
+    if generated:
+        fixture = GENERATED_FIXTURES["2026.12.3"]
+        ha, plugin = fixture.ha_version, fixture.plugin_version
+        monkeypatch.setattr(
+            installer, "build_generated_plugin", lambda *_: tmp_path / "plugin.whl"
+        )
+    monkeypatch.setattr(installer.sys, "argv", ["installer", ha, plugin])
+    calls = []
+
+    def installed(name):
+        from types import SimpleNamespace
+
+        assert name == "homeassistant"
+        assert len(calls) == 1 and f"homeassistant=={ha}" in calls[0]
+        return SimpleNamespace(locate_file=lambda path: tmp_path / ha / path)
+
+    def invoke(cmd, *, check):
+        assert check
+        calls.append(cmd)
+
+    monkeypatch.setattr(installer, "distribution", installed)
+    monkeypatch.setattr(installer.subprocess, "run", invoke)
+    installer.main()
+    assert len(calls) == 2
+    assert calls[1][-3:] == [
+        "--constraint",
+        str(tmp_path / ha / "homeassistant/package_constraints.txt"),
+        "habluetooth",
+    ]
+
+
 def test_release_day_bridge_does_not_guess_future_releases():
     with pytest.raises(RuntimeError, match="No published"):
         resolve_ha_test_plugin("2026.10.5", {"releases": {}})

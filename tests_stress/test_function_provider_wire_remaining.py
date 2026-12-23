@@ -24,6 +24,7 @@ from custom_components.extended_openai_conversation_responses.functions import (
 )
 from homeassistant.components import conversation
 from homeassistant.core import Context, HomeAssistant
+from tests_real_ha.llm_tool_fixtures import native_tool_result
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 from tests_real_ha.test_knowledge_provider_wire_e2e import (
     _chat_sse_tool_call,
@@ -198,11 +199,12 @@ async def test_shared_backend_business_outcomes_survive_enclosing_workflows(
 
             async def async_call(self, hass, tool_input, llm_context):
                 with propagate_function_execution_errors():
-                    return {
+                    payload = {
                         "result": await backend.execute(
                             hass, validated, tool_input.tool_args, llm_context, []
                         )
                     }
+                    return native_tool_result(payload)
 
         caller = CallerAPI(hass=hass, id=f"shared-{kind}", name="Shared outcome caller")
         caller.tools = [BackendTool()]

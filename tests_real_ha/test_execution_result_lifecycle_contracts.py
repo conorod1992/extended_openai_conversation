@@ -441,7 +441,8 @@ async def test_ha_source_defaults_are_actual_replay_defaults(
         AcceptanceEchoTool,
     )
 
-    source = AcceptanceEchoTool()
+    # This test deliberately controls the exact envelope count, including zero.
+    source = AcceptanceEchoTool(raw_result=True)
     if envelopes:
         result_type = getattr(llm, "ToolResult", None)
         if result_type is None:

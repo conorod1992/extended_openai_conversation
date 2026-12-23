@@ -198,7 +198,10 @@ jobs:
           HA_DEV_SHA: ${{ needs.prepare.outputs.ha-core-sha }}
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements_test.txt
+          # Install the conversation matcher from the selected HA manifest
+          # below. The bootstrap pin conflicts with the oldest HA intents.
+          grep -v '^gazetteer-matcher==' requirements_test.txt > "$RUNNER_TEMP/ha-test-requirements.txt"
+          python -m pip install -r "$RUNNER_TEMP/ha-test-requirements.txt"
           if [[ "$HA_POINT" == oldest ]]; then
             MINIMUM="$(python -c 'import json; print(json.load(open("hacs.json"))["homeassistant"])')"
             PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$MINIMUM")"
@@ -214,10 +217,8 @@ jobs:
             python -m pip install "git+https://github.com/home-assistant/core.git@$HA_DEV_SHA"
           fi
           python ci/install_ha_dependencies.py --manifest custom_components/extended_openai_conversation_responses/manifest.json
-          # The HA fixture package pins the current stable Core and SQLAlchemy.
-          # The oldest and dev points intentionally replace those pins, as in
-          # Enhanced nightly's existing HA lifecycle matrix.
-          if [[ "$HA_POINT" == stable ]]; then python -m pip check; fi
+          # Dev intentionally replaces the stable fixture package's Core pins.
+          if [[ "$HA_POINT" != dev ]]; then python -m pip check; fi
       - name: Report exact compatibility points
         env:
           HA_POINT: ${{ matrix.ha-version }}

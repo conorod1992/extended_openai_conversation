@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
+import json
 import random
 from typing import Any
 
@@ -13,8 +14,8 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     entity as integration_entity,
 )
-from homeassistant.components import conversation
-from homeassistant.components.assist_pipeline import pipeline as assist_pipeline
+from homeassistant.components import assist_pipeline, conversation
+from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.setup import async_setup_component
 from tests_real_ha.test_assist_streaming_speech_processing import (
@@ -98,9 +99,11 @@ async def _start_gated_assist(
     ]
     stream = GatedSSEStream(frames, gate_after=2)
     raw_client = _raw_client(agent)
+    captured: dict[str, Any] = {"listener_deltas": []}
 
     async def send(request: httpx.Request, *args: Any, **kwargs: Any) -> httpx.Response:
         del args, kwargs
+        captured["offered_tools"] = bool(json.loads(request.content).get("tools"))
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
@@ -109,7 +112,6 @@ async def _start_gated_assist(
         )
 
     monkeypatch.setattr(raw_client._client, "send", send)
-    captured: dict[str, Any] = {"listener_deltas": []}
     original_cleanup = integration_entity.async_streaming_speech_cleanup
 
     @contextmanager
@@ -163,6 +165,9 @@ async def _start_gated_assist(
     run_id = result["id"]
 
     await asyncio.wait_for(stream.delivered.wait(), timeout=10)
+    # Tool-capable Chat Completions rounds hold provisional speech until the
+    # final chunk. These interruption tests need a live, progressive listener.
+    assert not captured["offered_tools"]
     safe_progress = ""
     async with asyncio.timeout(10):
         while "Safe audible sentence." not in safe_progress:
@@ -205,11 +210,15 @@ def _assert_speech_listener_restored(captured: dict[str, Any]) -> int:
     chat_log = captured["chat_log"]
     listener = captured["observed_listener"]
     assert captured["restored_listener"] is listener
-    # The observation above runs at EOAI's context boundary. By the time the
-    # native Assist task has ended, Core's outer ChatLog context has cleared its
-    # listener in finally (including cancellation). Keeping it here would retain
-    # a retired Assist run, rather than prove EOAI's restoration responsibility.
-    assert chat_log.delta_listener is None
+    if hasattr(chat_log, "turn_active"):
+        # Core keeps live logs and clears the listener in its outer finally.
+        assert not chat_log.turn_active
+        assert chat_log.delta_listener is None
+    else:
+        # HA 2026.7 discards the cancelled turn's working copy. It must not
+        # retain this new session or EOAI's sanitizer for future requests.
+        assert chat_log.conversation_id not in chat_log.hass.data[DATA_CHAT_LOGS]
+        assert chat_log.delta_listener is not captured["sanitizer_listener"]
     return len(captured["listener_deltas"])
 
 
@@ -221,7 +230,7 @@ async def test_cancelled_fragment_cannot_leak_into_next_assist_stream(
     stress_trace: list[dict],
 ) -> None:
     """Cancel genuine Assist while its progressive sanitizer holds an unfinished URL."""
-    agent = await _speech_agent(hass)
+    agent = await _speech_agent(hass, max_function_calls_per_conversation=0)
     assert await async_setup_component(hass, "assist_pipeline", {})
     client = await hass_ws_client(hass)
     stream, captured, task, run_id = await _start_gated_assist(
@@ -267,7 +276,7 @@ async def test_unload_during_fragmented_stream_recovers_clean_speech(
     stress_trace: list[dict],
 ) -> None:
     """Unload leaves the captured Assist run live until its owner unsubscribes it."""
-    old_agent = await _speech_agent(hass)
+    old_agent = await _speech_agent(hass, max_function_calls_per_conversation=0)
     entry_id = old_agent.entry.entry_id
     assert await async_setup_component(hass, "assist_pipeline", {})
     client = await hass_ws_client(hass)

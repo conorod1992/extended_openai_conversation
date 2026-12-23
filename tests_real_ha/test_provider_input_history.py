@@ -34,6 +34,7 @@ from homeassistant.components import conversation
 from homeassistant.core import Context
 from homeassistant.helpers import llm
 from tests_real_ha.chat_sessions import async_get_chat_session
+from tests_real_ha.llm_tool_fixtures import native_tool_result
 from tests_real_ha.strict_provider import StrictProvider
 from tests_real_ha.test_cross_feature_acceptance import _say, _speech
 from tests_real_ha.test_entry_point_contract_matrix import _contract_agent
@@ -239,7 +240,7 @@ class HistoryTool(llm.Tool):
 
     async def async_call(self, hass, tool_input, llm_context):
         self.calls.append(tool_input)
-        return {"echo": tool_input.tool_args["value"]}
+        return native_tool_result({"echo": tool_input.tool_args["value"]})
 
 
 class HistoryAPI(llm.API):

@@ -148,58 +148,105 @@ def _energy_entity_ids(value: Any) -> set[str]:
     return result
 
 
-def _filtered_energy_preferences(data: Any, allowed: set[str]) -> dict[str, Any]:
-    """Copy only complete, authorized Energy entries understood by this HA.
+_ENERGY_SOURCE_TYPES = {"grid", "solar", "battery", "home", "gas", "water"}
+_DEVICE_KEYS = {
+    "electricity": "device_consumption",
+    "water": "device_consumption_water",
+    "gas": "device_consumption_gas",
+}
+_ENERGY_UNSUPPORTED = "This Home Assistant Energy preferences format is not supported."
 
-    A source is indivisible: removing just one meter/price/power field can leave
-    misleading totals, orphaned metadata, or an invalid bidirectional source.
-    Use HA's schemas rather than guessing the shape of future Energy sources.
-    Valid external statistics retain the existing get_statistics access policy.
+
+def _filtered_energy_preferences(data: Any, allowed: set[str]) -> dict[str, Any]:
+    """Project complete, authorized entries into the existing Energy tool format.
+
+    HA storage v2 groups devices by resource in one list. Validate the original
+    entry and check every reference before translating it. Never pass through
+    the raw manager, fixed costs, or a resource outside this tool's contract.
     """
     if not isinstance(data, dict):
         return {}
-    result: dict[str, Any] = {}
-    for key in (
-        "energy_sources",
-        "device_consumption",
-        "device_consumption_water",
-        "device_consumption_gas",
-    ):
-        if key not in data and key not in {"energy_sources", "device_consumption"}:
-            continue
-        result[key] = []
+    unified = "sources" in data or "devices" in data
+    legacy = "energy_sources" in data or any(
+        key in data for key in _DEVICE_KEYS.values()
+    )
+    if unified == legacy:
+        raise HomeAssistantError(_ENERGY_UNSUPPORTED)
+
+    # HA loads the resource schemas with Energy's websocket API on v2.
+    resources = getattr(energy, "resources", None)
+    if unified:
+        convert = getattr(energy.data, "source_to_legacy", None)
+        if not callable(convert):
+            raise HomeAssistantError(_ENERGY_UNSUPPORTED)
+        source_schema = getattr(resources, "ENERGY_SOURCE_SCHEMA", None)
+        device_schema = getattr(resources, "DEVICE_CONSUMPTION_SCHEMA", None)
+        source_key = "sources"
+        device_keys = ["devices"]
+    else:
+        convert = None
+        source_schema = getattr(energy.data, "ENERGY_SOURCE_SCHEMA", None)
+        device_schema = getattr(energy.data, "DEVICE_CONSUMPTION_SCHEMA", None)
+        if source_schema is None:
+            source_schema = getattr(resources, "LEGACY_ENERGY_SOURCE_SCHEMA", None)
+            device_schema = getattr(
+                energy.data, "LEGACY_DEVICE_CONSUMPTION_SCHEMA", None
+            )
+        source_key = "energy_sources"
+        device_keys = [key for key in _DEVICE_KEYS.values() if key in data]
+    if not callable(source_schema) or not callable(device_schema):
+        raise HomeAssistantError(_ENERGY_UNSUPPORTED)
+
+    result: dict[str, Any] = {"energy_sources": [], "device_consumption": []}
+    for key in [source_key, *device_keys]:
         entries = data.get(key, [])
+        if not unified:
+            result.setdefault(key, [])
         if not isinstance(entries, list):
             continue
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
+            # Core's legacy validator converts to v2 and can overwrite these
+            # keys before checking them. Never disclose a mixed-format entry.
+            if not unified and ("resource" in entry or "rate_config" in entry):
+                continue
             candidate = deepcopy(entry)
             try:
-                if key == "energy_sources":
-                    energy.data.ENERGY_SOURCE_SCHEMA([candidate])
+                if key == source_key:
+                    source_schema([candidate])
                 else:
-                    energy.data.DEVICE_CONSUMPTION_SCHEMA(candidate)
+                    device_schema(candidate)
             except Exception:
-                # Unknown/malformed structures fail closed. Schema errors may
-                # include private values, so never return or log their details.
+                # Validation errors can contain private values. Omit the
+                # entire malformed entry, never just the offending field.
                 continue
-            if _energy_entity_ids(candidate) <= allowed:
+            if not _energy_entity_ids(candidate) <= allowed:
+                continue
+            if key == source_key:
+                if convert is not None:
+                    candidate = convert(candidate)
+                if candidate is not None and candidate["type"] in _ENERGY_SOURCE_TYPES:
+                    result["energy_sources"].append(candidate)
+            elif unified:
+                if output_key := _DEVICE_KEYS.get(candidate.pop("resource")):
+                    result.setdefault(output_key, []).append(candidate)
+            else:
                 result[key].append(candidate)
-        if key != "energy_sources":
-            # Do not leave child devices pointing to a parent that was filtered
-            # out (including a parent whose own power sensor was inaccessible).
-            while True:
-                parents = {item["stat_consumption"] for item in result[key]}
-                retained = [
-                    item
-                    for item in result[key]
-                    if "included_in_stat" not in item
-                    or item["included_in_stat"] in parents
-                ]
-                if len(retained) == len(result[key]):
-                    break
-                result[key] = retained
+
+    # Keep parent chains within the same resource. A parent may itself
+    # disappear when an ancestor's power sensor is inaccessible.
+    for key in _DEVICE_KEYS.values():
+        while key in result:
+            parents = {item["stat_consumption"] for item in result[key]}
+            retained = [
+                item
+                for item in result[key]
+                if "included_in_stat" not in item or item["included_in_stat"] in parents
+            ]
+            if len(retained) == len(result[key]):
+                break
+            result[key] = retained
     return result
 
 

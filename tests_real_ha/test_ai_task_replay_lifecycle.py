@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from homeassistant.setup import async_setup_component
 from tests_real_ha.chat_sessions import async_get_chat_session
+from tests_real_ha.llm_tool_fixtures import native_tool_result
 from tests_real_ha.test_ai_task_runtime import (
     CallerAPI,
     _chunk,
@@ -46,8 +47,7 @@ class _IncrementCounter(llm.Tool):
             context=llm_context.context,
         )
         payload = {"count": hass.states.get("counter.receipt_probe").state}
-        result_type = getattr(llm, "ToolResult", None)
-        return result_type(data=payload) if result_type is not None else payload
+        return native_tool_result(payload)
 
 
 def _request_tool(call_id):

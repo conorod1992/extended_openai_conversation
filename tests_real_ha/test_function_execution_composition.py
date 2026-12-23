@@ -25,6 +25,7 @@ from homeassistant.components import conversation
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
+from tests_real_ha.llm_tool_fixtures import native_tool_result
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 from tests_real_ha.test_knowledge_provider_wire_e2e import (
     _chat_sse_text,
@@ -222,10 +223,10 @@ class _MutableEchoTool(llm.Tool):
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> dict[str, Any]:
+    ) -> Any:
         self.calls.append((tool_input, llm_context))
         repeat = tool_input.tool_args.get("repeat", 1)
-        return {"echo": tool_input.tool_args["value"] * repeat}
+        return native_tool_result({"echo": tool_input.tool_args["value"] * repeat})
 
 
 class _EntityActionTool(llm.Tool):
@@ -244,7 +245,7 @@ class _EntityActionTool(llm.Tool):
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> dict[str, Any]:
+    ) -> Any:
         del llm_context
         entity_id = tool_input.tool_args["entity_id"]
         self.attempts.append(entity_id)
@@ -252,7 +253,7 @@ class _EntityActionTool(llm.Tool):
         if state is None:
             raise HomeAssistantError(f"Entity {entity_id} is unavailable")
         self.calls.append(entity_id)
-        return {"entity_id": entity_id, "state": state.state}
+        return native_tool_result({"entity_id": entity_id, "state": state.state})
 
 
 class _MutableAPI(llm.API):
