@@ -24,6 +24,7 @@ TEST_PATHS=(
   tests/test_conversation_lifecycle.py
   tests/test_conversation_runtime_coverage.py
   tests/test_conversation_security_boundaries.py
+  tests/test_energy_filtering.py
   tests/test_entity_attachments.py
   tests/test_entity_content_conversion.py
   tests/test_entity_response_serialization.py

@@ -95,11 +95,21 @@ async def test_energy_filtered_copy_and_private_metadata(hass, monkeypatch, visi
     else:
         assert result == {key: [] for key in data}
     assert native._energy_entity_ids(result) <= allowed
+    if native.energy.data.STORAGE_VERSION == 2:
+        from homeassistant.components.energy.resources import (
+            LEGACY_ENERGY_SOURCE_SCHEMA,
+        )
+
+        validate_sources = LEGACY_ENERGY_SOURCE_SCHEMA
+        validate_device = native.energy.data.LEGACY_DEVICE_CONSUMPTION_SCHEMA
+    else:
+        validate_sources = native.energy.data.ENERGY_SOURCE_SCHEMA
+        validate_device = native.energy.data.DEVICE_CONSUMPTION_SCHEMA
     for source in result["energy_sources"]:
-        native.energy.data.ENERGY_SOURCE_SCHEMA([source])
+        validate_sources([source])
     for key in ("device_consumption", "device_consumption_water"):
         for device in result[key]:
-            native.energy.data.DEVICE_CONSUMPTION_SCHEMA(device)
+            validate_device(device)
     assert data == original
     if result["energy_sources"]:
         result["energy_sources"][0]["config_entry_solar_forecast"].append("changed")
@@ -109,6 +119,8 @@ async def test_energy_filtered_copy_and_private_metadata(hass, monkeypatch, visi
 @pytest.mark.parametrize(
     "field,value",
     [
+        ("resource", "private"),
+        ("rate_config", {"stat_rate_from": "sensor.gas"}),
         ("stat_cost", "sensor.hidden"),
         ("entity_energy_price", "sensor.hidden"),
         ("stat_energy_from", "unverifiable statistic syntax"),
@@ -161,3 +173,89 @@ def test_external_statistics_do_not_bypass_nested_entity_price_authority():
         "energy_sources": [],
         "device_consumption": [],
     }
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"unknown": [{"name": "private"}]},
+        {"devices": [], "energy_sources": []},
+    ],
+)
+def test_incompatible_energy_layout_is_not_reported_as_empty(data):
+    with pytest.raises(native.HomeAssistantError, match="preferences format") as err:
+        native._filtered_energy_preferences(data, set())
+    assert "private" not in str(err.value)
+
+
+def test_current_energy_layout_resource_isolation_and_nested_authority():
+    """Exercise the manager shape on each HA, not just the WebSocket shape."""
+    prefs = _preferences()
+    water = prefs["device_consumption_water"]
+    water.extend(
+        [
+            {"stat_consumption": "sensor.orphan", "included_in_stat": "sensor.kettle"},
+            {"stat_consumption": "sensor.tap", "included_in_stat": "sensor.water"},
+        ]
+    )
+    prefs["device_consumption_gas"] = [{"stat_consumption": "sensor.gas"}]
+    prefs["fixed_costs"] = [{"name": "Private fee", "entity_amount": "sensor.fee"}]
+    data = deepcopy(prefs)
+    if native.energy.data.STORAGE_VERSION == 2:
+        from homeassistant.components.energy.data import source_from_legacy
+
+        data = {
+            "sources": [
+                source_from_legacy(source) for source in prefs["energy_sources"]
+            ],
+            "devices": [
+                {"resource": resource, **item}
+                for key, resource in [
+                    ("device_consumption", "electricity"),
+                    ("device_consumption_water", "water"),
+                    ("device_consumption_gas", "gas"),
+                ]
+                for item in prefs[key]
+            ],
+            "fixed_costs": prefs["fixed_costs"],
+        }
+        data["sources"].extend(
+            [
+                {"type": "future", "resource": "electricity", "name": "Private"},
+                {
+                    "type": "meter",
+                    "resource": "heat",
+                    "stat_energy_from": "sensor.heat",
+                },
+            ]
+        )
+        data["devices"].extend(
+            [
+                {"stat_consumption": "sensor.heat", "resource": "heat"},
+                {"stat_consumption": "sensor.unknown", "resource": "future"},
+                {
+                    "stat_consumption": "sensor.broken",
+                    "resource": "water",
+                    "secret": "Private",
+                },
+            ]
+        )
+    before = deepcopy(data)
+    allowed = native._energy_entity_ids(data)
+    result = native._filtered_energy_preferences(data, allowed)
+    assert result == {
+        "energy_sources": prefs["energy_sources"],
+        "device_consumption": prefs["device_consumption"],
+        "device_consumption_water": [water[0], water[2]],
+        "device_consumption_gas": prefs["device_consumption_gas"],
+    }
+    # Excluding a nested power reference must drop the whole battery,
+    # even with the new rate_config key. Do not retain orphaned children.
+    restricted = native._filtered_energy_preferences(
+        data, allowed - {"sensor.power_to", "sensor.parent_power", "sensor.cost"}
+    )
+    assert restricted["energy_sources"] == [prefs["energy_sources"][0]]
+    assert restricted["device_consumption"] == [prefs["device_consumption"][-1]]
+    assert "Private" not in repr(restricted)
+    result["energy_sources"][0]["config_entry_solar_forecast"].clear()
+    assert data == before
