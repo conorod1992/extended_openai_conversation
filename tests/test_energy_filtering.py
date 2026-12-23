@@ -37,7 +37,13 @@ def _preferences():
                     "stat_rate_to": "sensor.power_to",
                 },
                 "stat_soc": "sensor.soc",
-                "capacity": 12,
+                # Older HA rejects this field and would drop the whole battery,
+                # leaving the nested power reference check untested.
+                **(
+                    {"capacity": 12}
+                    if "capacity" in native.energy.data.BatterySourceType.__annotations__
+                    else {}
+                ),
                 "name": "Private battery",
             },
         ],
@@ -186,6 +192,36 @@ def test_incompatible_energy_layout_is_not_reported_as_empty(data):
     with pytest.raises(native.HomeAssistantError, match="preferences format") as err:
         native._filtered_energy_preferences(data, set())
     assert "private" not in str(err.value)
+
+
+def test_legacy_sources_keep_the_same_scope_as_unified_resources():
+    """HA Dev also accepts heat through its legacy validation adapter."""
+    gas = {"type": "gas", "stat_energy_from": "sensor.gas"}
+    water = {"type": "water", "stat_energy_from": "sensor.water"}
+    heat = {"type": "heat", "stat_energy_from": "sensor.heat", "name": "Private"}
+    data = {"energy_sources": [gas, heat, water]}
+    result = native._filtered_energy_preferences(data, native._energy_entity_ids(data))
+    assert result == {"energy_sources": [gas, water], "device_consumption": []}
+
+
+def test_missing_energy_converter_fails_closed_even_for_readable_entries(monkeypatch):
+    """A missing Core adapter must not leak the raw format or imply no sources."""
+    monkeypatch.delattr(native.energy.data, "source_to_legacy", raising=False)
+    data = {
+        "sources": [
+            {
+                "resource": "electricity",
+                "type": "production",
+                "stat_energy_from": "sensor.solar",
+                "name": "Private roof",
+            }
+        ],
+        "devices": [],
+    }
+    with pytest.raises(native.HomeAssistantError, match="preferences format") as err:
+        native._filtered_energy_preferences(data, {"sensor.solar"})
+    assert "Private" not in str(err.value)
+    assert "solar" not in str(err.value)
 
 
 def test_current_energy_layout_resource_isolation_and_nested_authority():

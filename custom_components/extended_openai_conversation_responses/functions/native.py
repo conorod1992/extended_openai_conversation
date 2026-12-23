@@ -148,6 +148,7 @@ def _energy_entity_ids(value: Any) -> set[str]:
     return result
 
 
+_ENERGY_SOURCE_TYPES = {"grid", "solar", "battery", "home", "gas", "water"}
 _DEVICE_KEYS = {
     "electricity": "device_consumption",
     "water": "device_consumption_water",
@@ -174,8 +175,8 @@ def _filtered_energy_preferences(data: Any, allowed: set[str]) -> dict[str, Any]
 
     # HA loads the resource schemas with Energy's websocket API on v2.
     resources = getattr(energy, "resources", None)
-    convert = getattr(energy.data, "source_to_legacy", None)
     if unified:
+        convert = getattr(energy.data, "source_to_legacy", None)
         if not callable(convert):
             raise HomeAssistantError(_ENERGY_UNSUPPORTED)
         source_schema = getattr(resources, "ENERGY_SOURCE_SCHEMA", None)
@@ -183,6 +184,7 @@ def _filtered_energy_preferences(data: Any, allowed: set[str]) -> dict[str, Any]
         source_key = "sources"
         device_keys = ["devices"]
     else:
+        convert = None
         source_schema = getattr(energy.data, "ENERGY_SOURCE_SCHEMA", None)
         device_schema = getattr(energy.data, "DEVICE_CONSUMPTION_SCHEMA", None)
         if source_schema is None:
@@ -222,18 +224,10 @@ def _filtered_energy_preferences(data: Any, allowed: set[str]) -> dict[str, Any]
             if not _energy_entity_ids(candidate) <= allowed:
                 continue
             if key == source_key:
-                if unified:
+                if convert is not None:
                     candidate = convert(candidate)
-                    if candidate is None or candidate["type"] not in {
-                        "grid",
-                        "solar",
-                        "battery",
-                        "home",
-                        "gas",
-                        "water",
-                    }:
-                        continue
-                result["energy_sources"].append(candidate)
+                if candidate is not None and candidate["type"] in _ENERGY_SOURCE_TYPES:
+                    result["energy_sources"].append(candidate)
             elif unified:
                 if output_key := _DEVICE_KEYS.get(candidate.pop("resource")):
                     result.setdefault(output_key, []).append(candidate)
