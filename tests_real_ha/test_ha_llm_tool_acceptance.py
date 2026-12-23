@@ -17,6 +17,7 @@ from custom_components.extended_openai_conversation_responses.ha_llm_tools impor
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import intent, llm
+from tests_real_ha.llm_tool_fixtures import native_tool_result
 from tests_real_ha.test_management_backend_acceptance import (
     ADMIN_ID,
     _admin_client,
@@ -39,7 +40,8 @@ class AcceptanceEchoTool(llm.Tool):
         }
     )
 
-    def __init__(self) -> None:
+    def __init__(self, *, raw_result: bool = False) -> None:
+        self.raw_result = raw_result
         self.calls: list[tuple[llm.ToolInput, llm.LLMContext]] = []
 
     async def async_call(
@@ -47,13 +49,14 @@ class AcceptanceEchoTool(llm.Tool):
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> dict[str, Any]:
+    ) -> Any:
         self.calls.append((tool_input, llm_context))
         repeat = tool_input.tool_args.get("repeat", 1)
-        return {
+        payload = {
             "echo": tool_input.tool_args["value"] * repeat,
             "user_id": llm_context.context.user_id,
         }
+        return payload if self.raw_result else native_tool_result(payload)
 
 
 class AcceptanceAPI(llm.API):
@@ -94,6 +97,7 @@ def _llm_context() -> llm.LLMContext:
 async def test_real_ha_llm_tool_catalog_add_reload_and_dispatch(
     hass: HomeAssistant,
     hass_ws_client: Any,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A real HA LLM tool is discovered, saved, reloaded and dispatched."""
     entry = _entry("HA LLM Tool Acceptance")
@@ -186,6 +190,7 @@ async def test_real_ha_llm_tool_catalog_add_reload_and_dispatch(
         )
     )
     assert result == {"echo": "haha", "user_id": ADMIN_ID}
+    assert "returns a JSON object from a tool" not in caplog.text
     assert len(tool.calls) == 1
     assert tool.calls[0][0].tool_name == tool.name
     assert tool.calls[0][0].external is False

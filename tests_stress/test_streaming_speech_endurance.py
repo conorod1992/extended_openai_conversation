@@ -13,8 +13,7 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     entity as integration_entity,
 )
-from homeassistant.components import conversation
-from homeassistant.components.assist_pipeline import pipeline as assist_pipeline
+from homeassistant.components import assist_pipeline, conversation
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.setup import async_setup_component
 from tests_real_ha.test_assist_streaming_speech_processing import (

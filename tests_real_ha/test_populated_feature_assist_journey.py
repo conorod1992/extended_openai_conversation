@@ -38,8 +38,7 @@ from custom_components.extended_openai_conversation_responses.local_intents impo
     conflicting_assist_pipelines,
 )
 from homeassistant.components import conversation
-from homeassistant.components.assist_pipeline.pipeline import (
-    KEY_ASSIST_PIPELINE,
+from homeassistant.components.assist_pipeline import (
     PipelineEventType,
     PipelineInput,
     PipelineRun,
@@ -47,6 +46,7 @@ from homeassistant.components.assist_pipeline.pipeline import (
     async_get_pipeline,
     async_update_pipeline,
 )
+from homeassistant.components.assist_pipeline.pipeline import KEY_ASSIST_PIPELINE
 from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.config_entries import ConfigSubentry

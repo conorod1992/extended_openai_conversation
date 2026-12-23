@@ -12,7 +12,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_FUNCTION_TOOLS,
     CONTINUE_CONVERSATION_CONDITIONAL,
 )
-from homeassistant.components.assist_pipeline.pipeline import (
+from homeassistant.components.assist_pipeline import (
     PipelineInput,
     PipelineRun,
     PipelineStage,

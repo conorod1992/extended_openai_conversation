@@ -20,6 +20,7 @@ from custom_components.extended_openai_conversation_responses.const import (
 from homeassistant.components import ai_task
 from homeassistant.core import Context
 from homeassistant.exceptions import Unauthorized
+from tests_real_ha.llm_tool_fixtures import native_tool_result
 from tests_real_ha.test_ai_task_provider_wire import MODES, _task_entity, _text_reply
 from tests_real_ha.test_ai_task_runtime import CallerAPI, ContextProbeTool
 from tests_real_ha.test_provider_wire_e2e import (
@@ -273,7 +274,9 @@ async def test_overlapping_caller_tools_keep_context_and_cancellation_request_lo
 
         async def async_call(self, hass, tool_input, llm_context):
             self.calls.append((tool_input, llm_context))
-            return {"echo": f"{self.tag}:{tool_input.tool_args['value']}"}
+            return native_tool_result(
+                {"echo": f"{self.tag}:{tool_input.tool_args['value']}"}
+            )
 
     alpha_probe, bravo_probe = TaggedProbe("alpha"), TaggedProbe("bravo")
     alpha_api = CallerAPI(hass=hass, id="overlap-alpha", name="Overlap Alpha")

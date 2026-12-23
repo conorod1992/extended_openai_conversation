@@ -39,6 +39,7 @@ from homeassistant.const import CONF_API_KEY
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er, llm
+from tests_real_ha.llm_tool_fixtures import native_tool_result
 
 
 class FakeStream:
@@ -134,9 +135,9 @@ class ContextProbeTool(llm.Tool):
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> dict[str, Any]:
+    ) -> Any:
         self.calls.append((tool_input, llm_context))
-        return {"echo": tool_input.tool_args["value"]}
+        return native_tool_result({"echo": tool_input.tool_args["value"]})
 
 
 class CallerAPI(llm.API):
@@ -537,7 +538,7 @@ class NestedConversationTool(llm.Tool):
         self.invoke = invoke
 
     async def async_call(self, hass, tool_input, llm_context):
-        return await self.invoke(llm_context)
+        return native_tool_result(await self.invoke(llm_context))
 
 
 def _snapshot_reference(api, tool):
