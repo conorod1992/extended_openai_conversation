@@ -15,7 +15,7 @@ Native Function Tools are implemented by Extended OpenAI. Open **Extended OpenAI
 | `state_occurred_within_range` | Check whether one entity was in a raw state at any point in a window. |
 | `count_state_entries` | Count confirmed transitions into a raw state for one entity. |
 | `get_energy` | Read Home Assistant energy dashboard configuration and preferences. |
-| `get_statistics` | Retrieve long-term statistics for statistic IDs and a required time range. Entity-backed IDs must be exposed; external integration statistics are also supported. |
+| `get_statistics` | Read statistics for a required time range. Entity-backed IDs require Assist exposure. Integration-owned IDs such as `energy:meter` are also supported. |
 | `get_user_from_user_id` | Return the current authenticated Home Assistant user's display name; no user ID is supplied by the model. |
 
 ## Service execution
@@ -48,6 +48,14 @@ function:
 
 Include an authorized target such as `entity_id`, `device_id`, `area_id`, `floor_id`, or `label_id` in `service_data`, together with fields required by the selected Home Assistant service. The schema explicitly allows service-specific keys because valid data varies by service. Keep `strict: false` to preserve this open-ended object with Responses. Each invocation accepts at most 20 actions. Home Assistant exposure and permission checks still apply. Do not assume the model may control every entity or call every service.
 
+For `light.turn_on` and `light.toggle`, use `color_temp_kelvin` with a value inside the lamp's supported range. EOAI rejects the [retired light fields](https://developers.home-assistant.io/blog/2024/12/14/kelvin-preferred-color-temperature-unit/) `kelvin` and `color_temp` before dispatch or scheduling, even alongside a Kelvin value. A `color_temp` number is in mireds. Convert it to kelvin before changing the field name. Check [Home Assistant's light actions](https://www.home-assistant.io/integrations/light/) for other options.
+
+If you enable **Correct safe tool-call errors automatically** in **Assistant → Basics**, EOAI can ask the model to correct these fields before dispatch. The same setting applies to invalid statistics units. It is off by default. [Check how corrections affect limits and cost](index.md).
+
+If EOAI cannot finish validating a custom native action, it stops that call before dispatch. A local validation failure does not ask the model for another action. Check the Function Tool definition and Home Assistant logs for a validation failure. If the host is busy, also check system load. Check the device or **Scheduled Actions** before repeating a request that contained several actions.
+
+On Linux, EOAI allows an isolated schema checker up to two seconds to start and import its library. It then sends the schema and arguments for a check with a one-second limit. A slow start can delay the response. The check runs before a native action is admitted.
+
 ### Legacy and advanced single-service implementation
 
 `execute_service_single` remains supported in existing tools and custom YAML. It uses top-level `domain`, `service`, and `service_data` arguments and returns a single result object. It applies the same Home Assistant checks as **Execute services**.
@@ -64,7 +72,33 @@ Keep the existing schema and tool name when editing, importing, or restoring one
 
 `get_history` requires `entity_ids` and accepts optional `start_time`, `end_time`, `include_start_time_state`, `significant_changes_only`, `minimal_response`, and `no_attributes`. Defaults and maximum entity counts are defined by the active preset/runtime. Only request data needed for the answer.
 
-`get_statistics` requires `statistic_ids`, `start_time`, and `end_time`. Optional `period` values currently include `5minute`, `hour`, `day`, `week`, `month`, and `year`; `types` can select supported statistic values, and `units` maps Home Assistant unit classes to unit names. Use the current preset for the full schema.
+### Get statistics with units
+
+Choose **Insert Built-in Function → Get statistics with units** for a new tool. Supply `statistic_ids`, `start_time` and `end_time` with time zone offsets. Inspect the returned `window` before answering. It gives the actual local start, exclusive end, time zone and period. Each series has its own unit, including after a conversion.
+
+- **Yesterday** runs from yesterday's local midnight up to today's local midnight. Use `period: day` and leave `end_mode` at `exclusive`. This also works across clock changes.
+- **Calendar periods** include whole local days, weeks starting Monday, months or years that overlap the requested window. An end at noon includes that whole day for daily statistics. Use `end_mode: include_period` only to include the period beginning exactly at the end as well.
+- **Hourly or five-minute readings** use `hour` or `5minute`. A row qualifies when its start is at or after the requested start and before the end. Use these periods for a shorter interval. Availability depends on Recorder retention.
+- **Values and units** default to `change` for cumulative statistics and `mean` for measurements, in Home Assistant display units. To request temperatures in Fahrenheit, pass `units: {temperature: "°F"}`. Use `types: [mean, min, max]` to select specific values. `last_reset` is a timestamp. An unsupported unit or type name fails validation.
+
+For example, read `result.series['sensor.study_temperature'].rows` and `result.series['sensor.study_temperature'].unit` together. Check `status` and `unavailable_types` before using a value. A series can have missing metadata, no rows for the period, a row with no value or an unsupported selection. Treat missing values as unknown. Zero is a valid measurement. `unit_status: unitless` marks a known unitless series.
+
+#### Updating an existing statistics tool
+
+Saved tools without `statistics_format` keep their row lists at `result[statistic_id]`, default to `change` and include the calendar period containing the end. Leave this format in place if a template, composite or rule depends on it. For an exclusive end alone, allow `end_mode` in the tool's `spec.parameters.properties` and pass `end_mode: exclusive` in the request.
+
+To adopt measurements, check every consumer first. In **Capabilities → Functions**, edit the existing tool. Keep its callable name, update the description and parameter help to match the units and date rules above, and set its implementation as shown below. Update dependent result paths and test a familiar reading before relying on the answer. Remove the format option or set it to `rows` to restore the previous format and defaults.
+
+```yaml
+function:
+  type: native
+  name: get_statistics
+  statistics_format: measurements
+```
+
+Entity-backed series are checked against the caller's current read access before and after the Recorder query. Integration-owned statistic IDs use Home Assistant's separate `domain:statistic` namespace and do not have an Assist entity switch. Only enable the tool for assistants that should be able to request those statistics.
+
+### Recorder limits
 
 History and hourly/5-minute Statistics reads allow 1,000 database rows, including helper reads. Daily, weekly, monthly and yearly Statistics allow up to 25,000 underlying database rows across the whole request, so hourly inputs can be reduced by Home Assistant into a small aggregate result. All Statistics results remain limited to 1,000 aggregate records. The shared byte limits remain 256,000 raw text bytes, 8,000 characters per state/attribute cell, and 24,000 UTF-8 bytes in the serialized result.
 

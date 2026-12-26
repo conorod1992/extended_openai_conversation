@@ -1,5 +1,6 @@
 """Public errors must not contain backend configuration or template source."""
 
+from enum import Enum
 from http import HTTPStatus
 
 from homeassistant.exceptions import HomeAssistantError, TemplateError
@@ -15,6 +16,7 @@ from .exceptions import (
     EffectResultUnavailable,
     EntityNotExposed,
     FunctionResponseParseError,
+    FunctionValidationInfrastructureError,
     SQLiteDeadlineExceeded,
     SQLiteResultLimitExceeded,
     SQLiteResultValueError,
@@ -51,6 +53,45 @@ class SanitizedBackendError(HomeAssistantError):
         super().__init__(
             "Function execution failed. Check the tool configuration and permissions."
         )
+
+
+_INCOMPLETE_VALIDATION = (
+    "Could not finish checking the Function Tool. "
+    "Check the tool definition and system load before retrying."
+)
+
+
+class RecorderProblem(Enum):
+    """Fixed explanations with no IDs, private metadata or driver diagnostics."""
+
+    UNAVAILABLE = "Recorder is unavailable. Check that the Home Assistant Recorder integration is loaded."
+    HISTORY_READ = "History is temporarily unavailable"
+    STATISTICS_READ = "Statistics are temporarily unavailable"
+    UNIT_CLASS = (
+        "A requested unit class does not match these statistics. "
+        "Omit units to use Home Assistant display units."
+    )
+    CHANGED = (
+        "Statistics settings changed during the read. Request the measurements again."
+    )
+    WINDOW = "Statistics window exceeds the supported local dates."
+    LIMIT = (
+        "Recorder result exceeds the row or byte safety budget. Request fewer IDs, "
+        "a shorter time range, or a coarser statistics period. No partial result was returned."
+    )
+    WORK_LIMIT = (
+        "Recorder statistics aggregation exceeds the row or byte safety budget. "
+        "Request fewer IDs or fewer calendar periods. Day, week, month and year "
+        "queries expand to whole calendar periods. No partial result was returned."
+    )
+
+
+class RecorderReadError(HomeAssistantError):
+    """A read failed without providing a measurement."""
+
+    def __init__(self, problem: RecorderProblem) -> None:
+        self.problem = problem
+        super().__init__(problem.value)
 
 
 class InvalidIndirectTarget(HomeAssistantError):
@@ -126,6 +167,10 @@ def safe_operational_explanation(error: BaseException) -> str | None:
         return str(EntityNotExposed("", error.reason))
     if type(error) is InvalidIndirectTarget:
         return str(InvalidIndirectTarget())
+    if type(error) is FunctionValidationInfrastructureError:
+        return _INCOMPLETE_VALIDATION
+    if type(error) is RecorderReadError and type(error.problem) is RecorderProblem:
+        return error.problem.value
     if type(error) is InvalidScrapeSelector:
         return str(InvalidScrapeSelector())
     if type(error) is CrossOriginRedirectBlocked:
@@ -178,6 +223,10 @@ def sanitize_backend_error(error: BaseException) -> BaseException:
         return error
     if isinstance(error, (EffectResultUnavailable, SQLiteResultValueError)):
         return error
+    if type(error) is FunctionValidationInfrastructureError:
+        return FunctionValidationInfrastructureError(_INCOMPLETE_VALIDATION)
+    if type(error) is RecorderReadError and type(error.problem) is RecorderProblem:
+        return RecorderReadError(error.problem)
     public = sanitize_template_error(error)
     if public is not error or isinstance(
         error,

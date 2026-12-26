@@ -17,6 +17,7 @@ from textwrap import indent
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
+from sqlalchemy.exc import SQLAlchemyError
 import voluptuous as vol
 import yaml
 
@@ -30,7 +31,7 @@ from homeassistant.util.yaml import Secrets, parse_yaml
 
 from ..broadcast_input import validate_native_broadcast
 from ..const import DOMAIN, EVENT_AUTOMATION_REGISTERED
-from ..exceptions import CallServiceError, NativeNotFound
+from ..exceptions import CallServiceError, InvalidFunction, NativeNotFound
 from ..execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import backend_failure
@@ -53,6 +54,7 @@ from ..helpers import get_exposed_entities
 from ..indirect_targets import validate_indirect_targets
 from ..intercom import async_get_intercom
 from ..native_action_plan import (
+    NativeActionInputError,
     NativePreparationRefusal,
     PreparedNativeAction,
     PreparedNativePlan,
@@ -61,6 +63,7 @@ from ..native_action_plan import (
 )
 from ..native_read_scope import current_native_read_entities, record_history_read
 from ..operational_errors import log_handled_failure
+from ..public_errors import RecorderProblem, RecorderReadError
 from ..recorder_budget import bounded_history, bounded_statistics
 from ..recorder_state_history import async_state_history
 from ..request_origin import get_request_satellite
@@ -71,6 +74,7 @@ from ..safety_hardening import (
     _validate_history_request,
 )
 from ..state_history_contract import STATE_HISTORY_TOOLS, state_history_request
+from ..statistics_report import bounded_measurements, statistics_request
 from ..yaml_serialization import SecretReference, dump_yaml, validate_yaml_structure
 from .base import Function
 
@@ -656,6 +660,14 @@ def _restore_automation_file(
     _atomic_write_text(path, previous, expected_previous=expected_current)
 
 
+def _recorder(hass: HomeAssistant) -> recorder.Recorder:
+    """Distinguish a missing Recorder from an empty set of readings."""
+    try:
+        return recorder.get_instance(hass)
+    except KeyError as err:
+        raise RecorderReadError(RecorderProblem.UNAVAILABLE) from err
+
+
 class NativeFunction(Function):
     def __init__(self) -> None:
         """Initialize native tool."""
@@ -669,7 +681,23 @@ class NativeFunction(Function):
                 raise vol.Invalid(f"unknown native implementation: {value}")
             return value
 
-        super().__init__(vol.Schema({vol.Required("name"): implementation}))
+        super().__init__(
+            vol.Schema(
+                {
+                    vol.Required("name"): implementation,
+                    vol.Optional("statistics_format"): vol.In(("rows", "measurements")),
+                }
+            )
+        )
+
+    def validate_schema(self, function_config: dict[str, Any]) -> dict[str, Any]:
+        """Only the statistics implementation can select a result format."""
+        result = super().validate_schema(function_config)
+        if "statistics_format" in result and result["name"] != "get_statistics":
+            raise InvalidFunction("native") from vol.Invalid(
+                "statistics_format applies only to get_statistics"
+            )
+        return result
 
     @owns_execution_receipts
     async def execute(
@@ -851,6 +879,17 @@ class NativeFunction(Function):
             exposed_entities,
             require_available=action_requires_available_entities(domain, service),
         )
+        if (
+            domain == "light"
+            and service in {"turn_on", "toggle"}
+            and service_data.keys() & {"color_temp", "kelvin"}
+        ):
+            raise NativeActionInputError(
+                f"For light.{service}, use color_temp_kelvin alone for colour "
+                "temperature, in kelvin within the light's supported range. "
+                "Remove kelvin and color_temp. A color_temp value is in mireds "
+                "and must be converted before use."
+            )
 
     def _prepare_native_service(
         self,
@@ -1219,15 +1258,17 @@ class NativeFunction(Function):
         minimal_response = arguments.get("minimal_response", True)
         no_attributes = arguments.get("no_attributes", True)
 
-        self.validate_entity_ids(
-            hass,
-            entity_ids,
-            current_native_read_entities(hass, exposed_entities),
-            require_available=False,
-        )
+        def verify_visibility() -> None:
+            self.validate_entity_ids(
+                hass,
+                entity_ids,
+                current_native_read_entities(hass, exposed_entities),
+                require_available=False,
+            )
 
+        verify_visibility()
         try:
-            result = await recorder.get_instance(hass).async_add_executor_job(
+            result = await _recorder(hass).async_add_executor_job(
                 bounded_history,
                 hass,
                 start_time,
@@ -1239,9 +1280,12 @@ class NativeFunction(Function):
                 minimal_response,
                 no_attributes,
             )
-        except (RuntimeError, OSError) as err:
-            raise HomeAssistantError("History is temporarily unavailable") from err
+        except (RuntimeError, OSError, SQLAlchemyError) as err:
+            raise RecorderReadError(RecorderProblem.HISTORY_READ) from err
 
+        verify_visibility()
+        for entity_id in entity_ids:
+            record_history_read(entity_id)
         return result
 
     async def get_energy(
@@ -1306,31 +1350,44 @@ class NativeFunction(Function):
         # Recorder uses '<domain>:<statistic>' for integration-owned/external
         # statistic IDs. All other IDs are entity-backed and must remain inside
         # the same Assist/HA READ exposure boundary as current state/history.
-        exposed_entity_ids = _exposed_entity_ids(
-            current_native_read_entities(hass, exposed_entities)
-        )
-        unexposed = sorted(
-            {
-                statistic_id
-                for statistic_id in raw_statistic_ids
-                if not recorder.statistics.valid_statistic_id(statistic_id)
-                and statistic_id not in exposed_entity_ids
-            }
-        )
-        if unexposed:
-            raise entity_access_error(hass, unexposed)
-
         statistic_ids = set(raw_statistic_ids)
-        return await recorder.get_instance(hass).async_add_executor_job(
-            bounded_statistics,
-            hass,
-            arguments["start_time"],
-            arguments["end_time"],
-            statistic_ids,
-            arguments.get("period", "day"),
-            arguments.get("units"),
-            arguments.get("types", {"change"}),
-        )
+        entity_ids = {
+            key
+            for key in statistic_ids
+            if not recorder.statistics.valid_statistic_id(key)
+        }
+
+        def verify_visibility() -> None:
+            allowed = _exposed_entity_ids(
+                current_native_read_entities(hass, exposed_entities)
+            )
+            if hidden := entity_ids - allowed:
+                raise entity_access_error(hass, sorted(hidden))
+
+        verify_visibility()
+        measurements = function_config.get("statistics_format") == "measurements"
+        request = statistics_request(arguments, measurements=measurements)
+        try:
+            run = _recorder(hass).async_add_executor_job
+            if measurements:
+                result = await run(bounded_measurements, hass, statistic_ids, request)
+            else:
+                result = await run(
+                    bounded_statistics,
+                    hass,
+                    request.start,
+                    request.recorder_end,
+                    statistic_ids,
+                    request.period,
+                    request.units,
+                    set(request.types or ("change",)),
+                )
+        except (RuntimeError, OSError, SQLAlchemyError) as err:
+            raise RecorderReadError(RecorderProblem.STATISTICS_READ) from err
+        verify_visibility()
+        for key in entity_ids:
+            record_history_read(key)
+        return result
 
     def as_dict(self, state: State | dict[str, Any]) -> dict[str, Any]:
         if isinstance(state, State):

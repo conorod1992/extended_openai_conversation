@@ -16,6 +16,9 @@ from custom_components.extended_openai_conversation_responses import (
 from custom_components.extended_openai_conversation_responses.action_timing import (
     ActionTiming,
 )
+from custom_components.extended_openai_conversation_responses.exceptions import (
+    FunctionValidationInfrastructureError,
+)
 from custom_components.extended_openai_conversation_responses.function_call_budget import (
     FunctionCallBudget,
 )
@@ -36,17 +39,20 @@ from tests.test_function_tool_error_recovery import _call, _entity, _retain_call
 from tests.test_patterned_replay_event_loop import _first_effect
 
 
+@pytest.mark.parametrize("failure", [HomeAssistantError, OSError])
 @pytest.mark.parametrize("kind", ["single", "batch"])
 async def test_authored_schema_validation_failure_cannot_dispatch_or_leak_data(
-    hass, monkeypatch, kind
+    hass, monkeypatch, kind, failure
 ):
     """The worker itself can fail before classifying a configured input."""
     single = {"domain": "light", "service": "turn_off", "label": "private"}
     args = single if kind == "single" else {"list": [single]}
     before = deepcopy(args)
-    check = AsyncMock(side_effect=HomeAssistantError("private worker output"))
+    check = AsyncMock(side_effect=failure("private worker output"))
     monkeypatch.setattr(hass, "async_add_executor_job", check)
-    with pytest.raises(native.NativeActionInputError, match="configured native") as err:
+    with pytest.raises(
+        FunctionValidationInfrastructureError, match="configured native"
+    ) as err:
         await native.async_prepare_native_plan(
             hass,
             "execute_service_single" if kind == "single" else "execute_service",

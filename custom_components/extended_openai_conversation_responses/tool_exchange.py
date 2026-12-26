@@ -84,7 +84,11 @@ from .native_action_plan import (
 from .public_errors import sanitize_backend_error
 from .request_context import _ACTIVE_TURN
 from .request_diagnostics import record_tool_decision
-from .safety_hardening import _validate_execute_service_request
+from .safety_hardening import (
+    _normalized_statistics_arguments,
+    _validate_execute_service_request,
+)
+from .statistics_report import statistics_request
 from .timing_dispatch import (
     FUTURE_TIMING,
     TimingAccess,
@@ -762,6 +766,10 @@ async def _async_preflight_timing_call(
                         authored_spec=tool["spec"],
                         authored_arguments=arguments,
                     )
+            except FunctionValidationInfrastructureError:
+                # Local checks failed before the action could be admitted.
+                # Never turn this into a provider correction or live dispatch.
+                raise
             except HomeAssistantError as err:
                 if (
                     native_name is not None
@@ -862,6 +870,16 @@ async def _async_validate_recoverable_call(
                 raise
             arguments = await async_validate_function_arguments(
                 entity.hass, spec, adapted, distinguish_infrastructure=True
+            )
+        if (
+            function.get("type") == "native"
+            and function.get("name") == "get_statistics"
+        ):
+            # Only argument errors are correctable. Keep exposure checks, SQL,
+            # metadata and any backend exceptions behind the execution boundary.
+            statistics_request(
+                _normalized_statistics_arguments(arguments),
+                measurements=function.get("statistics_format") == "measurements",
             )
         if legacy_delay_supported:
             _, legacy_delay = split_legacy_execution_delay(spec, arguments)

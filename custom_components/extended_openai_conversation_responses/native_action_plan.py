@@ -17,6 +17,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .built_in_functions import BUILT_IN_FUNCTION_PRESETS
 from .const import DEFAULT_CONF_FUNCTION_TOOLS
+from .exceptions import FunctionValidationInfrastructureError
 from .execution_arguments import prepare_service_arguments, prepare_service_target
 from .ha_actions import (
     ActionTargetCheck,
@@ -140,9 +141,12 @@ async def _async_without_authored_inputs(
         active = await hass.async_add_executor_job(
             match_native_schema_keys, parameters, validated, queries
         )
-    except HomeAssistantError:
-        raise NativeActionInputError(
-            "Could not validate the configured native Function Tool schema"
+    except HomeAssistantError, OSError:
+        # A failed or timed-out worker never determined that the input was
+        # invalid. Asking the model to change an action could change its scope.
+        raise FunctionValidationInfrastructureError(
+            "Could not validate the configured native Function Tool schema. "
+            "Check the tool definition and system load before retrying."
         ) from None
     if active is None:
         raise NativeActionInputError(

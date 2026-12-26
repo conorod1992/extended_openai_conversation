@@ -152,8 +152,8 @@ def _validate_execute_service_request(arguments: Mapping[str, Any]) -> list[Any]
 def _normalized_statistics_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     """Prepare the period and the UTC window for Recorder statistics."""
     normalized = dict(arguments)
-    period = normalized.get("period") or "day"
-    if period not in MAX_STATISTIC_SPAN_BY_PERIOD:
+    period = normalized.get("period", "day")
+    if not isinstance(period, str) or period not in MAX_STATISTIC_SPAN_BY_PERIOD:
         raise HomeAssistantError("Unsupported statistics period")
     normalized["period"] = period
     start = _parse_datetime(normalized.get("start_time"), "start_time")

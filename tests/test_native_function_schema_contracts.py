@@ -16,6 +16,9 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_FUNCTION_TOOLS,
     DEFAULT_CONF_FUNCTION_TOOLS,
 )
+from custom_components.extended_openai_conversation_responses.exceptions import (
+    InvalidFunction,
+)
 from custom_components.extended_openai_conversation_responses.function_execution import (
     validate_function_arguments,
 )
@@ -388,6 +391,16 @@ def test_statistics_preset_matches_current_home_assistant_contract() -> None:
     tool = _preset_tool("get_statistics")
     properties = tool["spec"]["parameters"]["properties"]
 
+    assert tool["function"]["statistics_format"] == "measurements"
+    assert properties["end_mode"]["enum"] == ["exclusive", "include_period"]
+    assert "exclusive" in properties["end_time"]["description"]
+    assert "mean" in properties["types"]["description"]
+    assert properties["types"]["minItems"] == 1
+    persisted = yaml.safe_load(yaml.safe_dump([tool]))
+    migrated, changed = migrate_legacy_stock_native_function_tools(persisted)
+    assert not changed and migrated == [tool]
+    assert NativeFunction().validate_schema(migrated[0]["function"]) == tool["function"]
+    assert prepare_model_function_tools(migrated)[0] == tool
     assert tool["spec"]["strict"] is False
     assert properties["period"]["enum"] == _STATISTICS_PERIODS
     assert properties["units"]["additionalProperties"] == {"type": "string"}
@@ -408,6 +421,8 @@ def test_legacy_stock_statistics_schema_is_persistently_migrated() -> None:
     assert changed is True
     assert current["spec"]["name"] == "my_statistics"
     assert current["spec"]["description"] == "Keep my statistics wording."
+    assert current["function"] == {"type": "native", "name": "get_statistics"}
+    assert "end_mode" not in properties
     assert current["enabled"] is False
     assert current["spec"]["strict"] is False
     assert properties["period"]["enum"] == _STATISTICS_PERIODS
@@ -426,6 +441,16 @@ def test_custom_statistics_period_contract_is_not_migrated() -> None:
     assert changed is False
     assert migrated == [original]
     assert prepared == original
+
+
+def test_statistics_format_is_only_an_implementation_option_for_statistics() -> None:
+    native = NativeFunction()
+    legacy = {"type": "native", "name": "get_statistics", "statistics_format": "rows"}
+    assert native.validate_schema(legacy) == legacy
+    with pytest.raises(InvalidFunction):
+        native.validate_schema({**legacy, "name": "get_history"})
+    with pytest.raises(InvalidFunction):
+        native.validate_schema({**legacy, "statistics_format": "unknown"})
 
 
 def test_responses_keeps_nested_open_object_non_strict():

@@ -39,7 +39,7 @@ class TestNativeFunctionYaml:
                     "service_data": {
                         "entity_id": ["light.living_room"],
                         "brightness_pct": 75,
-                        "color_temp": 400,
+                        "color_temp_kelvin": 2500,
                     },
                 }
             ]
@@ -54,6 +54,8 @@ class TestNativeFunctionYaml:
         call_args = hass.services.async_call.call_args
         assert call_args[1]["domain"] == "light"
         assert call_args[1]["service"] == "turn_on"
+        assert call_args[1]["service_data"]["color_temp_kelvin"] == 2500
+        assert "color_temp" not in call_args[1]["service_data"]
 
     async def test_execute_service_with_defaults(
         self, hass, function, exposed_entities, llm_context

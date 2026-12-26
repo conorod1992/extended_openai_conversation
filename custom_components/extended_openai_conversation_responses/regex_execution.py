@@ -9,7 +9,9 @@ from functools import partial
 from itertools import pairwise
 import json
 import logging
+import os
 import re
+import selectors
 import subprocess
 import sys
 from typing import Any
@@ -44,6 +46,13 @@ from .strict_json import has_surrogate
 
 _LOGGER = logging.getLogger(__name__)
 _CONFIGURED_REGEX_TIMEOUT_SECONDS = 1.0
+_SCHEMA_STARTUP_TIMEOUT_SECONDS = 2.0
+_SELECTABLE_PIPES = os.name == "posix"
+_SCHEMA_STARTUP = """\
+import jsonschema, sys
+sys.stdout.write("!")
+sys.stdout.flush()
+"""
 _SPEECH_REGEX_WORKERS = 4
 _SPEECH_REGEX_SLOT_TIMEOUT_SECONDS = 0.1
 _SPEECH_REGEX_SLOTS: WeakValueDictionary[
@@ -64,9 +73,9 @@ class _SpeechRegexWorkerBusy(HomeAssistantError):
     """Speech replacement capacity was unavailable within its wait budget."""
 
 
-# Keep the child interpreter deliberately tiny: it imports only stdlib modules and
-# receives data over stdin. A catastrophic Python ``re`` match can therefore hold
-# only the child's GIL, and the parent can terminate the child at the deadline.
+# Only the two schema operations need jsonschema. Input arrives over stdin.
+# A slow pattern can hold only the child's GIL, and the parent can terminate
+# the child at the deadline.
 _REGEX_WORKER = r"""
 from bisect import bisect_right
 import json
@@ -337,9 +346,47 @@ def _decode_regex_worker_result(
     return result
 
 
+def _run_schema_worker(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep trusted imports separate from the deadline for untrusted schemas."""
+    encoded = json.dumps(payload).encode()
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", _SCHEMA_STARTUP + _REGEX_WORKER],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+    ) as process:
+        try:
+            assert process.stdout is not None
+            with selectors.DefaultSelector() as ready:
+                ready.register(process.stdout, selectors.EVENT_READ)
+                if not ready.select(_SCHEMA_STARTUP_TIMEOUT_SECONDS):
+                    raise HomeAssistantError("Schema worker did not start in time")
+            if process.stdout.read(1) != b"!":
+                raise HomeAssistantError("Schema worker could not start")
+            # The worker has no schema, pattern or instance before this call.
+            stdout, stderr = process.communicate(
+                encoded, timeout=_CONFIGURED_REGEX_TIMEOUT_SECONDS
+            )
+        except BaseException:
+            # The context manager closes the pipes and waits for termination.
+            process.kill()
+            raise
+    return _decode_regex_worker_result(
+        stdout.decode(errors="replace"),
+        stderr.decode(errors="replace"),
+        process.returncode,
+    )
+
+
 def _run_regex_worker(payload: dict[str, Any]) -> dict[str, Any]:
-    """Run one bounded stdlib-regex operation in an isolated child interpreter."""
+    """Run one bounded operation in an isolated child interpreter."""
     try:
+        if _SELECTABLE_PIPES and payload.get("op") in {
+            "native_schema_keys",
+            "schema_keys",
+        }:
+            return _run_schema_worker(payload)
         completed = subprocess.run(
             [sys.executable, "-I", "-c", _REGEX_WORKER],
             # ASCII JSON preserves Unicode across an isolated worker's locale.
