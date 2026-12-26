@@ -115,8 +115,7 @@ async def test_adding_second_ha_tool_only_updates_checked_references(hass, monke
     } == (await command(hass, "ha_catalog"))["saved"]
 
 
-async def test_satellite_timer_can_be_discovered_and_added(hass, monkeypatch):
-    from homeassistant.components import llm as llm_component
+async def test_satellite_timer_can_be_discovered_and_added(hass, monkeypatch, llm_component):
     from homeassistant.components.intent import llm as intent_tools, timers
     from homeassistant.helpers import entity_registry, intent
 

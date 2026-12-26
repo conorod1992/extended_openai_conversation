@@ -72,6 +72,28 @@ both. Release certification requires successful amd64 and ARM64 jobs plus their
 separate exact-source evidence artifacts on the certified source SHA, so a recent run on
 another commit or only one architecture cannot certify a release.
 
+## Checking Home Assistant changes
+
+The stable and development checks exercise three boundaries that a successful
+startup alone cannot verify. Keep the following probes when changing HA fixtures.
+
+- Read a synthetic Energy 1.5 file through HA's Energy manager. Check the
+  migrated file and the owner, restricted and guest results separately. An
+  empty result can mean that the reader no longer recognises the layout.
+- Check both immediate Store overrides on disk after each write. HA can
+  return a pending value on a subsequent load. For release testing also add
+  a Memory and a Request Rule through management, stop HA and check them
+  again on a fresh process. Try both orders of updating HA and EOAI.
+- Interrupt a Responses stream between a completed call and the terminal
+  event. Check the next SDK request in the same conversation. Core can
+  queue deltas, so only check retained history after the consumer settles.
+  A retained call needs its matching result. Discard incomplete provider
+  identifiers and verify that no service ran for an unfinished round.
+
+The fast development selection in `ci/run_ha_dev_compat_tests.sh` includes the
+file and replay probes. Keep the release and HA upgrade workflows as separate
+checks of populated installations.
+
 # Performance regression contracts
 
 The browser suite checks Overview, configuration load, and save with 1 and 50

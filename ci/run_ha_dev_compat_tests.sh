@@ -2,6 +2,12 @@
 set -euo pipefail
 
 TEST_PATHS=(
+  tests/test_audit_provider_replay_history.py
+  tests/test_responses_history_coherence.py
+  tests_real_ha/test_provider_wire_e2e.py::test_interrupted_response_next_request
+  tests_real_ha/test_provider_wire_e2e.py::test_completed_error_never_publishes_output
+  tests_real_ha/test_fixture_store_isolation.py::test_immediate_eoai_saves_reach_disk
+  tests_real_ha/test_native_recorder_acceptance.py::test_energy_filters_real_assist_read_and_guest_boundaries
   tests_real_ha/test_provider_boundary_contracts.py::test_replay_rejection_leaves_next_turn_provider_history_complete
   tests/test_conversation_archive.py
   tests/test_memory.py

@@ -13,6 +13,7 @@ from custom_components.extended_openai_conversation_responses.const import DOMAI
 from custom_components.extended_openai_conversation_responses.strict_store import (
     PropagatingWriteStore,
 )
+from custom_components.extended_openai_conversation_responses.usage import _UsageStore
 from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
 from tests.ha_store_test_helpers import (
@@ -21,6 +22,24 @@ from tests.ha_store_test_helpers import (
 )
 from tests_real_ha.native_storage import hass_storage  # noqa: F401
 from tests_stress.test_os_storage_faults import real_store_io  # noqa: F401
+
+
+@pytest.mark.parametrize("kind", [PropagatingWriteStore, _UsageStore])
+@pytest.mark.usefixtures("real_store_io")
+async def test_immediate_eoai_saves_reach_disk(hass, tmp_path, kind):
+    """Cover both write callback overrides, including the agent maintenance gate."""
+    key = f"immediate-{kind.__name__}"
+    store = kind(hass, 1, key).bind_agent("test-entry", "test-agent")
+    path = tmp_path / ".storage" / key
+    for generation in (1, 2):
+        data = {"generation": generation}
+        await store.async_save(data)
+        assert (
+            json.loads(await hass.async_add_executor_job(path.read_bytes))["data"]
+            == data
+        )
+        invalidate_store_cache(store)
+        assert await kind(hass, 1, key).async_load() == data
 
 
 @pytest.mark.usefixtures("real_store_io")

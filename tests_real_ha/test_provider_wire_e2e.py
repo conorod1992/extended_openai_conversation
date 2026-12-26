@@ -226,10 +226,154 @@ def _responses_sse_text(text: str) -> bytes:
     return "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
 
 
+async def _replay_turn(hass, agent, conversation_id, text):
+    """Keep the caller's conversation ID even when older Core drops generated IDs."""
+    return await conversation.async_converse(
+        hass=hass,
+        text=text,
+        conversation_id=conversation_id,
+        context=Context(),
+        language="en",
+        agent_id=agent.entry.entry_id,
+    )
+
+
+def _interrupted_output():
+    return [
+        {
+            "type": "reasoning",
+            "id": "rs_partial",
+            "summary": [],
+            "encrypted_content": "unfinished-secret",
+        },
+        {
+            "type": "function_call",
+            "id": "fc_partial",
+            "call_id": _TOOL_CALL_ID,
+            "name": "execute_services",
+            "arguments": json.dumps(_TOOL_ARGUMENTS),
+            "status": "completed",
+        },
+        {**_response_text_item("Discard this partial answer"), "status": "in_progress"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "interrupt", ["eof", "cancel_before_call", "cancel_after_call"]
+)
+async def test_interrupted_response_next_request(hass, monkeypatch, interrupt):
+    """The actual next SDK request must be clean even when Core queues deltas."""
+    agent = await _agent(hass, API_MODE_RESPONSES)
+    effects = await _prepare_service(hass)
+    events = [
+        {
+            "type": "response.output_item.added"
+            if index == 2
+            else "response.output_item.done",
+            "output_index": index,
+            "item": item,
+            "sequence_number": index,
+        }
+        for index, item in enumerate(_interrupted_output())
+    ]
+    if interrupt == "cancel_before_call":
+        events = events[:1]
+    packet = "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+    blocked = asyncio.Event()
+
+    class PausedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield packet
+            blocked.set()
+            await asyncio.Event().wait()
+
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            packet if interrupt == "eof" else PausedStream(),
+            _responses_sse_text("Recovered."),
+        ],
+    )
+    conversation_id = uuid4().hex
+
+    request_turn = _replay_turn(hass, agent, conversation_id, "Turn off the light")
+    if interrupt == "eof":
+        result = await request_turn
+        assert result.response.error_code
+        assert result.conversation_id == conversation_id
+    else:
+        task = asyncio.create_task(request_turn)
+        try:
+            await asyncio.wait_for(blocked.wait(), 10)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    answer = await _replay_turn(hass, agent, conversation_id, "What happened?")
+    assert answer.conversation_id == conversation_id
+    assert _speech(answer) == "Recovered."
+    assert len(wire.requests) == 2
+    body = wire.requests[-1]["body"]["input"]
+    for forbidden in (
+        "unfinished-secret",
+        "rs_partial",
+        "fc_partial",
+        "Discard this partial answer",
+    ):
+        assert forbidden not in json.dumps(body)
+    parts = [item for item in body if item.get("call_id") == _TOOL_CALL_ID]
+    # Cancellation can land before Core publishes the queued call. If it did
+    # publish one, a matching error result is required for subsequent replay.
+    if parts or interrupt == "eof":
+        assert interrupt != "cancel_before_call"
+        assert [item["type"] for item in parts] == [
+            "function_call",
+            "function_call_output",
+        ]
+        assert json.loads(parts[1]["output"])["result"]["status"] == "error"
+    assert not effects
+
+
+async def test_completed_error_never_publishes_output(hass, monkeypatch):
+    """Even a complete-looking reply must fail before its tool call is executed."""
+    agent = await _agent(hass, API_MODE_RESPONSES)
+    effects = await _prepare_service(hass)
+    capabilities = request.request_model_capabilities
+    monkeypatch.setattr(
+        request,
+        "request_model_capabilities",
+        lambda *a, **kw: {**capabilities(*a, **kw), "streaming": False},
+    )
+    broken = _response_object(
+        "resp-broken",
+        _interrupted_output()[:2] + [_response_text_item("False success")],
+    )
+    broken["error"] = {"code": "server_error", "message": "Synthetic failure"}
+    recovered = _response_object("resp-recovered", [_response_text_item("Recovered.")])
+    wire = _install_wire(monkeypatch, agent, [(200, broken), (200, recovered)])
+    conversation_id = uuid4().hex
+    failed = await _replay_turn(hass, agent, conversation_id, "Turn off the light")
+    assert failed.response.error_code
+    assert failed.conversation_id == conversation_id
+    assert "False success" not in str(failed.response.as_dict())
+    answer = await _replay_turn(hass, agent, conversation_id, "What happened?")
+    assert _speech(answer) == "Recovered."
+    assert answer.conversation_id == conversation_id
+    assert len(wire.requests) == 2
+    assert not wire.requests[0]["body"].get("stream")
+    replay = json.dumps(wire.requests[1]["body"]["input"])
+    for forbidden in ("False success", "unfinished-secret", _TOOL_CALL_ID):
+        assert forbidden not in replay
+    assert not effects
+
+
 class _ScriptedWire:
     """Intercept only the SDK's outbound HTTP call and return wire-format replies."""
 
-    def __init__(self, replies: list[bytes | tuple[int, dict[str, Any]]]) -> None:
+    def __init__(
+        self, replies: list[bytes | httpx.AsyncByteStream | tuple[int, dict[str, Any]]]
+    ) -> None:
         self._replies = list(replies)
         self.requests: list[dict[str, Any]] = []
 
@@ -253,8 +397,8 @@ class _ScriptedWire:
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
-            content=reply,
             request=request,
+            **({"stream": reply} if isinstance(reply, httpx.AsyncByteStream) else {"content": reply}),
         )
 
 

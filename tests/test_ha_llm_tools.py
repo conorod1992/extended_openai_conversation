@@ -74,14 +74,6 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
 
-@pytest.fixture
-def llm_component():
-    """Only platform tests require Core's newer LLM component."""
-    from homeassistant.components import llm as component
-
-    return component
-
-
 class Echo(llm.Tool):
     name = "echo"
     # HA dev now requires the providing integration to identify its tools.
@@ -157,6 +149,11 @@ def group(tool):
 
 
 def register(hass, api):
+    # Before 2026.8 the helper creates Assist on first use, even on a test
+    # double without a loaded entity registry. Start the unit registry with
+    # only the APIs each scenario explicitly registers, as on current Core.
+    if not hasattr(llm, "APIS_CACHE"):
+        hass.data.setdefault("llm", {})
     llm.async_register_api(hass, api)
     return api
 
@@ -946,12 +943,9 @@ async def test_discovery_without_component_module_still_supports_custom_api(
             raise ModuleNotFoundError("component unavailable", name=name)
         return real_import(name, package)
 
-    async def executor_job(function, *args):
-        return await asyncio.to_thread(function, *args)
-
-    hass.loop = asyncio.get_running_loop()
-    hass.async_add_import_executor_job = AsyncMock(side_effect=executor_job)
-    monkeypatch.delitem(sys.modules, module_name)
+    # Use the shared hass fixture's cold import path, even when Core has no
+    # component of this name or no earlier test imported it.
+    monkeypatch.delitem(sys.modules, module_name, raising=False)
     monkeypatch.setattr(importlib, "import_module", import_without_component_llm)
 
     snapshot = await ha_llm_tools.async_discover(hass, context())

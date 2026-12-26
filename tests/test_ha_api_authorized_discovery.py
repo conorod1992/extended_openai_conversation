@@ -8,7 +8,6 @@ import pytest
 from custom_components.extended_openai_conversation_responses.ha_llm_tools import (
     async_discover,
 )
-from homeassistant.components import llm as llm_component
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import llm
 from tests.test_ha_llm_tools import TestAPI, context, register
@@ -41,7 +40,7 @@ async def test_public_authorization_denial_never_calls_api_implementation(
 
 
 async def test_platform_attribution_cannot_bypass_an_api_authorization_gate(
-    hass, monkeypatch
+    hass, monkeypatch, llm_component
 ):
     api = register(hass, llm_component.AssistAPI(hass))
     monkeypatch.setattr(type(api), "requires_admin", True, raising=False)

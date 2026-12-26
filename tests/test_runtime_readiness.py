@@ -1155,6 +1155,9 @@ async def test_shared_provider_restore_checks_sibling_ha_capacity_before_journal
     tx = RestoreHarness(monkeypatch)
     monkeypatch.setattr(restore_recovery, "_async_construct_provider_client", AsyncMock(return_value=object()))
     tx.hass.config = SimpleNamespace(language="en")
+    # This separate restore double also exercises a cold Core module lookup.
+    tx.hass.loop = hass.loop
+    tx.hass.async_add_import_executor_job = hass.async_add_import_executor_job
     target_config = _options()
     tx.subentry.data = deepcopy(target_config)
     tx.entry.state = ConfigEntryState.NOT_LOADED

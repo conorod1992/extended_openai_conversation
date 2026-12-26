@@ -476,6 +476,8 @@ jobs:
             tests_real_ha/test_persisted_startup_migration.py \
             tests_real_ha/test_broadcast_registry_targets.py \
             tests_real_ha/test_provider_wire_e2e.py \
+            tests_real_ha/test_fixture_store_isolation.py::test_immediate_eoai_saves_reach_disk \
+            tests_real_ha/test_native_recorder_acceptance.py::test_energy_filters_real_assist_read_and_guest_boundaries \
             tests_real_ha/test_scheduled_action_authorization_races.py \
             tests_real_ha/test_startup_provider_outage.py \
             tests_real_ha/test_config_flow.py \

@@ -60,6 +60,18 @@ if "result" in signature(conversation.ToolResultContent).parameters:
 
 
 @pytest.fixture
+def llm_component():
+    """Only platform tests require the LLM integration introduced in Core 2026.8."""
+    from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
+
+    if (MAJOR_VERSION, MINOR_VERSION) < (2026, 8):
+        pytest.skip("This HA release provides LLM helpers without platform discovery")
+    from homeassistant.components import llm as component
+
+    return component
+
+
+@pytest.fixture
 def hass(tmp_path: Path, monkeypatch) -> Iterator[MagicMock]:
     """Mock Home Assistant instance."""
     hass = MagicMock()
@@ -105,6 +117,11 @@ def hass(tmp_path: Path, monkeypatch) -> Iterator[MagicMock]:
         return func(*args)
 
     hass.async_add_executor_job = AsyncMock(side_effect=run_executor_job)
+    # Core only awaits the import executor on a cold lookup. A plain MagicMock
+    # hides this path when an earlier test already imported the integration.
+    # Concurrent requests also share the future created by Core's import cache.
+    hass.async_add_import_executor_job = asyncio.to_thread
+    hass.loop.create_future = lambda: asyncio.get_running_loop().create_future()
 
     # Set hass in thread-local storage for cv.template validation
     cv._hass.hass = hass
