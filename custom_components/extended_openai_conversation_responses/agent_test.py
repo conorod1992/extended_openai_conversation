@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .agent_config import (
+    AgentConfigError,
     configured_function_tools_from_data,
     normalized_function_call_budget,
     parse_configured_function_tools,
@@ -101,7 +102,15 @@ class TestCheck:
     name: str
     status: str
     message: str
-    recovery_setting: Literal["azure_model", "max_tokens"] | None = None
+    recovery_setting: (
+        Literal[
+            "azure_model",
+            "max_tokens",
+            "provider_timeout",
+            "satellite_provider_timeout",
+        ]
+        | None
+    ) = None
 
 
 @dataclass(slots=True)
@@ -264,6 +273,11 @@ async def async_test_agent(
                 str(err),
                 recovery_setting="max_tokens"
                 if isinstance(err.__cause__, OutputTokenLimitError)
+                else "provider_timeout"
+                if isinstance(err, AgentConfigError) and err.field == "provider_timeout"
+                else "satellite_provider_timeout"
+                if isinstance(err, AgentConfigError)
+                and err.field == "satellite_provider_timeout"
                 else None,
             )
         )

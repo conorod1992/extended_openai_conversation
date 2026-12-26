@@ -34,6 +34,7 @@ from .context import replace_chat_log_content
 from .delayed_tools import _delay_as_timedelta
 from .exceptions import (
     EffectOutcomeUnknown,
+    EffectReplayBlocked,
     FunctionNotFound,
     FunctionValidationInfrastructureError,
 )
@@ -1246,9 +1247,9 @@ async def async_execute_tool_exchange(
         )
         raise
     if repeated:
-        error = HomeAssistantError(
-            "Provider repeated a tool call whose prior result was not acknowledged. "
-            "Start a new conversation, or complete a turn without this tool before retrying"
+        error = EffectReplayBlocked(
+            "I blocked a similar request because its prior result was not acknowledged. "
+            "Check the result before repeating the command."
         )
         append_unresolved_tool_results(
             chat_log, entity.entity_id, pending_tool_calls, error=error

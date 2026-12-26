@@ -3,6 +3,21 @@ import {createBackupTransferBackend} from "/tests_browser/backup-transfer-harnes
 import {createStateBackend} from "/tests_browser/harness-state.mjs";
 
 const params = new URLSearchParams(location.search);
+// The default HA theme values used by the EOAI text and surface tokens.
+// https://github.com/home-assistant/frontend/blob/dev/src/resources/theme/color/color.globals.ts
+const fixtureThemes = {
+  light:["#212121","#727272","#fafafa","#e5e5e5","#fff","rgb(0 0 0 / 12%)"],
+  dark:["#e1e1e1","#9b9b9b","#111","#282828","#1c1c1c","rgb(225 225 225 / 12%)"],
+};
+
+const fixtureTheme = params.get("theme");
+if (Object.hasOwn(fixtureThemes, fixtureTheme)) {
+  const root = document.documentElement;
+  const names = ["primary-text", "secondary-text", "primary-background", "secondary-background", "card-background", "divider"];
+  root.style.colorScheme = fixtureTheme;
+  names.forEach((name, index) => root.style.setProperty("--" + name + "-color", fixtureThemes[fixtureTheme][index]));
+  root.style.setProperty("--primary-color", "#009ac7");
+}
 const route = params.get("route") || (location.pathname.startsWith("/extended-openai/") ? location.pathname.slice("/extended-openai/".length) : "guide");
 const isAdmin = params.get("admin") !== "0";
 let failCatalogueOnce = params.get("fail_catalogue_once") === "1";

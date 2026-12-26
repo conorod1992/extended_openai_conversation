@@ -38,8 +38,10 @@ from custom_components.extended_openai_conversation_responses.tool_replay_guard 
     effect_signature,
     remember_unacknowledged_calls,
     replay_safety,
+    turn_action_receipt,
     async_was_unacknowledged_equivalent,
 )
+from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_function_tool_error_recovery import _call, _chat_log, _retain_calls
 from tests.test_review_replay_execution import (
@@ -386,6 +388,67 @@ async def test_internal_persistence_does_not_settle_enclosing_effect():
         )
         assert outer.outcome == "uncertain"
     assert len(entity._execution_effect_receipts[id(call)]) == 1
+
+
+@pytest.mark.parametrize(
+    ("effects", "expected", "specific"),
+    [
+        ([], "", False),
+        (["rejected"], "", False),
+        (["completed"], "Home Assistant accepted the command.", False),
+        (["completed"] * 2, "Home Assistant accepted 2 commands.", False),
+        (["uncertain"], "The command may have run.", False),
+        (["uncertain"] * 2, "I couldn't confirm 2 commands.", False),
+        (["other"], "An action may have run.", False),
+        (
+            ["completed", "other", "uncertain", "rejected"],
+            "Home Assistant accepted the command. I couldn't confirm whether another command ran. Another action may have run.",
+            False,
+        ),
+        (["completed", "uncertain"], "Home Assistant accepted the command.", True),
+        (["uncertain"], "", True),
+    ],
+)
+def test_turn_action_receipt_uses_only_owned_new_occurrences(effects, expected, specific):
+    """Neither shared call IDs nor prior successes prove a current command ran."""
+    active, alias, prior, read_only, copied = [
+        _call("same", "execute_services") for _ in range(5)
+    ]
+
+    def assistant(*calls):
+        return conversation.AssistantContent(agent_id="a", tool_calls=list(calls))
+
+    old = assistant(prior)
+    log = SimpleNamespace(
+        content=[
+            old,
+            conversation.UserContent(content="success"),
+            assistant(),
+            assistant(active, alias, read_only, copied),
+        ]
+    )
+    owned = [
+        receipts.EffectReceipt(
+            "turn", ordinal, (), "rest" if effect == "other" else "ha_service",
+            "private", "completed" if effect == "other" else effect,
+        )
+        for ordinal, effect in enumerate(effects)
+    ]
+    ignore = [receipts.EffectReceipt("ignore", 0, (), "ha_service", "private", "completed")]
+    entity = SimpleNamespace(
+        _dispatched_tool_inputs={
+            id(call): call for call in (active, alias, prior, read_only)
+        } | {id(copied): active},
+        _read_only_tool_inputs={id(read_only): read_only},
+        _execution_effect_receipts={
+            id(active): owned, id(alias): deepcopy(owned), id(prior): ignore,
+            id(copied): ignore, id(read_only): ignore,
+        },
+    )
+    message = turn_action_receipt(entity, log, {id(old)}, uncertainty_reported=specific)
+    if expected and not specific:
+        expected += " Check the result before repeating the request."
+    assert message == expected
 
 
 def test_prepared_identity_supports_typed_mapping_keys_without_mutation():

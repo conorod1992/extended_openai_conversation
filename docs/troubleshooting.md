@@ -47,6 +47,19 @@ connection** tells you that the old connection failed. The replacement may work.
 If the request involved an action, check what happened before repeating it.
 The action may have run before the assistant lost the provider's reply.
 
+“Home Assistant accepted the command” means a service handler returned
+successfully. Check the device or the automation trace for the actual result.
+For a batch, the assistant can report how many commands Home Assistant
+accepted and how many it could not confirm. A generic error alone does not
+prove that no action took place.
+
+If a similar request is blocked because the provider never acknowledged
+an earlier result, verify the state first. A fresh conversation or restart
+can lose the protection against repeating a toggle, notification or script.
+
+- **Model reply timed out** — Check provider health and the [reply limits](configuration.md#reply-limits).
+  Check the satellite setting if Home Assistant supplied a satellite ID.
+
 - **Connection lost or service unavailable** — Check the network and provider
   status. Once service returns, use **Test agent** to check the connection.
 - **Rate limit** — Wait for the limit to clear. For a **quota or billing

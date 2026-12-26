@@ -212,6 +212,8 @@ async def _browser_candidate_phase(hass: Any, config_dir: Path) -> None:
     assert current.subentry_id == state["subentry_id"]
     assert current.title == _SAVED_TITLE
     assert current.data[const.CONF_CHAT_MODEL] == model
+    assert current.data[const.CONF_PROVIDER_TIMEOUT] == 214
+    assert current.data[const.CONF_SATELLITE_PROVIDER_TIMEOUT] == 49
 
     state["browser_saved_title"] = current.title
     state["browser_saved_model"] = model
@@ -239,6 +241,8 @@ async def _browser_restart_phase(hass: Any, config_dir: Path) -> None:
     assert subentry.subentry_id == state["subentry_id"]
     assert subentry.title == state["browser_saved_title"] == _SAVED_TITLE
     assert subentry.data[const.CONF_CHAT_MODEL] == state["browser_saved_model"]
+    assert subentry.data[const.CONF_PROVIDER_TIMEOUT] == 214
+    assert subentry.data[const.CONF_SATELLITE_PROVIDER_TIMEOUT] == 49
 
     await exercise_public_conversation(
         hass, entry.entry_id, "Browser-upgraded state survived a cold restart."
@@ -270,7 +274,9 @@ async def _child_main() -> None:
 
 
 def test_published_release_upgrade_is_visible_and_editable_in_candidate_browser(
+    socket_enabled,
     tmp_path: Path,
+    unused_tcp_port: int,
 ) -> None:
     """The candidate UI must render, edit, and persist release-created state."""
     from_component = Path(os.environ["UPGRADE_FROM_COMPONENT_DIR"]).resolve()
@@ -290,7 +296,8 @@ def test_published_release_upgrade_is_visible_and_editable_in_candidate_browser(
     config_dir = tmp_path / "ha-config"
     config_dir.mkdir()
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Browser Release Upgrade Acceptance\n",
+        "homeassistant:\n  name: Browser Release Upgrade Acceptance\n"
+        f"http:\n  server_host: 127.0.0.1\n  server_port: {unused_tcp_port}\n",
         encoding="utf-8",
     )
 

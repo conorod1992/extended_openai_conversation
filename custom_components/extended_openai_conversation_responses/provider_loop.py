@@ -2,12 +2,79 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+
 from homeassistant.exceptions import HomeAssistantError
+
+from .const import (
+    CONF_PROVIDER_TIMEOUT,
+    CONF_SATELLITE_PROVIDER_TIMEOUT,
+    DEFAULT_AI_TASK_PROVIDER_TIMEOUT,
+    DEFAULT_PROVIDER_TIMEOUT,
+    DEFAULT_SATELLITE_PROVIDER_TIMEOUT,
+)
+from .provider_errors import ProviderDeadlineExceeded
+from .request_origin import get_request_satellite
 
 # Ordinary model-requested functions are already constrained independently by the
 # configured per-conversation execution budget. This is deliberately a separate,
 # larger emergency ceiling for pathological/non-compliant provider loops.
 MAX_PROVIDER_REQUESTS = 64
+
+
+def reply_timeout(options: Mapping[str, Any], purpose: str) -> int:
+    """Choose one budget using the trusted HA origin, never provider input."""
+    from .agent_config import normalized_provider_timeout
+
+    if purpose == "ai_task":
+        return normalized_provider_timeout(
+            options, CONF_PROVIDER_TIMEOUT, DEFAULT_AI_TASK_PROVIDER_TIMEOUT
+        )
+    if get_request_satellite():
+        return normalized_provider_timeout(
+            options, CONF_SATELLITE_PROVIDER_TIMEOUT, DEFAULT_SATELLITE_PROVIDER_TIMEOUT
+        )
+    return normalized_provider_timeout(
+        options, CONF_PROVIDER_TIMEOUT, DEFAULT_PROVIDER_TIMEOUT
+    )
+
+
+class ProviderDeadline:
+    """Charge elapsed time across rounds. Cancel only waits for model output."""
+
+    def __init__(self, options: Mapping[str, Any], purpose: str) -> None:
+        self._end = asyncio.get_running_loop().time() + reply_timeout(options, purpose)
+
+    def remaining(self) -> float:
+        """Check synchronously too, including after non-yielding SDK callbacks."""
+        seconds = self._end - asyncio.get_running_loop().time()
+        if seconds <= 0:
+            raise ProviderDeadlineExceeded("The model reply timed out.")
+        return seconds
+
+    def http_timeout(self) -> httpx.Timeout:
+        """Cap every HTTP phase without changing HA's shared client."""
+        remaining = self.remaining()
+        return httpx.Timeout(remaining, connect=min(remaining, 5))
+
+    @asynccontextmanager
+    async def limit(self) -> AsyncIterator[None]:
+        """Share an absolute limit and preserve unrelated cancellation/errors."""
+        self.remaining()
+        timer = asyncio.timeout_at(self._end)
+        try:
+            async with timer:
+                yield
+                self.remaining()
+        except TimeoutError as err:
+            if not timer.expired():
+                raise
+            raise ProviderDeadlineExceeded("The model reply timed out.") from err
 
 
 def assert_provider_loop_completed(chat_log: object, request_limit: int) -> None:

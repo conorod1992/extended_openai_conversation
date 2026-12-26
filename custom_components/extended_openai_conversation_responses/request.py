@@ -665,6 +665,7 @@ def build_provider_request_snapshot(
         legacy_processing_tier_was_omitted,
         normalize_agent_numeric_values,
         normalized_agent_integer,
+        validate_provider_timeouts,
     )
 
     # Decode legacy scalar representations without materializing defaults or
@@ -672,6 +673,7 @@ def build_provider_request_snapshot(
     # the provider as numbers while omitted/unsupported settings stay omitted.
     options = dict(options)
     normalize_agent_numeric_values(options)
+    validate_provider_timeouts(options)
     model = str(options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL))
     if not model.strip():
         raise BasicProviderSettingError("A model or deployment name is required")

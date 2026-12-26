@@ -72,7 +72,11 @@
                         "name": "[%key:common::config_flow::data::name%]",
                         "chat_model": "Model",
                         "max_tokens": "Maximum tokens to return in response",
+                        "provider_timeout": "Limit czasu odpowiedzi na zadanie",
                         "advanced_options": "Advanced options"
+                    },
+                    "data_description": {
+                        "provider_timeout": "Ustaw łącznie od 5 do 3600 sekund na odpowiedzi modelu i użycie narzędzi. Home Assistant może wcześniej zakończyć oczekiwanie. Rozpoczęte polecenia mogą zostać wykonane do końca."
                     }
                 },
                 "advanced": {

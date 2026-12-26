@@ -407,10 +407,11 @@ async def test_failed_tool_result_remains_ambiguous_with_fresh_call_id(monkeypat
     remember_unacknowledged_calls(entity, log, set())
     retry = _call("fresh-provider-id")
     assert await async_was_unacknowledged_equivalent(entity, log, retry)
-    with pytest.raises(HomeAssistantError, match="Start a new conversation"):
+    with pytest.raises(HomeAssistantError, match="Check the result") as blocked:
         await tool_exchange.async_execute_tool_exchange(
             entity, log, [retry], [_tool()], FunctionCallBudget(2), None, []
         )
+    assert "new conversation" not in str(blocked.value)
     execute.assert_not_awaited()
     fresh = FakeChatLog()
     fresh.conversation_id = "fresh"

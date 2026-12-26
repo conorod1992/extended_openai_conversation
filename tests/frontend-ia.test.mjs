@@ -57,6 +57,8 @@ for (const query of ["archive", "memory", "timeout", "model", "Guest Mode", "voi
   assert.ok(searchSettings(query).length, `global settings search should find ${query}`);
 }
 assert.equal(searchSettings("conversation timeout")[0].configKey, "conversation_timeout_minutes");
+assert.equal(searchSettings("model reply limit")[0].configKey, "provider_timeout");
+assert.equal(searchSettings("satellite timeout")[0].configKey, "satellite_provider_timeout");
 assert.equal(searchSettings("response creativity")[0].configKey, "temperature");
 assert.equal(searchSettings("web search detail")[0].configKey, "web_search_context");
 assert.equal(searchSettings("backup")[0].section, "backup-restore");

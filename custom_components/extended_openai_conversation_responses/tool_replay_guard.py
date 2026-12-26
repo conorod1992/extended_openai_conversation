@@ -309,9 +309,8 @@ def check_effect_replay(entity: Any, signature: str) -> None:
         or _replay_history_incomplete(entity, scope.conversation_id)
     ):
         raise EffectReplayBlocked(
-            "A prior effect was not acknowledged, so this operation cannot safely "
-            "proceed during provider recovery. Complete a turn without effects "
-            "before retrying, or start a new conversation"
+            "I blocked a similar action because its prior result was not acknowledged. "
+            "Check the result before repeating the command."
         )
 
 
@@ -565,6 +564,71 @@ def _needs_tool_wide_guard(entity: Any, call: llm.ToolInput) -> bool:
         and (item.kind not in _PRECISE_EFFECT_KINDS or item.signature == "*")
         for item in receipts
     )
+
+
+def turn_action_receipt(
+    entity: Any,
+    chat_log: conversation.ChatLog,
+    existing_content_ids: set[int],
+    *,
+    uncertainty_reported: bool = False,
+) -> str:
+    """Report only this turn's owned effects, without arguments or device details.
+
+    A model can repeat an ID or invent a successful result. Require the exact
+    dispatched input and count trusted occurrences once across validated aliases.
+    A returned service handler establishes acceptance, never physical state.
+    """
+    dispatched = getattr(entity, "_dispatched_tool_inputs", {})
+    read_only = getattr(entity, "_read_only_tool_inputs", {})
+    ledger = getattr(entity, "_execution_effect_receipts", {})
+    accepted: set[tuple[str, int]] = set()
+    uncertain: set[tuple[str, int]] = set()
+    other = False
+    for content in chat_log.content:
+        if id(content) in existing_content_ids or not isinstance(
+            content, conversation.AssistantContent
+        ):
+            continue
+        for call in content.tool_calls or ():
+            key = id(call)
+            if dispatched.get(key) is not call or read_only.get(key) is call:
+                continue
+            for receipt in ledger.get(key, ()):
+                if receipt.outcome == "rejected":
+                    continue
+                if receipt.kind != "ha_service":
+                    # Completion of a custom tool does not prove its business result.
+                    other = True
+                    continue
+                group = accepted if receipt.outcome == "completed" else uncertain
+                group.add((receipt.invocation_id, receipt.ordinal))
+    parts = []
+    if accepted:
+        parts.append(
+            "Home Assistant accepted the command."
+            if len(accepted) == 1
+            else f"Home Assistant accepted {len(accepted)} commands."
+        )
+    # An execution error may already include specific recovery instructions.
+    # Keep that detail and add only separately confirmed commands.
+    if uncertainty_reported:
+        return " ".join(parts)
+    if uncertain:
+        parts.append(
+            "I couldn't confirm whether another command ran."
+            if accepted and len(uncertain) == 1
+            else "The command may have run."
+            if len(uncertain) == 1
+            else f"I couldn't confirm {len(uncertain)} commands."
+        )
+    if other:
+        parts.append(
+            "Another action may have run." if parts else "An action may have run."
+        )
+    if parts:
+        parts.append("Check the result before repeating the request.")
+    return " ".join(parts)
 
 
 def remember_unacknowledged_calls(

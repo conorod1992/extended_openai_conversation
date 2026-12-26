@@ -9,6 +9,8 @@ export const SETTINGS_INDEX = [
   ...settingsFor("assistant", "basics", [
     ["Assistant name", "Name shown for this assistant.", "agent name title basics general", "__title", {format:"text"}],
     ["Maximum response length", "Maximum tokens the model may use in one response.", "tokens max output response length", "max_tokens", {suffix:" tokens"}],
+    ["Model reply limit (seconds)", "Default time for the model to reply.", "wait timeout", "provider_timeout", {suffix:" seconds"}],
+    ["Satellite reply limit (seconds)", "Time for a reply on an identified Assist satellite.", "voice timeout", "satellite_provider_timeout", {suffix:" seconds"}],
     ["Maximum tool calls per request", "Limits tool calls within each request (conversation turn); resets on the next turn.", "function tools calls budget conversation", "max_function_calls_per_conversation"],
     ["Correct safe tool-call errors automatically", "Lets the assistant correct and retry safe tool-call mistakes when no action could already have started.", "tool function error recovery retry safe", "function_tool_error_recovery", {format:"boolean"}],
     ["Enable camera inspection", "Allows the assistant to send a still from a camera exposed to Assist to OpenAI.", "camera inspection still snapshot parcel door vision assist", "camera_inspection", {format:"boolean"}],
@@ -53,6 +55,7 @@ export const SETTINGS_INDEX = [
     ["Listen for a follow-up", "Whether Home Assistant keeps listening after a response.", "continue conversation follow up voice", "continue_conversation"],
     ["Clean responses for speech", "Cleans text before it is spoken while keeping the original response.", "speech tts post-processing", "speech_processing_enabled", {format:"boolean"}],
     ["Remove Markdown links and formatting", "Prevents Markdown formatting from being spoken.", "speech markdown links formatting tts", "speech_strip_markdown", {format:"boolean"}],
+    ["Skip crossed-out words", "Omit short crossed-out phrases during Markdown cleanup.", "speech strikethrough corrections", "speech_skip_struck", {format:"boolean"}],
     ["Remove bare URLs", "Prevents raw web addresses from being spoken.", "speech urls web addresses tts", "speech_strip_urls", {format:"boolean"}],
     ["Custom speech replacements", "Completed-response replacement rules used for spoken output only.", "speech regex custom replacements rules", "speech_regex_replacements", {target:"regex-rules", format:"count", singular:"rule", plural:"rules"}],
   ]),

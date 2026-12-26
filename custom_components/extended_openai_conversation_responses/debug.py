@@ -45,8 +45,13 @@ from .provider_errors import (
     redacted_connection_failure,
     responses_incomplete_reason,
 )
+from .provider_loop import ProviderDeadline
 from .provider_output_budget import MAX_OUTPUT_ITEMS, MAX_OUTPUT_NODES
-from .provider_transport_logging import protect_provider_transport_logging
+from .provider_transport_logging import (
+    TransportMeasurements,
+    protect_provider_transport_logging,
+    transport_measurements,
+)
 from .request_diagnostics import (
     _MODEL_API_SURFACES,
     ModelCacheMeasurements,
@@ -694,6 +699,9 @@ class DebugProviderRequest:
     stream_open_ms: int | None = None
     dispatch_offset_ms: int | None = None
     diagnostic_preparation_ms: int | None = None
+    sdk_submissions: int | None = None
+    remaining_reply_ms: int | None = None
+    after_tool: bool = False
     response_received_ms: int | None = None
     response_consumed_ms: int | None = None
     response_validated_ms: int | None = None
@@ -1828,8 +1836,12 @@ class DebugProviderAttempt:
         *,
         purpose: str | None = None,
         prompt_lengths: tuple[int, int] | None = None,
+        deadline: ProviderDeadline | None = None,
+        after_tool: bool = False,
     ) -> None:
         self.request: DebugProviderRequest | None = None
+        self.deadline = deadline
+        self.after_tool = after_tool
         self.purpose = purpose
         self.prompt_lengths = prompt_lengths
         self.raw_embedding_usage: Any = None
@@ -1843,9 +1855,13 @@ class DebugProviderAttempt:
     ) -> Any:
         token = _ACTIVE_DEBUG_ATTEMPT.set(self)
         self.camera = camera
+        measurements = TransportMeasurements()
         try:
-            return await endpoint.create(**kwargs)
+            with transport_measurements.set(measurements):
+                return await endpoint.create(**kwargs)
         finally:
+            if self.request is not None:
+                self.request.sdk_submissions = measurements.submissions
             self.camera = None
             _ACTIVE_DEBUG_ATTEMPT.reset(token)
 
@@ -2098,6 +2114,12 @@ class _DebugEndpointProxy:
             attempt._omitted_trace = trace if request is None else None
             attempt._surface = self._api_surface
         try:
+            if attempt is not None and attempt.deadline is not None:
+                # This is an SDK transport option, never model input or prompt data.
+                kwargs["timeout"] = attempt.deadline.http_timeout()
+                if request is not None:
+                    request.remaining_reply_ms = int(kwargs["timeout"].read * 1000)
+                    request.after_tool = attempt.after_tool
             if camera is not None:
                 result = await self._send_camera(kwargs, camera, trace)
             elif self._api_surface == "embeddings" and isinstance(

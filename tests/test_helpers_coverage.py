@@ -230,6 +230,7 @@ async def test_authenticated_client_builds_azure_client_and_can_skip_authenticat
         api_version="2026-01-01",
         organization="org",
         http_client=sentinel.http_client,
+        max_retries=0,
     )
     client.models.list.assert_not_called()
     client.platform_headers.assert_called_once_with()
@@ -265,6 +266,7 @@ async def test_authenticated_client_builds_standard_client_and_validates_models(
         base_url="https://proxy.example/v1",
         organization=None,
         http_client=sentinel.http_client,
+        max_retries=0,
     )
     client.models.list.assert_called_once_with(timeout=10)
     client.platform_headers.assert_called_once_with()

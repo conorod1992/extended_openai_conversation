@@ -168,6 +168,14 @@ async function saveConfiguration(panel, button) {
       control.reportValidity();
       return;
     }
+    if (key === "provider_timeout" || key === "satellite_provider_timeout") {
+      const seconds = configurationControlValue(control);
+      if (!Number.isInteger(seconds) || seconds < 5 || seconds > 3600) {
+        showErrors(panel, {[key]: "Enter a whole number from 5 to 3600 seconds."});
+        focusManagementSetting(control);
+        return;
+      }
+    }
     if (timeout
       ? (value || panel._draft[key] != null) && !validTimeout(configurationControlValue(control))
       : !value && !isOptionalSamplingKey(key) && panel._eocDirtyConfigKeys?.has(key)) {

@@ -3,13 +3,6 @@ import {fixtureUrl} from "./browser-helpers.mjs";
 
 const panelTag = "extended-openai-management-panel";
 
-// The default HA theme values used by the EOAI text and surface tokens.
-// https://github.com/home-assistant/frontend/blob/dev/src/resources/theme/color/color.globals.ts
-const themes = {
-  light:["#212121","#727272","#fafafa","#e5e5e5","#fff","rgb(0 0 0 / 12%)"],
-  dark:["#e1e1e1","#9b9b9b","#111","#282828","#1c1c1c","rgb(225 225 225 / 12%)"],
-};
-
 async function contrast(locator, pseudo = null) {
   return locator.evaluate((node, pseudo) => {
     const drawing = document.createElement("canvas").getContext("2d");
@@ -48,18 +41,17 @@ async function contrast(locator, pseudo = null) {
   },pseudo);
 }
 
-for (const [mode,colors] of Object.entries(themes)) {
+for (const mode of ["light", "dark"]) {
   test("shared EOAI text, intro spacing, and General fields in " + mode, async ({page}) => {
     await page.setViewportSize({width:1280,height:900});
-    await page.addInitScript(({mode,colors}) => {
-      const root = document.documentElement;
-      const names = ["primary-text","secondary-text","primary-background","secondary-background","card-background","divider"];
-      root.style.colorScheme = mode;
-      names.forEach((name,index) => root.style.setProperty("--"+name+"-color",colors[index]));
-      root.style.setProperty("--primary-color","#009ac7");
-    },{mode,colors});
     await page.goto(fixtureUrl("assistant/basics","&theme=" + mode));
     const panel = page.locator(panelTag);
+    // Check what the component actually inherits. An init script can run
+    // before documentElement exists and silently test the light palette twice.
+    await expect(panel).toHaveCSS("color-scheme", mode);
+    expect(await panel.evaluate(host =>
+      getComputedStyle(host).getPropertyValue("--card-background-color").trim()
+    )).toBe(mode === "light" ? "#fff" : "#1c1c1c");
     const controls = panel.locator(".general-grid :is(#config-__title,#config-max_tokens)");
     await expect(controls).toHaveCount(2);
     const rows = await controls.evaluateAll(nodes => nodes.map(node => {
@@ -70,6 +62,26 @@ for (const [mode,colors] of Object.entries(themes)) {
 
     for (const selector of [".general-grid label[for=config-__title]",'[data-field="max_tokens"] small']) {
       expect(await contrast(panel.locator(selector)),selector).toBeGreaterThanOrEqual(7);
+    }
+    await panel.getByText("Advanced request settings", {exact:true}).click();
+    const limits = panel.locator("#config-provider_timeout,#config-satellite_provider_timeout");
+    await expect(limits).toHaveCount(2);
+    for (const key of ["provider_timeout", "satellite_provider_timeout"]) {
+      for (const selector of ["label", "input", "small"]) {
+        expect(await contrast(panel.locator(`[data-field="${key}"] ${selector}`)), key).toBeGreaterThanOrEqual(7);
+      }
+    }
+    const placements = await limits.evaluateAll(inputs => inputs.map(input => {
+      const {top, left, height} = input.getBoundingClientRect();
+      return {top, left, height};
+    }));
+    expect(placements[0].height).toBe(placements[1].height);
+    if (placements[0].left !== placements[1].left) expect(placements[0].top).toBe(placements[1].top);
+
+    await page.goto(fixtureUrl("assistant/speech","&theme=" + mode));
+    await expect(panel.locator("#config-speech_skip_struck")).toBeDisabled();
+    for (const selector of ["strong", "small"]) {
+      expect(await contrast(panel.locator(`[data-field="speech_skip_struck"] ${selector}`))).toBeGreaterThanOrEqual(7);
     }
 
     await page.goto(fixtureUrl("assistant/model-responses","&theme=" + mode));

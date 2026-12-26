@@ -2,6 +2,8 @@
 export const CONFIG_OWNER_BY_KEY = Object.freeze({
   "__title": "assistant/basics",
   "max_tokens": "assistant/basics",
+  "provider_timeout": "assistant/basics",
+  "satellite_provider_timeout": "assistant/basics",
   "max_function_calls_per_conversation": "assistant/basics",
   "function_tool_error_recovery": "assistant/basics",
   "camera_inspection": "assistant/basics",
@@ -30,6 +32,7 @@ export const CONFIG_OWNER_BY_KEY = Object.freeze({
   "continue_conversation": "assistant/speech",
   "speech_processing_enabled": "assistant/speech",
   "speech_strip_markdown": "assistant/speech",
+  "speech_skip_struck": "assistant/speech",
   "speech_strip_urls": "assistant/speech",
   "speech_regex_replacements": "assistant/speech",
   "shortcut_creation_mode": "capabilities/home-assistant",

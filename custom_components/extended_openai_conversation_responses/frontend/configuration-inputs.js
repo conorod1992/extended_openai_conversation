@@ -47,6 +47,10 @@ export function updateConfigurationControl(panel, control, eventType = "input") 
   if (changed) {
     const root = panel.shadowRoot;
     if (control.dataset?.type === "boolean") setDependent(root, key, control.checked);
+    if (key === "speech_processing_enabled" || key === "speech_strip_markdown") {
+      const skip = root.querySelector('[data-config="speech_skip_struck"]');
+      if (skip) skip.disabled = !panel._draft.speech_processing_enabled || !panel._draft.speech_strip_markdown;
+    }
     if (key === "conversation_continuity") setDependent(root, key, control.value !== "ha_default");
     if (key === "memory_retrieval_mode") setDependent(root, key, control.value === "hybrid");
     if (key === "prompt") {

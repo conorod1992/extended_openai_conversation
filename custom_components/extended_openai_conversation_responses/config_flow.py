@@ -58,6 +58,7 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_MAX_TOKENS,
     CONF_ORGANIZATION,
+    CONF_PROVIDER_TIMEOUT,
     CONF_REASONING_EFFORT,
     CONF_SERVICE_TIER,
     CONF_SHORTEN_TOOL_CALL_ID,
@@ -70,6 +71,7 @@ from .const import (
     DEFAULT_ADVANCED_OPTIONS,
     DEFAULT_AI_TASK_NAME,
     DEFAULT_AI_TASK_OPTIONS,
+    DEFAULT_AI_TASK_PROVIDER_TIMEOUT,
     DEFAULT_API_MODE,
     DEFAULT_API_PROVIDER,
     DEFAULT_CHAT_MODEL,
@@ -85,6 +87,8 @@ from .const import (
     DEFAULT_TOP_P,
     DEFAULT_WEB_SEARCH,
     DOMAIN,
+    MAX_PROVIDER_TIMEOUT,
+    MIN_PROVIDER_TIMEOUT,
 )
 from .ha_schema import schema_for_ha
 from .helpers import (
@@ -953,7 +957,8 @@ def _ai_task_apply_form_edits(
 
 def _ai_task_basic_error(err: HomeAssistantError) -> bool:
     return isinstance(err, BasicProviderSettingError) or (
-        isinstance(err, AgentConfigError) and err.field == CONF_MAX_TOKENS
+        isinstance(err, AgentConfigError)
+        and err.field in {CONF_MAX_TOKENS, CONF_PROVIDER_TIMEOUT}
     )
 
 
@@ -1133,6 +1138,18 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
                     CONF_MAX_TOKENS,
                     default=DEFAULT_MAX_TOKENS,
                 ): int,
+                vol.Optional(
+                    CONF_PROVIDER_TIMEOUT,
+                    default=DEFAULT_AI_TASK_PROVIDER_TIMEOUT,
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_PROVIDER_TIMEOUT,
+                        max=MAX_PROVIDER_TIMEOUT,
+                        mode=NumberSelectorMode.BOX,
+                        step=1,
+                        unit_of_measurement="s",
+                    )
+                ),
                 vol.Optional(
                     CONF_WEB_SEARCH,
                     default=DEFAULT_WEB_SEARCH,

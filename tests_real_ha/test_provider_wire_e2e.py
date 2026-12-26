@@ -7,13 +7,14 @@ from tests_real_ha.entity_service_probe import register_entity_service_probe
 import asyncio
 from copy import deepcopy
 import json
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from custom_components.extended_openai_conversation_responses import debug, ha_actions, request
+from custom_components.extended_openai_conversation_responses import debug, ha_actions, provider_loop, request
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_AUTO,
     API_MODE_CHAT_COMPLETIONS,
@@ -1001,6 +1002,10 @@ async def test_debug_event_capture_failure_preserves_wire_effects_history_and_us
     healthy = manager.summaries()[1]
     assert healthy["capture_incomplete"] is False
     capture = manager.get(healthy["debug_id"])
+    first, second = capture["provider_requests"]
+    assert first["sdk_submissions"] == second["sdk_submissions"] == 1
+    assert not first["after_tool"] and second["after_tool"]
+    assert 0 < second["remaining_reply_ms"] <= first["remaining_reply_ms"] <= 180_000
     [tool_call] = capture["payload_latency_diagnostics"]["function_tool_calls"]
     assert tool_call["result_characters"] == len(
         json.dumps(captured[2]["result"], ensure_ascii=False, separators=(",", ":"))
@@ -1020,6 +1025,206 @@ async def test_debug_event_capture_failure_preserves_wire_effects_history_and_us
     assert summary["total_tokens"] == degraded[-1].total_tokens == 22
     assert summary["usage_run_id"] == degraded[-1].run_id
     assert summary["resolved_conversation_id"] == degraded[-1].home_assistant_conversation_id
+
+
+@pytest.mark.parametrize("mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("same_conversation", [True, False])
+@pytest.mark.parametrize("failure", [400, 429, 503, "malformed"])
+async def test_toggle_receipt_and_replay_scope(
+    hass, monkeypatch, mode, same_conversation, failure
+):
+    """A missing answer must not invite the user to bypass the replay guard."""
+    agent = await _agent(hass, mode)
+    states = ["off"]
+    attributes = {"friendly_name": "Provider Wire"}
+
+    async def toggle(call):
+        assert _ENTITY_ID in call.data["entity_id"]
+        states.append("on" if hass.states.get(_ENTITY_ID).state == "off" else "off")
+        hass.states.async_set(_ENTITY_ID, states[-1], attributes, context=call.context)
+
+    register_entity_service_probe(hass, "light", "toggle", toggle)
+    hass.states.async_set(_ENTITY_ID, states[0], attributes)
+    async_expose_entity(hass, conversation.DOMAIN, _ENTITY_ID, True)
+    arguments = deepcopy(_TOOL_ARGUMENTS)
+    arguments["list"][0]["service"] = "toggle"
+
+    def invoke(ident):
+        if mode == API_MODE_CHAT_COMPLETIONS:
+            return _chat_sse_tool_call(ident, arguments=arguments)
+        return _responses_sse_tool_call(ident, tool_arguments=arguments)
+
+    reply = _chat_sse_text if mode == API_MODE_CHAT_COMPLETIONS else _responses_sse_text
+    fault = (
+        b"data: invalid-json\n\n"
+        if failure == "malformed"
+        else (failure, {"error": {"message": "Service failure"}})
+    )
+    wire = _install_wire(
+        monkeypatch, agent,
+        [invoke("call_first"), fault, invoke("call_next"), reply("Second response.")],
+    )
+    cid = uuid4().hex
+    text = "Toggle the Provider Wire light"
+    first = await _replay_turn(hass, agent, cid, text)
+    speech = first.response.as_dict()["speech"]["plain"]["speech"]
+    assert first.response.error_code
+    assert speech.startswith("Home Assistant accepted the command.")
+    assert "Check the result before repeating" in speech
+    assert _ENTITY_ID not in speech and "new conversation" not in speech.lower()
+    assert states == ["off", "on"]
+    assert len(wire.requests) == 2
+
+    second = await _replay_turn(hass, agent, cid if same_conversation else uuid4().hex, text)
+    speech = second.response.as_dict()["speech"]["plain"]["speech"]
+    if same_conversation:
+        assert second.response.error_code
+        assert "not acknowledged" in speech and "Check the result" in speech
+        assert "new conversation" not in speech.lower()
+        assert "accepted the command" not in speech
+        assert states == ["off", "on"]
+        assert len(wire.requests) == 3
+    else:
+        assert not second.response.error_code
+        assert speech == "Second response."
+        assert states == ["off", "on", "off"]
+        assert len(wire.requests) == 4
+
+
+def _control_reply_timers(monkeypatch):
+    """Retain the real task-cancelling timer, controlling only when it fires."""
+    timers = []
+
+    def start(when):
+        timers.append(asyncio.timeout_at(when))
+        return timers[-1]
+
+    monkeypatch.setattr(
+        provider_loop, "asyncio",
+        SimpleNamespace(get_running_loop=asyncio.get_running_loop, timeout_at=start),
+    )
+    return timers
+
+
+@pytest.mark.parametrize("mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("satellite", [False, True])
+async def test_provider_http_deadline_and_retry_after(hass, monkeypatch, mode, satellite):
+    """A long Retry-After never sleeps and resubmits a home prompt."""
+    agent = await _agent(hass, mode, provider_timeout=44, satellite_provider_timeout=22)
+    raw = _raw_client(agent)
+    calls = await _prepare_service(hass)
+    attempts = []
+
+    async def send(request, *args, **kwargs):
+        attempts.append(request.extensions["timeout"])
+        assert "timeout" not in json.loads(request.content)
+        return httpx.Response(
+            429, headers={"retry-after": "120"},
+            json={"error": {"message": "Unavailable", "code": "rate_limit_exceeded"}},
+            request=request,
+        )
+
+    monkeypatch.setattr(raw._client, "send", send)
+    async with asyncio.timeout(10):
+        result = await conversation.async_converse(
+            hass=hass, text="Turn off the light", context=Context(), language="en",
+            conversation_id=None, agent_id=agent.entry.entry_id,
+            satellite_id="assist_satellite.test" if satellite else None,
+        )
+    assert result.response.error_code
+    assert "accepted the command" not in result.response.as_dict()["speech"]["plain"]["speech"]
+    assert calls == [] and raw.max_retries == 0
+    assert len(agent._usage.requests) == 1
+    [phases] = attempts
+    assert phases["connect"] == 5
+    assert phases["write"] == phases["pool"] == phases["read"]
+    limit = 22 if satellite else 44
+    assert limit - 10 < phases["read"] <= limit
+
+
+@pytest.mark.parametrize("mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("stage", ["connect", "first_byte", "partial", "after_tool"])
+async def test_deadline_closes_stalled_request_without_restarting_it(
+    hass, monkeypatch, mode, stage
+):
+    """Exercise the real SDK's connect, first byte and incomplete SSE paths."""
+    agent = await _agent(hass, mode)
+    calls = await _prepare_service(hass)
+    timers = _control_reply_timers(monkeypatch)
+    closed = asyncio.Event()
+    chat = mode == API_MODE_CHAT_COMPLETIONS
+    invoke = _chat_sse_tool_call() if chat else _responses_sse_tool_call()
+
+    async def stall():
+        timers[-1].reschedule(0)
+        await asyncio.Event().wait()
+
+    class Stalled(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            if stage == "partial":
+                # Even a complete tool delta is not a terminal provider event.
+                yield invoke.split(b"\n\n", maxsplit=1)[0] + b"\n\n"
+            await stall()
+
+        async def aclose(self):
+            closed.set()
+
+    if stage == "connect":
+        async def send(*args, **kwargs):
+            try:
+                await stall()
+            finally:
+                closed.set()
+        monkeypatch.setattr(_raw_client(agent)._client, "send", send)
+    else:
+        wire = _install_wire(
+            monkeypatch, agent, ([invoke] if stage == "after_tool" else []) + [Stalled()]
+        )
+    async with asyncio.timeout(10):
+        result = await _say(hass, agent)
+    assert closed.is_set()
+    speech = result.response.as_dict()["speech"]["plain"]["speech"]
+    assert result.response.error_code and "model reply timed out" in speech
+    assert ("accepted the command" in speech) is (stage == "after_tool")
+    assert len(calls) == int(stage == "after_tool")
+    assert len(timers) == len(agent._usage.requests) == 1 + len(calls)
+    assert timers[-1].expired()
+    if stage != "connect":
+        assert len(wire.requests) == len(timers)
+    assert agent._usage.requests[-1].error_type == "ProviderDeadlineExceeded"
+
+
+@pytest.mark.parametrize("mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+async def test_spent_reply_limit_preserves_in_flight_tool(hass, monkeypatch, mode):
+    """Let an accepted invocation settle. No extra inference after it does."""
+    agent = await _agent(hass, mode)
+    timers = _control_reply_timers(monkeypatch)
+    calls = []
+    deadlines = []
+    create = provider_loop.ProviderDeadline.__init__
+
+    def observe(self, options, purpose):
+        create(self, options, purpose)
+        deadlines.append(self)
+
+    async def turn_off(call):
+        [timer] = timers
+        assert not timer.expired()
+        deadlines[0]._end = asyncio.get_running_loop().time()
+        await asyncio.sleep(0)
+        calls.append(call)
+
+    monkeypatch.setattr(provider_loop.ProviderDeadline, "__init__", observe)
+    register_entity_service_probe(hass, "light", "turn_off", turn_off)
+    hass.states.async_set(_ENTITY_ID, "on")
+    async_expose_entity(hass, conversation.DOMAIN, _ENTITY_ID, True)
+    action = _chat_sse_tool_call() if mode == API_MODE_CHAT_COMPLETIONS else _responses_sse_tool_call()
+    wire = _install_wire(monkeypatch, agent, [action])
+    result = await _say(hass, agent)
+    speech = result.response.as_dict()["speech"]["plain"]["speech"]
+    assert result.response.error_code and "model reply timed out" in speech
+    assert "accepted the command" in speech
+    assert len(calls) == len(wire.requests) == len(timers) == 1
 
 
 async def test_second_provider_request_failure_does_not_repeat_side_effect(
@@ -1053,6 +1258,10 @@ async def test_second_provider_request_failure_does_not_repeat_side_effect(
         "problem talking to OpenAI"
         in result.response.as_dict()["speech"]["plain"]["speech"]
     )
+    speech = result.response.as_dict()["speech"]["plain"]["speech"]
+    assert speech.startswith("Home Assistant accepted the command.")
+    assert "Check the result before repeating" in speech
+    assert _ENTITY_ID not in speech
     assert len(calls) == 1
     assert calls[0].data["entity_id"] == [_ENTITY_ID]
     assert len(wire.requests) == 2

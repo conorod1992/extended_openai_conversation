@@ -478,6 +478,8 @@ async def get_authenticated_client(
 
     # Match HA core: retain its shared HTTPX client and TLS/connection policy.
     # SDK 3 supports this client at runtime, while typing targets HTTPX2.
+    # One SDK submission per operation. Hidden retries can consume the whole
+    # turn budget and send a post-action prompt again without a new receipt.
     client: AsyncClient
     if legacy_azure:
         assert base_url is not None  # Required by resolve_provider_endpoint.
@@ -486,6 +488,7 @@ async def get_authenticated_client(
             azure_endpoint=base_url,
             api_version=api_version,
             organization=organization,
+            max_retries=0,
             http_client=cast(Any, get_async_client(hass)),
             **query_options,
         )
@@ -494,6 +497,7 @@ async def get_authenticated_client(
             api_key=api_key,
             base_url=base_url,
             organization=organization,
+            max_retries=0,
             http_client=cast(Any, get_async_client(hass)),
             **query_options,
         )

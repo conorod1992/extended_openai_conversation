@@ -17,6 +17,8 @@ function freshState() {
       title: "Jarvis", revision: "fixture-7",
       config: {
         chat_model: "gpt-5-mini", api_mode: "responses", prompt: "", max_tokens: 1200, temporary_memory: "off",
+        provider_timeout: 180, satellite_provider_timeout: 90,
+        speech_processing_enabled: false, speech_strip_markdown: true, speech_skip_struck: true, speech_strip_urls: true,
         web_search_context: "medium",
         max_function_calls_per_conversation: 8, function_tool_error_recovery: true,
         camera_inspection: false, repeat_last_response: true, shortcut_creation_mode: "disabled", shortcut_creation: "off", shortcut_creators: [],

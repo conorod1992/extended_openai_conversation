@@ -72,7 +72,11 @@
                         "name": "[%key:common::config_flow::data::name%]",
                         "chat_model": "Model",
                         "max_tokens": "Maximum tokens to return in response",
+                        "provider_timeout": "Χρονικό όριο απάντησης εργασίας",
                         "advanced_options": "Advanced options"
+                    },
+                    "data_description": {
+                        "provider_timeout": "Ορίστε 5 έως 3600 δευτερόλεπτα συνολικά για τις απαντήσεις του μοντέλου και τα εργαλεία. Το Home Assistant μπορεί να σταματήσει να περιμένει νωρίτερα. Οι εντολές που εκτελούνται ήδη μπορούν να ολοκληρωθούν."
                     }
                 },
                 "advanced": {

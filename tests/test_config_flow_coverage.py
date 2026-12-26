@@ -615,9 +615,18 @@ async def test_ai_task_handler_covers_basic_and_advanced_lifecycle_paths() -> No
     shown = await ExtendedOpenAIAITaskSubentryFlowHandler.async_step_init(handler)
     assert shown["step_id"] == "init"
     assert CONF_NAME in {str(key) for key in shown["data_schema"].schema}
+    import voluptuous as vol
+
+    schema = shown["data_schema"]
+    assert schema({})["provider_timeout"] == 600
+    assert schema({"provider_timeout": 350})["provider_timeout"] == 350
+    for bad in (4, 3601):
+        with pytest.raises(vol.Invalid):
+            schema({"provider_timeout": bad})
 
     advanced_input = {
         CONF_NAME: "Advanced",
+        "provider_timeout": 270,
         CONF_CHAT_MODEL: DEFAULT_CHAT_MODEL,
         CONF_ADVANCED_OPTIONS: True,
     }
@@ -628,6 +637,7 @@ async def test_ai_task_handler_covers_basic_and_advanced_lifecycle_paths() -> No
 
     basic_input = {
         CONF_NAME: "Basic",
+        "provider_timeout": 320,
         CONF_CHAT_MODEL: DEFAULT_CHAT_MODEL,
         CONF_API_MODE: DEFAULT_API_MODE,
         CONF_MAX_TOKENS: 100,
@@ -638,6 +648,7 @@ async def test_ai_task_handler_covers_basic_and_advanced_lifecycle_paths() -> No
         handler, basic_input
     )
     assert created["title"] == "Basic"
+    assert created["data"]["provider_timeout"] == 320
     assert CONF_NAME not in created["data"]
     created = await ExtendedOpenAIAITaskSubentryFlowHandler.async_step_init(
         handler,

@@ -86,12 +86,33 @@ Conversation-agent settings are available in the **Extended OpenAI** sidebar pan
 | **Allow the assistant to use Knowledge** | Off | Enables on-demand model search and retrieval of maintained per-agent Knowledge sources. |
 | **Automatically include memories** | 3 | Maximum memories selected using the effective AI input of the first eligible model-handled turn and reused for that conversation. |
 | **Maximum response length (tokens)** | 500 | Limits output tokens per provider call, including reasoning tokens where the provider counts them against output. A turn that uses tools can make several calls. |
+| **Model reply limit (seconds)** | 180 | Time available across model rounds when Home Assistant supplies no satellite ID. This includes typed requests and some voice requests. |
+| **Satellite reply limit (seconds)** | 90 | Time available across model rounds when Home Assistant identifies an Assist satellite. |
 | **Tool-call limit per request** | 10 | Limits model-requested Function Tool executions within one turn; resets for the next turn. |
 | **Skills** | None on initial setup; available Skills selected when adding an agent | Lists installed instruction sets the agent may load, one installed directory name per line. |
 | **Functions** | Included Home Assistant tools | Defines tools available to the model. |
 | **Function groups** | None | Optionally keeps related function schemas always available or loads them only when needed. |
 | **Trim history after (input tokens)** | 40000 | Input-token threshold for history trimming, using provider usage when available and a conservative local estimate otherwise. |
 | **Conversation history trimming** | Keep recent messages for new agents | Decides what happens when context grows beyond the threshold. |
+
+## Reply limits
+
+Open **Assistant → Basics → Advanced request settings**. Enter a whole number
+from 5 to 3600 seconds. A slow local model may need more time. Shorter limits
+can help a voice assistant return control sooner during a provider outage.
+The [AI Task agent](features/ai-task.md) has its own setting.
+
+The clock starts when Extended OpenAI begins preparing the model exchange.
+It covers the connection, streamed text, tool time and follow-up model replies.
+Receiving a chunk or calling a tool does not restart the clock. Extended OpenAI
+stops waiting for model output at the limit. A tool exchange already underway
+can finish, so the complete turn can take longer. Local processing before the
+exchange and playing speech take additional time. Assist, a proxy or a device
+can stop waiting earlier.
+
+This setting leaves conversation history and the time allowed for another
+turn unchanged. See [provider failure recovery](troubleshooting.md#a-provider-request-failed)
+before repeating a command.
 
 ## API mode
 

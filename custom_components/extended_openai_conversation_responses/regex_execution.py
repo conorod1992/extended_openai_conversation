@@ -21,10 +21,12 @@ from homeassistant.exceptions import HomeAssistantError
 from .const import (
     CONF_SPEECH_PROCESSING_ENABLED,
     CONF_SPEECH_REGEX_REPLACEMENTS,
+    CONF_SPEECH_SKIP_STRUCK,
     CONF_SPEECH_STRIP_MARKDOWN,
     CONF_SPEECH_STRIP_URLS,
     DEFAULT_SPEECH_PROCESSING_ENABLED,
     DEFAULT_SPEECH_REGEX_REPLACEMENTS,
+    DEFAULT_SPEECH_SKIP_STRUCK,
     DEFAULT_SPEECH_STRIP_MARKDOWN,
     DEFAULT_SPEECH_STRIP_URLS,
     MAX_SPEECH_REGEX_PATTERN_LENGTH,
@@ -721,6 +723,9 @@ async def async_process_speech_text(
             partial(
                 _built_in_cleanup,
                 original_text,
+                skip_struck=agent_config.get(
+                    CONF_SPEECH_SKIP_STRUCK, DEFAULT_SPEECH_SKIP_STRUCK
+                ),
                 markdown=agent_config.get(
                     CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
                 ),

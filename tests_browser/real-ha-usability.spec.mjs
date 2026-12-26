@@ -134,3 +134,29 @@ test("shared Save cancellation preserves real usage details and confirmed disabl
   const after = await panel.evaluate(async host => host._call("usage", "summary"));
   expect(after.lifetime.total_tokens).toBe(before.summary.lifetime.total_tokens);
 });
+
+test("native HA round-trips both reply limits and the crossed-out speech setting", async ({context, page}) => {
+  const panel = await openColdHaRoute(context, page, "assistant/basics");
+  await panel.getByText("Advanced request settings", {exact:true}).click();
+  await panel.getByRole("spinbutton", {name:"Model reply limit (seconds)"}).fill("305");
+  await panel.getByRole("spinbutton", {name:"Satellite reply limit (seconds)"}).fill("46");
+  await panel.locator("#save-config").press("Enter");
+  await expect(panel.locator("#save-config")).toHaveCount(0);
+  const snapshot = () => panel.evaluate(async host => (await host._call("configuration", "get")).config);
+  await expect.poll(snapshot).toMatchObject({provider_timeout:305, satellite_provider_timeout:46});
+
+  await openColdHaRoute(context, page, "assistant/speech");
+  await panel.locator("#config-speech_processing_enabled").check();
+  await panel.locator("#config-speech_strip_markdown").check();
+  await panel.getByRole("switch", {name:"Skip crossed-out words"}).uncheck();
+  await panel.locator("#save-config").press("Enter");
+  await expect(panel.locator("#save-config")).toHaveCount(0);
+  await expect.poll(snapshot).toMatchObject({
+    provider_timeout:305, satellite_provider_timeout:46,
+    speech_processing_enabled:true, speech_strip_markdown:true, speech_skip_struck:false,
+  });
+  await openColdHaRoute(context, page, "assistant/basics");
+  await panel.getByText("Advanced request settings", {exact:true}).click();
+  await expect(panel.locator("#config-provider_timeout")).toHaveValue("305");
+  await expect(panel.locator("#config-satellite_provider_timeout")).toHaveValue("46");
+});

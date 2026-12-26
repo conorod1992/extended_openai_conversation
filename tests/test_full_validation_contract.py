@@ -31,7 +31,14 @@ def test_release_enhanced_drops_only_the_two_reviewed_planner_cases():
     all_cases = expected_cases(contract, "feature-crossroads")
     release_cases = expected_cases(contract, "feature-crossroads", release=True)
     assert len(all_cases - release_cases) == 2
-    assert len(release_cases) == 326
+    assert len(release_cases) == 334
+    assert {
+        "tests_real_ha/test_assist_streaming_speech_processing.py"
+        f"::test_tts_preserves_conditions_and_never_acts_on_text[{case}]"
+        for case in (
+            "after", "amount", "condition", "correction", "fence", "mixed", "text", "time"
+        )
+    } <= release_cases
     for campaign in ("minimum-ha-features", "public-version-journeys"):
         moved = expected_cases(contract, "lifecycle-matrix") - {
             node for node in contract["pytest"] if "/test_public_version_journeys.py::" in node

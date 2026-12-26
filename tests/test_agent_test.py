@@ -136,6 +136,17 @@ async def test_invalid_saved_tier_does_not_skip_the_connectivity_probe():
     assert "service_tier" not in client.chat.completions.create.await_args.kwargs
 
 
+@pytest.mark.parametrize("key", ["provider_timeout", "satellite_provider_timeout"])
+async def test_invalid_reply_limit_links_to_specific_setting(key):
+    hass, entry, subentry, _, usage = _objects({key: 3601})
+    with patch.object(agent_test, "async_get_usage", AsyncMock(return_value=usage)):
+        result = await async_test_agent(hass, entry, subentry)
+    check = next(item for item in result.as_dict()["checks"] if item["name"] == "Saved request settings")
+    assert check["status"] == "Failed"
+    assert check["recovery_setting"] == key
+    assert "5 to 3600 seconds" in check["message"]
+
+
 async def test_invalid_saved_output_limit_targets_output_limit_setting():
     hass, entry, subentry, client, usage = _objects({"max_tokens": 999999999})
     with patch.object(agent_test, "async_get_usage", AsyncMock(return_value=usage)):

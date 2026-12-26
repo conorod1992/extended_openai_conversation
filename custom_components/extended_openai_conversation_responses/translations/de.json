@@ -72,7 +72,11 @@
                         "name": "[%key:common::config_flow::data::name%]",
                         "chat_model": "Model",
                         "max_tokens": "Maximum tokens to return in response",
+                        "provider_timeout": "Zeitlimit für die Aufgabenantwort",
                         "advanced_options": "Advanced options"
+                    },
+                    "data_description": {
+                        "provider_timeout": "5 bis 3600 Sekunden für alle Modellantworten und Werkzeuge. Home Assistant kann die Wartezeit früher beenden. Laufende Befehle können noch abgeschlossen werden."
                     }
                 },
                 "advanced": {

@@ -77,8 +77,8 @@ class _VolumeOutput(MediaPlayerEntity):
         self.async_write_ha_state()
 
 
-async def _audio_runtime(hass, url, *, large_audio=False):
-    entry = _entry("chat_completions", url)
+async def _audio_runtime(hass, url, *, large_audio=False, text_only=False):
+    entry = _entry("chat_completions", url, text_only=text_only)
     await _setup_entry(hass, entry)
     agent = conversation.async_get_agent(hass, entry.entry_id)
     satellites = [
@@ -330,7 +330,7 @@ def _ws_backlog(handler):
     return len(queue), sum(len(item) for item in queue)
 
 
-@pytest.mark.parametrize("recipient", ["resume", "abandon"])
+@pytest.mark.parametrize("recipient", ["resume", "abandon", "held_commit"])
 async def test_slow_actual_assist_websocket_has_bounded_native_backlog(
     hass,
     hass_ws_client,
@@ -342,12 +342,15 @@ async def test_slow_actual_assist_websocket_has_bounded_native_backlog(
     del socket_enabled
     MockUser(id="real-pool-owner", is_owner=True).add_to_hass(hass)
     produce, produced, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    held = recipient == "held_commit"
     prefix = "Audible prefix. "
     parts = [f"Chunk {index:02d} " + "bounded speech " * 512 for index in range(64)]
     transports = []
 
     async def provider(request):
-        body = json.dumps(await request.json())
+        data = await request.json()
+        assert bool(data.get("tools")) is held
+        body = json.dumps(data)
         if "Slow downstream socket" not in body:
             return web.Response(
                 body=_chat_sse_text("Independent healthy"),
@@ -374,7 +377,9 @@ async def test_slow_actual_assist_websocket_has_bounded_native_backlog(
     runner, url = await _endpoint(provider)
     client = handler = None
     try:
-        entry, _, _, _, _, _ = await _audio_runtime(hass, url)
+        # A Chat round that offers tools holds unconfirmed prose until its
+        # terminal. This fixture needs progressive text before the terminal.
+        entry, _, _, _, _, _ = await _audio_runtime(hass, url, text_only=not held)
         client = await hass_ws_client(hass)
         handler = _native_ws_handler(client)
         transport = client._writer.transport
@@ -401,15 +406,31 @@ async def test_slow_actual_assist_websocket_has_bounded_native_backlog(
         result = await client.receive_json()
         assert result["success"] is True
         events = []
-        async with asyncio.timeout(10):
-            while _progressive_text(events) != prefix:
-                message = await client.receive_json()
-                events.append(message["event"])
+        if held:
+            produce.set()
+            await asyncio.wait_for(produced.wait(), 10)
+            # A second response on the same connection proves the reader and
+            # writer are alive without requiring unconfirmed speech to arrive.
+            await client.send_json_auto_id({"type": "get_config"})
+            async with asyncio.timeout(10):
+                while (message := await client.receive_json())["type"] == "event":
+                    events.append(message["event"])
+            assert message["success"]
+            assert not _progressive_text(events)
+        else:
+            async with asyncio.timeout(10):
+                while _progressive_text(events) != prefix:
+                    message = await client.receive_json()
+                    events.append(message["event"])
         # This is external network flow control on the real recipient socket;
         # no production send method, writer, provider client or queue is replaced.
         transport.pause_reading()
         produce.set()
         await asyncio.wait_for(produced.wait(), 10)
+        if held:
+            # Commit both the staged progress deltas and final snapshot while
+            # the real receiver is paused. Neither may be silently dropped.
+            finish.set()
         async with asyncio.timeout(10):
             while not (
                 _ws_backlog(handler)[0]
@@ -419,11 +440,9 @@ async def test_slow_actual_assist_websocket_has_bounded_native_backlog(
                 await asyncio.sleep(0)
         pending, retained = _ws_backlog(handler)
         assert 0 < pending <= len(parts) + 10 < MAX_PENDING_MSG
-        assert 0 < retained <= sum(len(part.encode()) for part in parts) + 65536
-        assert (
-            server_transport.get_write_buffer_size()
-            <= sum(len(part.encode()) for part in parts) + 65536
-        )
+        maximum = (2 if held else 1) * sum(len(part.encode()) for part in parts) + 65536
+        assert 0 < retained <= maximum
+        assert server_transport.get_write_buffer_size() <= maximum
         assert not handler._writer_task.done()
         writer = handler._writer_task
         connection = handler._connection

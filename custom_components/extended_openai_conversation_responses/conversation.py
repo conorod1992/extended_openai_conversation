@@ -351,6 +351,7 @@ from .tool_replay_guard import (
     get_agent_replay_safety,
     has_unacknowledged_calls,
     remember_unacknowledged_calls,
+    turn_action_receipt,
 )
 from .usage import async_get_usage, usage_retention_policy
 from .voice_identity_runtime import (
@@ -2061,6 +2062,12 @@ class ExtendedOpenAIAgentEntity(
                 err,
                 logger=_LOGGER,
                 provider_log_message="OpenAI conversation request failed",
+                action_receipt=turn_action_receipt(
+                    self,
+                    chat_log,
+                    existing_content_ids,
+                    uncertainty_reported=isinstance(err, EffectOutcomeUnknown),
+                ),
                 conversation_id=(
                     None
                     if requested_conversation_reset() is not None

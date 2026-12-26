@@ -72,7 +72,11 @@
                         "name": "[%key:common::config_flow::data::name%]",
                         "chat_model": "Model",
                         "max_tokens": "Maximum tokens to return in response",
+                        "provider_timeout": "Tijdslimiet voor het taakantwoord",
                         "advanced_options": "Advanced options"
+                    },
+                    "data_description": {
+                        "provider_timeout": "Sta in totaal 5 tot 3600 seconden toe voor modelantwoorden en hulpmiddelen. Home Assistant kan eerder stoppen met wachten. Lopende opdrachten kunnen worden afgerond."
                     }
                 },
                 "advanced": {

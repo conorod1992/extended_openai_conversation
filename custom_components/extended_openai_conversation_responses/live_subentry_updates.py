@@ -30,7 +30,9 @@ from .const import (
     CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
     CONF_MAX_TOKENS,
     CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
+    CONF_PROVIDER_TIMEOUT,
     CONF_REPEAT_LAST_RESPONSE,
+    CONF_SATELLITE_PROVIDER_TIMEOUT,
     CONF_TEMPERATURE,
     CONF_TOP_P,
     USAGE_RETENTION_FIELDS,
@@ -40,7 +42,16 @@ from .shortcut_policy import SHORTCUT_CONFIG_FIELDS
 # These values are read from subentry.data at each provider request boundary.
 # Expand only after covering any setup-owned effects for the additional fields.
 _LIVE_REQUEST_FIELDS = (
-    frozenset({CONF_MAX_TOKENS, CONF_TEMPERATURE, CONF_TOP_P}) | SHORTCUT_CONFIG_FIELDS
+    frozenset(
+        {
+            CONF_MAX_TOKENS,
+            CONF_PROVIDER_TIMEOUT,
+            CONF_SATELLITE_PROVIDER_TIMEOUT,
+            CONF_TEMPERATURE,
+            CONF_TOP_P,
+        }
+    )
+    | SHORTCUT_CONFIG_FIELDS
 )
 _TYPE_SENSITIVE_FIELDS = _LIVE_REQUEST_FIELDS.union(
     USAGE_RETENTION_FIELDS,

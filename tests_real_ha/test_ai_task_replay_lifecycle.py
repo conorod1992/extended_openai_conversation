@@ -176,8 +176,11 @@ async def test_loaded_failed_task_preserves_effect_until_provider_ack(
         with pytest.raises(asyncio.CancelledError):
             await task
     else:
-        with pytest.raises(HomeAssistantError, match="Provider request failed"):
+        with pytest.raises(HomeAssistantError, match="Provider request failed") as failure_info:
             await _generate_in_session(hass, entity, caller_api, conversation_id)
+        assert "An action may have run." in str(failure_info.value)
+        assert "Check the result before repeating" in str(failure_info.value)
+        assert "counter.receipt_probe" not in str(failure_info.value)
     assert hass.states.get("counter.receipt_probe").state == "1"
     assert len(tool.calls) == 1
     assert replay_safety(entity).effects[conversation_id]

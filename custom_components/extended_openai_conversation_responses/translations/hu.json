@@ -72,7 +72,11 @@
                         "name": "[%key:common::config_flow::data::name%]",
                         "chat_model": "Model",
                         "max_tokens": "Maximum tokens to return in response",
+                        "provider_timeout": "Feladat válaszidejének korlátja",
                         "advanced_options": "Advanced options"
+                    },
+                    "data_description": {
+                        "provider_timeout": "A modell válaszaira és az eszközök használatára összesen 5–3600 másodperc adható. A Home Assistant korábban abbahagyhatja a várakozást. A már futó parancsok befejeződhetnek."
                     }
                 },
                 "advanced": {

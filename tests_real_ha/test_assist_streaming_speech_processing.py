@@ -536,6 +536,71 @@ async def _speech_agent(
     return agent
 
 
+@pytest.mark.parametrize(
+    ("case", "text", "expected", "effects"),
+    [
+        ("cut_time", "Turn the lights on at 6 p.m. unless your alarm is armed", "I hit the response limit.", 0),
+        ("cut_amount", "The estimated wait is approx. 19 minutes", "I hit the response limit.", 0),
+        ("cut_fence", "No changes were made.\n~~~yaml\naction: open\n", "No changes were made. I hit the response limit. Say 'continue' if you want the rest.", 0),
+        ("correction", "The lamp is ~~on~~ off.", "The lamp is off.", 0),
+        ("condition", "Off. https://a.invalid?x=1—except when I say so.", "Off. —except when I say so.", 0),
+        ("literal", 'execute_services(domain="light", service="turn_off")', None, 0),
+        ("mixed", 'execute_services(domain="light", service="turn_off")', "Done.", 1),
+        ("after", 'execute_services(domain="light", service="turn_off") Done.', None, 1),
+    ],
+    ids=["time", "amount", "fence", "correction", "condition", "text", "mixed", "after"],
+)
+async def test_tts_preserves_conditions_and_never_acts_on_text(
+    hass, hass_ws_client, monkeypatch, case, text, expected, effects
+):
+    """Measure progressive, final and actual TTS input as well as dispatches."""
+    from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
+
+    cutoff = case.startswith("cut")
+    agent = await _speech_agent(
+        hass, api_mode=API_MODE_RESPONSES if cutoff else API_MODE_CHAT_COMPLETIONS
+    )
+    spoken = await _record_assist_tts(hass, monkeypatch)
+    calls = await _prepare_service(hass)
+    if cutoff:
+        frames = _speech_frames(_responses_sse_text(text))
+        frames[-2]["item"]["status"] = "incomplete"
+        terminal = frames[-1]
+        terminal["type"] = "response.incomplete"
+        terminal["response"].update(
+            status="incomplete", incomplete_details={"reason": "max_output_tokens"}
+        )
+        terminal["response"]["output"][0]["status"] = "incomplete"
+        replies = [_speech_events(frames)]
+    elif case == "mixed":
+        [tool] = _speech_frames(_chat_sse_tool_call())
+        tool["choices"][0]["delta"]["content"] = text
+        replies = [_speech_events([tool]) + b"data: [DONE]\n\n", _chat_sse_text("Done.")]
+    else:
+        replies = ([_chat_sse_tool_call()] if effects else []) + [_chat_sse_deltas(list(text))]
+    wire = _install_wire(monkeypatch, agent, replies)
+    events = await _run_assist(
+        await hass_ws_client(hass), pipeline_id=agent.entity_id,
+        conversation_id="speech-corrections", end_stage="tts", text="Turn off the light",
+    )
+    if expected is None:
+        expected = (
+            "I received a tool request instead of a spoken answer. "
+            "Check the result before repeating the command."
+        )
+    for heard in (_progressive_text(events), _final_speech(events), "".join(spoken)):
+        assert heard.split() == expected.split()
+    assert len(calls) == effects
+    assert len(wire.requests) == effects + 1
+    if not cutoff and case != "mixed":
+        assert any(
+            item.content == text
+            for log in hass.data[DATA_CHAT_LOGS].values()
+            for item in log.content
+            if isinstance(item, conversation.AssistantContent)
+        )
+
+
 async def _record_assist_tts(hass, monkeypatch):
     from homeassistant.components.assist_pipeline import websocket_api
     from homeassistant.components.tts.const import DATA_COMPONENT

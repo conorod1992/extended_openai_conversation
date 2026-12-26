@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
+import json
 import logging
 import re
 from string import punctuation
@@ -18,10 +19,12 @@ from urllib.parse import urlsplit
 from .const import (
     CONF_SPEECH_PROCESSING_ENABLED,
     CONF_SPEECH_REGEX_REPLACEMENTS,
+    CONF_SPEECH_SKIP_STRUCK,
     CONF_SPEECH_STRIP_MARKDOWN,
     CONF_SPEECH_STRIP_URLS,
     DEFAULT_SPEECH_PROCESSING_ENABLED,
     DEFAULT_SPEECH_REGEX_REPLACEMENTS,
+    DEFAULT_SPEECH_SKIP_STRUCK,
     DEFAULT_SPEECH_STRIP_MARKDOWN,
     DEFAULT_SPEECH_STRIP_URLS,
 )
@@ -136,6 +139,22 @@ _URL_INSTRUCTION_WORDS = frozenset(
         "shouldn't",
         "avoid",
         "stop",
+        "except",
+        "unless",
+        "without",
+        "until",
+        "außer",
+        "ausser",
+        "sauf",
+        "sans",
+        "salvo",
+        "excepto",
+        "exceto",
+        "tranne",
+        "tenzij",
+        "chyba",
+        "kivéve",
+        "εκτός",
         # Common negative instructions. An arbitrary word alone is weak
         # evidence in a query (for example, ?sig=opaque—value for details).
         "niemals",
@@ -239,12 +258,53 @@ _ADDRESS_LINK_LABEL = re.compile(
 )
 
 DEFAULT_STREAMING_BUFFER_LIMIT = 4096
+_SERVICE_PREFIX = "execute_services("
+_SERVICE_TEXT_LIMIT = 1024
+_SERVICE_KEYWORDS = re.compile(
+    r"""domain\s*=\s*(["'])[a-z_][a-z0-9_]{0,62}\1\s*,\s*"""
+    r"""service\s*=\s*(["'])[a-z_][a-z0-9_]{0,62}\2"""
+)
+_SERVICE_TEXT_FALLBACK = (
+    "I received a tool request instead of a spoken answer. "
+    "Check the result before repeating the command."
+)
+_CROSSED_OUT = re.compile(r"~~(?![\s~])[^~`\\\r\n]{1,512}~~")
 COMPLETED_SPEECH_EXECUTOR_THRESHOLD = 4096
 _FORMAT_PREFIX_LIMIT = 32
 _QUOTE_MARKER = re.compile(r" {0,3}>[ \t]?")
 _QUOTE_PREFIX = re.compile(rf"^{_QUOTE_PREFIX_PATTERN}")
 _LIST_PREFIX = re.compile(r"[ ]{0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
 _BARE_NUMBERED_TILDE_OPENER = re.compile(r"[ ]{0,3}[0-9]{1,9}[.)][ \t]+~{3,}")
+
+
+def _spoken_service_text(text: str) -> str:
+    """Recognize only a short standalone EOAI call, never interpret it as code."""
+    candidate = text.strip()
+    if not candidate.startswith(_SERVICE_PREFIX):
+        return text
+    arguments, close, suffix = candidate[len(_SERVICE_PREFIX) :].rpartition(")")
+    if not close or suffix.strip().casefold() not in {"", ".", "done."}:
+        return text
+    arguments = arguments.strip()
+    if _SERVICE_KEYWORDS.fullmatch(arguments):
+        return _SERVICE_TEXT_FALLBACK
+    try:
+        payload = json.loads(arguments)
+    except ValueError, RecursionError:
+        return text
+    calls = payload.get("list") if isinstance(payload, dict) else None
+    if (
+        isinstance(calls, list)
+        and calls
+        and all(
+            isinstance(call, dict)
+            and isinstance(call.get("domain"), str)
+            and isinstance(call.get("service"), str)
+            for call in calls
+        )
+    ):
+        return _SERVICE_TEXT_FALLBACK
+    return text
 
 
 def _host_label_base(char: str) -> bool:
@@ -437,12 +497,15 @@ class StreamingSpeechSanitizer:
         urls: bool = True,
         max_buffer_chars: int = DEFAULT_STREAMING_BUFFER_LIMIT,
         inline: bool = False,
+        skip_struck: bool = False,
     ) -> None:
         if max_buffer_chars < 32:
             raise ValueError("max_buffer_chars must be at least 32")
         self.markdown = markdown
         self.urls = urls
         self._inline_only = inline
+        self._skip_struck = skip_struck
+        self._check_service_text = markdown and not inline
         self.max_buffer_chars = max_buffer_chars
         self.suppressed_constructs = 0
         self.max_buffered_chars = 0
@@ -521,6 +584,14 @@ class StreamingSpeechSanitizer:
             return ""
         self._buffer += delta
         self.max_buffered_chars = max(self.max_buffered_chars, self.buffered_chars)
+        if self._check_service_text:
+            if len(self._buffer) <= min(self.max_buffer_chars, _SERVICE_TEXT_LIMIT):
+                start = self._buffer.lstrip()
+                if _SERVICE_PREFIX.startswith(start) or start.startswith(
+                    _SERVICE_PREFIX
+                ):
+                    return ""
+            self._check_service_text = False
         link_safe = self._drain_links(final=False)
         result = self._format(link_safe, final=False)
         self.max_buffered_chars = max(self.max_buffered_chars, self.buffered_chars)
@@ -528,6 +599,8 @@ class StreamingSpeechSanitizer:
 
     def finish(self) -> str:
         """Resolve and return the remaining tail at end of stream."""
+        if self._check_service_text:
+            self._buffer = _spoken_service_text(self._buffer)
         link_safe = self._drain_links(final=True)
         if self._needs_separator:
             self._needs_separator = False
@@ -542,6 +615,10 @@ class StreamingSpeechSanitizer:
         if self._complete_mode or self._buffer or self._format_buffer:
             raise ValueError("Completed speech requires a fresh sanitizer")
         self._complete_mode = True
+        if self._check_service_text and len(text) <= min(
+            self.max_buffer_chars, _SERVICE_TEXT_LIMIT
+        ):
+            text = _spoken_service_text(text)
         if self.markdown:
             if len(text) > DEFAULT_STREAMING_BUFFER_LIMIT and "[" in text:
                 self._completed_links = self._index_complete_links(text)
@@ -1514,7 +1591,9 @@ class StreamingSpeechSanitizer:
         label = label.strip()
         if not label:
             return False
-        inline = StreamingSpeechSanitizer(urls=self.urls, inline=True)
+        inline = StreamingSpeechSanitizer(
+            urls=self.urls, inline=True, skip_struck=self._skip_struck
+        )
         readable = inline.process_complete(label)
         if not readable.strip():
             return False
@@ -2858,7 +2937,9 @@ class StreamingSpeechSanitizer:
                 else:
                     body = self._format_buffer[index + 1 : end]
                     if self._format_depth < 32:
-                        nested = StreamingSpeechSanitizer(urls=False)
+                        nested = StreamingSpeechSanitizer(
+                            urls=False, skip_struck=self._skip_struck
+                        )
                         nested._line_start = False
                         nested._format_depth = self._format_depth + 1
                         nested._strong_open = self._strong_open
@@ -2876,6 +2957,29 @@ class StreamingSpeechSanitizer:
                     index = end + 1
                     continue
             if pair in _FORMAT_MARKERS:
+                # The code and escape paths above keep their literal payload.
+                # Only omit a complete, bounded, single-line Markdown span.
+                if (
+                    pair == "~~"
+                    and self._skip_struck
+                    and not self._paired_open[pair]
+                    and (
+                        strike := _CROSSED_OUT.match(
+                            self._format_buffer, index, format_end
+                        )
+                    )
+                ):
+                    end = strike.end()
+                    if not final and end == buffer_end:
+                        unresolved_emphasis = True
+                        break
+                    if self._format_buffer[end : end + 1] != "~":
+                        index = end
+                        if (not previous or previous.isspace()) and self._format_buffer[
+                            end : end + 1
+                        ] == " ":
+                            index += 1
+                        continue
                 if (
                     pair == "**"
                     and not self._strong_open
@@ -3210,6 +3314,9 @@ class _SpeechDeltaListener:
     def _new_sanitizer(self) -> StreamingSpeechSanitizer | None:
         try:
             return StreamingSpeechSanitizer(
+                skip_struck=self._agent_config.get(
+                    CONF_SPEECH_SKIP_STRUCK, DEFAULT_SPEECH_SKIP_STRUCK
+                ),
                 markdown=self._agent_config.get(
                     CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
                 ),
@@ -3293,6 +3400,10 @@ class _SpeechDeltaListener:
                         partial(
                             _built_in_cleanup,
                             text,
+                            skip_struck=self._agent_config.get(
+                                CONF_SPEECH_SKIP_STRUCK,
+                                DEFAULT_SPEECH_SKIP_STRUCK,
+                            ),
                             markdown=self._agent_config.get(
                                 CONF_SPEECH_STRIP_MARKDOWN,
                                 DEFAULT_SPEECH_STRIP_MARKDOWN,
@@ -3420,8 +3531,12 @@ def async_streaming_speech_cleanup(
         chat_log.delta_listener = listener
 
 
-def _built_in_cleanup(text: str, *, markdown: bool, urls: bool) -> str:
-    sanitizer = StreamingSpeechSanitizer(markdown=markdown, urls=urls)
+def _built_in_cleanup(
+    text: str, *, markdown: bool, urls: bool, skip_struck: bool = False
+) -> str:
+    sanitizer = StreamingSpeechSanitizer(
+        markdown=markdown, urls=urls, skip_struck=skip_struck
+    )
     return sanitizer.process_complete(text)
 
 
@@ -3484,6 +3599,9 @@ def process_speech_text(original_text: str, agent_config: Mapping[str, Any]) -> 
         return original_text
     text = _built_in_cleanup(
         original_text,
+        skip_struck=agent_config.get(
+            CONF_SPEECH_SKIP_STRUCK, DEFAULT_SPEECH_SKIP_STRUCK
+        ),
         markdown=agent_config.get(
             CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
         ),

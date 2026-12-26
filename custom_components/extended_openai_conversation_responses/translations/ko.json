@@ -72,7 +72,11 @@
                         "name": "[%key:common::config_flow::data::name%]",
                         "chat_model": "Model",
                         "max_tokens": "Maximum tokens to return in response",
+                        "provider_timeout": "작업 응답 제한 시간",
                         "advanced_options": "Advanced options"
+                    },
+                    "data_description": {
+                        "provider_timeout": "모델 응답과 도구 사용에 허용할 전체 시간을 5~3600초로 설정하세요. Home Assistant가 더 일찍 대기를 중단할 수 있습니다. 이미 실행 중인 명령은 완료될 수 있습니다."
                     }
                 },
                 "advanced": {

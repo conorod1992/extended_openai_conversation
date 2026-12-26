@@ -163,6 +163,10 @@ class ProviderTransportError(OpenAIError):
     """Raw transport failure normalized into the provider path."""
 
 
+class ProviderDeadlineExceeded(ProviderTransportError):
+    """Local time budget elapsed while generating an answer."""
+
+
 class _RedactedConnectionError(OpenAIError):
     """Keep only a local recovery decision across a sensitive request boundary."""
 
@@ -317,6 +321,8 @@ def provider_error_metadata(error: BaseException) -> dict[str, Any]:
 
 def provider_user_message(error: BaseException) -> str:
     """Return a concise provider error suitable for UI/Assist surfaces."""
+    if isinstance(error, ProviderDeadlineExceeded):
+        return "The model reply timed out."
     metadata = provider_error_metadata(error)
     message = str(metadata["message"])
     details: list[str] = []

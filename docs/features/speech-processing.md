@@ -16,7 +16,7 @@ It works with Responses, Chat Completions and compatible providers. Cleanup foll
 
 Link labels such as `Sources`, `References`, and `1` remain spoken. With bare-URL removal enabled, URLs inside a readable label are removed and the remaining words are spoken. Empty labels and address-only citations are suppressed. When adjacent citations are removed during streaming, cleanup reuses any word separator already sent to Assist.
 
-An unspaced em dash in a bare URL path can belong to either the address or the surrounding sentence. When it is followed by a short word and whitespace, cleanup keeps that word as prose. In queries and fragments, cleanup normally keeps internal dashes with the URL. It preserves a short list of instruction words after an em dash or en dash, including “never” and “don’t”, and recognizes complete sentences after Chinese or Japanese punctuation. An address ending in one of these words can be ambiguous. Use an explicit Markdown destination, angle brackets, or separating whitespace to make the boundary clear.
+An unspaced em dash in a bare URL path can belong to either the address or the surrounding sentence. When it is followed by a short word and whitespace, cleanup keeps that word as prose. In queries and fragments, cleanup normally keeps internal dashes with the URL. It preserves a short list of instruction words after an em dash or en dash, including “never”, “don’t”, “except” and “unless”, and recognizes complete sentences after Chinese or Japanese punctuation. An address ending in one of these words can be ambiguous. Use an explicit Markdown destination, angle brackets, or separating whitespace to make the boundary clear.
 
 Numbered list items keep their numbers for TTS: `2) Check the switch` becomes `2. Check the switch`. Bullet markers are removed. Items containing only removed URLs or citations disappear with their markers, while standalone numerical text such as `5.` or `5)` stays intact. This also applies to streamed replies and nested lists.
 
@@ -53,6 +53,26 @@ pipe and delimiter syntax.
 Home Assistant currently uses the same progressive stream for live visual updates and TTS. This means the live on-screen stream also receives the speech-safe text, while the original model response is still retained for history and future conversation context.
 
 For Responses API replies, structured URL citation information is still retained with the original response even when the spoken version is cleaned.
+
+## Corrections and interrupted replies
+
+With **Remove Markdown formatting** enabled, **Skip crossed-out words** is
+on by default. For example, “The lamp is `~~on~~` off” is spoken as “The lamp
+is off”. Turn it off to hear both words. The saved choice takes effect again
+when you enable Markdown cleanup. Short, paired, single-line spans of up to
+512 characters are recognised. Unfinished markup, escaped punctuation and
+literal code can still be spoken.
+
+Markdown cleanup also replaces a short standalone `execute_services(...)`
+expression with a notice when it matches the recognised domain and service
+syntax or a JSON service list. An explanation, a code example in backticks,
+or a longer expression can still be spoken. Text by itself does not run a
+service. Check the actual result if the answer follows a tool call.
+
+If the provider reaches its output limit, the assistant tries to keep complete
+sentences. It avoids treating common abbreviations such as “p.m.” and “approx.”
+as sentence endings and omits unfinished backtick or tilde code blocks.
+You may hear just a limit notice. Words already played cannot be recalled.
 
 ## Custom replacements
 

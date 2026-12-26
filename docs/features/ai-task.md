@@ -17,10 +17,16 @@ AI Task agents have a smaller options screen focused on:
 - completion model
 - API mode
 - maximum output tokens
+- **Task reply limit**, initially 600 seconds
 - optional Web Search
 - supported advanced model settings
 
 Conversation-only features are not shown for AI Task agents.
+
+Use **Task reply limit** to allow 5 to 3600 seconds across model replies
+and tools for this AI Task agent. A running tool can finish after the limit.
+The calling automation or Home Assistant may stop waiting earlier. Check
+the automation trace and any completed actions before running the task again.
 
 ## Web Search
 
