@@ -11,6 +11,7 @@ device does not imply that Home Assistant missed its daytime callback.
 | Owned quiet effect continues, including across a missed daytime boundary | Retain the original baseline without an intermediate daytime-volume command. |
 | Independent adjustment in the same occurrence | Release ownership and preserve that choice through repeated reconciliation and manager replacement. Do not adopt it as the old effect's restoration baseline. |
 | An unowned control was already quiet when first observed | Do not reclaim it later in that occurrence merely because its value changes. |
+| An active policy changes | An initially quiet control can follow a new target only while its registry identity and observed starting value still match. Keep manual releases, including detached controls and older observations without a known starting value, until the occurrence ends. |
 | A later occurrence begins | Old unowned observations cannot suppress its policy. Unavailable owned controls keep their unresolved restoration baseline. |
 | A control returns changed in a later occurrence | Settle the old obligation without overwriting the changed report; if current policy requires an effect, capture the returned value as its new baseline. |
 | A controlled device leaves current policy | Restore only its still-attributable quiet effect, or retain the obligation while it is unavailable. A same-occurrence independent adjustment stays released if the device rejoins. |

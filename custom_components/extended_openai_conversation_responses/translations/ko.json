@@ -61,6 +61,9 @@
             }
         },
         "ai_task_data": {
+            "error": {
+                "task_changed": "이 AI 작업 또는 제공자가 변경되었거나 사용할 수 없습니다. 변경 사항이 저장되지 않았습니다. 변경 내용을 메모한 후 이 양식을 닫고 작업을 다시 열어 설정을 확인하세요."
+            },
             "entry_type": "AI Task agent",
             "initiate_flow": {
                 "reconfigure": "Reconfigure AI Task agent",

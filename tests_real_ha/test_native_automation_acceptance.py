@@ -491,3 +491,53 @@ async def test_native_script_consumes_real_eoai_process_service_response(
         )
         == 1
     )
+
+
+def test_crash_between_automation_replace_and_reload_preserves_original(tmp_path):
+    """Stop the writer immediately after the rename, before Python cleanup."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    path = tmp_path / "automations.yaml"
+    original = b"# keep\r\n- id: existing\r\n  alias: Existing\r\n"
+    path.write_bytes(original)
+    path.chmod(0o600)
+    child = """
+from pathlib import Path
+import os
+import sys
+from custom_components.extended_openai_conversation_responses.functions import native
+
+path = Path(sys.argv[1])
+replace = os.replace
+
+def replace_and_exit(source, target):
+    replace(source, target)
+    os._exit(47)
+
+native.os.replace = replace_and_exit
+native._append_automation_atomic(
+    path, {"id": "staged", "alias": "Staged"}, path.with_name(".eoai-recovery-test")
+)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", child, str(path.resolve())],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 47, result.stderr
+    (recovery,) = tmp_path.glob(".eoai-recovery-*")
+    assert recovery.read_bytes() == original
+    assert path.read_bytes().startswith(original)
+    assert [item["id"] for item in yaml.safe_load(path.read_bytes())] == [
+        "existing",
+        "staged",
+    ]
+    assert not list(tmp_path.glob(".*.tmp-*"))
+    if os.name == "posix":
+        assert recovery.stat().st_mode & 0o777 == path.stat().st_mode & 0o777 == 0o600

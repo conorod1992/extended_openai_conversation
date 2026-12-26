@@ -230,8 +230,18 @@ async def test_policy_and_observation_reset_survive_failed_control_write(
         await manager.async_update_config(candidate)
     assert mutation_failure(failure.value).outcome == "committed"
     assert persisted["config"]["max_volume"] == 0.05
-    assert "media_player.bedroom" not in persisted["active"]["observed_controls"]
+    # Keep the initial observation until revalidation can prove the device
+    # has not changed since the policy write. A retry can still apply it.
+    assert "media_player.bedroom" in persisted["active"]["observed_controls"]
+    assert 0.1 in persisted["active"]["unchanged_values"].values()
     assert volumes == []
+    assert {
+        item["entity_id"]: item["status"]
+        for item in manager.snapshot()["control_status"]
+    } == {
+        "media_player.bedroom": "pending_application",
+        "switch.bedroom_wake_sound": "already_quiet",
+    }
 
     await manager.async_update_config(candidate)
     assert volumes == [("media_player.bedroom", 0.05)]

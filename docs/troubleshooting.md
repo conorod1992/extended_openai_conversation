@@ -235,6 +235,10 @@ The management UI checks that an editor is still based on the current saved conf
 
 If a connection drops while saving, the change may already have been committed. Let the panel reconnect and read the current saved state before retrying. Recovered unsaved edits are a browser convenience, not a backup; restarting Home Assistant or changing browsers is not a reliable way to preserve a draft.
 
+If Home Assistant reports a storage problem, check available space and write access. Refresh the affected list and check whether your change is already there before adding the same memory or rule again. If the list cannot load, preserve your backups and check **Settings → System → Repairs**.
+
+If a native **AI Task** form reports that the task changed, note your edits before closing the form. Reopen the task and compare its current settings with your notes. Saving from the stale form is blocked.
+
 If **Restore outcome is unknown** appears, refresh the selected assistant
 and inspect the saved sections and connection before retrying. When recovery
 is pending, preserve the journal and follow the restart or storage guidance

@@ -202,6 +202,7 @@
     },
     "ai_task_data": {
       "error": {
+        "task_changed": "This AI Task or its provider changed or is unavailable. Nothing was saved. Note your edits, close this form and reopen the task to check its settings.",
         "invalid_request": "These AI Task settings cannot produce a valid provider request: {reason}"
       },
       "entry_type": "AI Task agent",

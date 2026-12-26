@@ -18,9 +18,11 @@ from homeassistant.config_entries import (
     ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
+    ConfigSubentry,
     ConfigSubentryFlow,
     OptionsFlow,
     SubentryFlowResult,
+    UnknownEntry,
 )
 from homeassistant.const import CONF_API_KEY, CONF_NAME
 from homeassistant.core import HomeAssistant, callback
@@ -998,10 +1000,51 @@ def _ai_task_clean_sampling(
     return removed
 
 
+def _ai_task_edit_conflict(
+    flow: ExtendedOpenAIAITaskSubentryFlowHandler, submitted: dict[str, Any]
+) -> SubentryFlowResult | None:
+    """Keep the draft visible when a concurrent native editor saved first.
+
+    HA replaces the data mapping on the same subentry object. Compare the
+    original values as well as the identity, without invalidating the form
+    for an unrelated sibling update. Both submit paths are synchronous from
+    this check through validation and the corresponding HA update.
+    """
+    source = getattr(flow, "_edit_source", None)
+    if source is None:
+        return None
+    original, provider = source
+    try:
+        entry = flow._get_entry()
+    except UnknownEntry:
+        return flow.async_abort(reason="entry_not_loaded")
+    current = entry.subentries.get(original.subentry_id)
+    if (
+        current is not None
+        and current is original
+        and current.data == flow.options
+        and entry.data == provider
+        and entry.state == ConfigEntryState.LOADED
+    ):
+        return None
+    # Keep the original schema. Rebuilding it against the *new* provider
+    # could hide a selector the user was editing.
+    step = flow.cur_step
+    assert step is not None
+    schema = step["data_schema"]
+    assert schema is not None
+    return flow.async_show_form(
+        step_id=step["step_id"],
+        data_schema=flow.add_suggested_values_to_schema(schema, submitted),
+        errors={"base": "task_changed"},
+    )
+
+
 class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
     """Flow for managing AI Task subentries."""
 
     options: dict[str, Any]
+    _edit_source: tuple[ConfigSubentry, Mapping[str, Any]] | None = None
     _temp_data: dict[str, Any] | None = None
     _editing_advanced_draft = False
 
@@ -1025,13 +1068,19 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Handle reconfiguration of a subentry."""
-        self.options = dict(self._get_reconfigure_subentry().data)
+        task = self._get_reconfigure_subentry()
+        self._edit_source = (task, self._get_entry().data)
+        self.options = dict(task.data)
         return await self.async_step_init()
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None, *, advanced_error: str = ""
     ) -> SubentryFlowResult:
         """Manage the AI Task Basic options."""
+        if user_input is not None and (
+            conflict := _ai_task_edit_conflict(self, user_input)
+        ):
+            return conflict
         errors: dict[str, str] = {"base": "invalid_request"} if advanced_error else {}
         validation_error = advanced_error
         draft = (
@@ -1179,6 +1228,10 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Handle advanced model options from exact catalogue capabilities."""
+        if user_input is not None and (
+            conflict := _ai_task_edit_conflict(self, user_input)
+        ):
+            return conflict
         errors: dict[str, str] = {}
         validation_error = ""
         effective_options, _, _ = _ai_task_apply_form_edits(

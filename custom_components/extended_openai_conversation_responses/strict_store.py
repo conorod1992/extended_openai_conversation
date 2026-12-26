@@ -9,11 +9,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import errno
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Never, Self
 
 from homeassistant.exceptions import UnsupportedStorageVersionError
-from homeassistant.helpers.storage import Store
+from homeassistant.helpers.storage import Store, get_internal_store_manager
 from homeassistant.util.file import WriteError
 from homeassistant.util.json import SerializationError, load_json
 
@@ -23,6 +27,9 @@ from .operational_errors import StorageSerializationFailure, storage_failure_rea
 from .persistence_hardening import StorageRepairRequired
 
 _async_settle_store_io = async_settle_owned_operation
+_READ_ONLY_LOAD: ContextVar[tuple[object, asyncio.Task[Any] | None] | None] = (
+    ContextVar("eoai_read_only_store_load", default=None)
+)
 
 STORE_ENVELOPE_ERRORS = (
     KeyError,
@@ -74,9 +81,12 @@ class RecoveryGuardedStore(Store[dict[str, Any]]):
 
     async def async_load(self) -> dict[str, Any] | None:
         if self._recovery_gate is None:
-            return await super().async_load()
+            return await self._async_load_owned()
         async with self._recovery_gate.shared(maintenance=True):
-            return await _async_settle_store_io(super().async_load())
+            return await _async_settle_store_io(self._async_load_owned())
+
+    async def _async_load_owned(self) -> dict[str, Any] | None:
+        return await super().async_load()
 
     async def async_save(self, data: dict[str, Any]) -> None:
         if self._recovery_gate is None:
@@ -117,18 +127,126 @@ class RecoveryGuardedStore(Store[dict[str, Any]]):
             await _async_settle_store_io(super().async_remove())
 
 
+@dataclass(slots=True)
+class _WriteReceipt:
+    """Track a direct save even if an earlier HA callback takes its envelope."""
+
+    payload: dict[str, Any]
+    confirmed: bool = False
+
+
 class AcknowledgedWriteStore(RecoveryGuardedStore):
     """Use HA storage with explicit acknowledgement of immediate writes."""
 
+    _generation = 0
+    _verify_readback = False
+    _receipt: _WriteReceipt | None = None
+
+    @cached_property
+    def _immediate_writes(self) -> asyncio.Lock:
+        # Older HA releases share one pending slot across all direct saves.
+        # Acquire before HA installs the envelope, outside its writer lock.
+        return asyncio.Lock()
+
+    def async_delay_save(
+        self, data_func: Callable[[], dict[str, Any]], delay: float = 0
+    ) -> None:
+        self._generation += 1
+        super().async_delay_save(data_func, delay)
+
+    async def _async_load_owned(self) -> dict[str, Any] | None:
+        """Only reconcile a lost acknowledgement against a settled generation."""
+        if self._read_only:
+            # HA calls async_save internally to migrate even read-only siblings.
+            # Distinguish that read from edits arriving in another task.
+            token = _READ_ONLY_LOAD.set((self, asyncio.current_task()))
+            try:
+                return await self._async_read_settled()
+            finally:
+                _READ_ONLY_LOAD.reset(token)
+        return await self._async_read_settled()
+
+    async def _async_read_settled(self) -> dict[str, Any] | None:
+        if not self._verify_readback:
+            return await super()._async_load_owned()
+        async with self._write_lock:
+            # Never mistake an overlapping load, a delayed checkpoint, or HA's
+            # read-only emergency view for proof of what reached the file.
+            if (
+                self._data is not None
+                or self._load_empty
+                or self._load_future is not None
+            ):
+                raise OSError("Stored changes cannot yet be verified")
+            get_internal_store_manager(self.hass).async_invalidate(self.key)
+            generation = self._generation
+        # HA may migrate while loading. Holding its writer lock would deadlock.
+        value = await super()._async_load_owned()
+        if self._generation != generation:
+            raise OSError("Storage changed while verifying a save")
+        self._verify_readback = False
+        return value
+
+    def _require_writable(self) -> None:
+        if self._load_empty or self._read_only:
+            raise OSError(errno.EROFS, "Home Assistant storage is read-only")
+
+    async def async_save(self, data: dict[str, Any]) -> None:
+        # Check before agent maintenance wraps the operation in a separate
+        # task. A child inheriting a reader's context is not that reader.
+        if self._read_only and _READ_ONLY_LOAD.get() == (self, asyncio.current_task()):
+            return
+        await super().async_save(data)
+
     async def _async_save_owned(self, data: dict[str, Any]) -> None:
-        await super()._async_save_owned(data)
-        # Store.async_save otherwise only queues this generation while stopping.
-        # A critical acknowledgement requires the writer to finish, including its
-        # listener cleanup, before maintenance ownership and manager locks release.
-        if self._data is not None:
-            await self._async_handle_write_data()
+        async with self._immediate_writes:
+            self._require_writable()
+            self._generation += 1
+            generation = self._generation
+
+            def owns_pending() -> bool:
+                # Identity matters. A later checkpoint may even contain an
+                # equal value, or evaluate its factory to the same object.
+                return (
+                    self._generation == generation
+                    and self._data is not None
+                    and self._data.get("data") is data
+                )
+
+            self._receipt = receipt = _WriteReceipt(data)
+            try:
+                await super()._async_save_owned(data)
+                if owns_pending():
+                    # During shutdown HA only queues the save. Finish it before
+                    # acknowledging the user or releasing maintenance ownership.
+                    await self._async_handle_write_data()
+                    if owns_pending():
+                        raise OSError("Home Assistant did not settle the save")
+                # HA consumes a pending write without error if the store turned
+                # read-only while it waited for the native writer lock.
+                self._require_writable()
+                if not receipt.confirmed:
+                    # The pending slot can also be empty after a different
+                    # callback failed or HA coalesced a later checkpoint.
+                    raise OSError("Home Assistant could not confirm the save")
+            except BaseException as err:
+                self._verify_readback = True
+                if owns_pending():
+                    # Retire only our unconsumed envelope, synchronously before
+                    # any timer or shutdown listener can commit it. The writer
+                    # clears this slot itself before handing work to the executor.
+                    self._data = None
+                    self._async_cleanup_delay_listener()
+                    self._async_cleanup_final_write_listener()
+                if isinstance(err, TypeError):
+                    raise OSError("Home Assistant could not confirm the save") from None
+                raise
+            finally:
+                self._receipt = None
+            self._verify_readback = False
 
     async def _async_write_data(self, data: dict[str, Any]) -> None:
+        receipt = self._receipt
         try:
             await super()._async_write_data(data)
         except SerializationError:
@@ -148,6 +266,8 @@ class AcknowledgedWriteStore(RecoveryGuardedStore):
                 f"Private storage write failed: {storage_failure_reason(number)}; "
                 "the EOAI state change could not be persisted",
             ) from None
+        if receipt is not None and data.get("data") is receipt.payload:
+            receipt.confirmed = True
 
 
 class PropagatingWriteStore(AcknowledgedWriteStore):

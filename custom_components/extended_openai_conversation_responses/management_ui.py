@@ -237,6 +237,7 @@ from .model_catalog_manager import require_current_configuration_catalogue
 from .mutation_outcomes import (
     after_confirmed_mutation,
     mutation_error_code,
+    mutation_error_message,
     mutation_failure,
 )
 from .operation_settlement import async_settle_owned_operation
@@ -4383,7 +4384,9 @@ async def websocket_management(
     except (HomeAssistantError, RuntimeError, ValueError, OSError) as err:
         if isinstance(err, OSError) and mutation_failure(err) is None:
             raise
-        connection.send_error(msg["id"], mutation_error_code(err), str(err))
+        connection.send_error(
+            msg["id"], mutation_error_code(err), mutation_error_message(err)
+        )
         return
     from .function_yaml import management_function_response
 

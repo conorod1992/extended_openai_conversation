@@ -61,6 +61,9 @@
             }
         },
         "ai_task_data": {
+            "error": {
+                "task_changed": "A tarefa de IA ou o provedor mudou ou está indisponível. Nada foi salvo. Anote as alterações, feche o formulário e abra a tarefa novamente para conferir as configurações."
+            },
             "entry_type": "AI Task agent",
             "initiate_flow": {
                 "reconfigure": "Reconfigure AI Task agent",

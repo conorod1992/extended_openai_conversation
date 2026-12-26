@@ -99,12 +99,23 @@ async def test_symlinked_automation_target_survives_write_and_rollback(
     reloads = 0
     destinations = []
     replace = native.os.replace
+    link = native.os.link
 
     def record_replace(source, destination):
         destinations.append(Path(destination))
         return replace(source, destination)
 
+    def record_link(source, destination, **kwargs):
+        destination = Path(destination)
+        if destination.name.startswith(".eoai-recovery-"):
+            assert Path(source) == target
+            assert destination.parent == target.parent
+        else:
+            destinations.append(destination)
+        return link(source, destination, **kwargs)
+
     monkeypatch.setattr(native.os, "replace", record_replace)
+    monkeypatch.setattr(native.os, "link", record_link)
 
     async def reload(*args, **kwargs):
         nonlocal reloads
@@ -149,6 +160,7 @@ async def test_symlinked_automation_target_survives_write_and_rollback(
         assert path.read_bytes() == target.read_bytes()
         hass.bus.async_fire.assert_called_once()
     assert not list(target.parent.glob(".*.tmp-*"))
+    assert not list(target.parent.glob(".eoai-recovery-*"))
 
 
 async def test_symlink_rollback_keeps_the_original_canonical_destination(
@@ -365,7 +377,7 @@ async def test_reload_failure_preserves_external_edit_during_rollback(
 
     hass.services.async_call = AsyncMock(side_effect=reload_with_external_edit)
 
-    with pytest.raises(HomeAssistantError, match="external changes were preserved"):
+    with pytest.raises(HomeAssistantError, match="rollback.*eoai-recovery"):
         await NativeFunction().add_automation(
             hass,
             {"name": "add_automation"},
@@ -376,6 +388,8 @@ async def test_reload_failure_preserves_external_edit_during_rollback(
 
     assert path.read_text(encoding="utf-8") == external
     assert hass.services.async_call.await_count == 1
+    (recovery,) = path.parent.glob(".eoai-recovery-*")
+    assert recovery.read_bytes() == b"- id: existing\n  alias: Existing\n"
 
 
 @pytest.fixture(autouse=True)
@@ -627,3 +641,201 @@ async def test_scheduled_automation_rechecks_after_write_lock(
         hass.bus.async_fire.assert_called_once()
     assert hass.auth.async_get_user.await_count == 2
     hass.auth.async_get_user.assert_awaited_with("owner")
+
+
+@pytest.mark.parametrize("operation", ["create", "append", "rollback", "remove"])
+@pytest.mark.parametrize("edit", ["in_place", "replace"])
+def test_editor_immediately_after_comparison_keeps_its_file(
+    tmp_path, monkeypatch, operation, edit
+):
+    """Cover both directions of the original compare-to-publish race."""
+    path = tmp_path / "automations.yaml"
+    previous = "- id: first\n"
+    current = previous + "- id: ours\n"
+    external = b"# Edited elsewhere\r\n- id: editor\r\n"
+    if operation != "create":
+        path.write_text(
+            previous if operation == "append" else current, encoding="utf-8"
+        )
+    compare = native._assert_automation_file_unchanged
+    edits = []
+
+    def edit_after_comparison(target, expected):
+        compare(target, expected)
+        edits.append(target)
+        if edit == "replace":
+            staging = tmp_path / "editor.tmp"
+            staging.write_bytes(external)
+            staging.replace(target)
+        else:
+            target.write_bytes(external)
+
+    monkeypatch.setattr(
+        native, "_assert_automation_file_unchanged", edit_after_comparison
+    )
+    with pytest.raises(HomeAssistantError, match="changed.*Review"):
+        if operation in ("create", "append"):
+            _append_automation_atomic(path, {"id": "ours"})
+        else:
+            _restore_automation_file(
+                path, None if operation == "remove" else previous, current
+            )
+    assert edits == [path]
+    assert path.read_bytes() == external
+    assert [item for item in tmp_path.iterdir() if item.is_file()] == [path]
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_atomic_editor_while_pinned_revision_is_checked(tmp_path, monkeypatch, remove):
+    """Replacing or removing the path must invalidate a successful content read."""
+    path = tmp_path / "automations.yaml"
+    path.write_bytes(b"- id: first\n")
+    read = native._read_optional_text
+
+    def change_destination(target):
+        result = read(target)
+        if target != path:
+            if remove:
+                path.unlink()
+            else:
+                editor = tmp_path / "replacement"
+                editor.write_bytes(b"- id: other\n")
+                editor.replace(path)
+        return result
+
+    monkeypatch.setattr(native, "_read_optional_text", change_destination)
+    with pytest.raises(HomeAssistantError, match="changed"):
+        _append_automation_atomic(path, {"id": "ours"})
+    if remove:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == b"- id: other\n"
+    assert not list(tmp_path.glob(".*"))
+
+
+@pytest.mark.parametrize("operation", ["append", "rollback", "remove"])
+def test_in_place_edit_at_publication_leaves_recoverable_bytes(
+    tmp_path, monkeypatch, operation
+):
+    """An editor with the previous inode open must not lose its only copy."""
+    path = tmp_path / "automations.yaml"
+    previous = "- id: first\n"
+    current = previous + "- id: ours\n"
+    path.write_text(previous if operation == "append" else current, encoding="utf-8")
+    external = b"- id: live-edit\r\n  alias: Original ending\r\n"
+    replace, unlink = native.os.replace, native.os.unlink
+
+    def replace_with_edit(source, target):
+        assert target == path
+        target.write_bytes(external)
+        return replace(source, target)
+
+    def remove_with_edit(target, *args, **kwargs):
+        if target == path:
+            target.write_bytes(external)
+        return unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(native.os, "replace", replace_with_edit)
+    monkeypatch.setattr(native.os, "unlink", remove_with_edit)
+    with pytest.raises(HomeAssistantError, match="eoai-recovery"):
+        if operation == "append":
+            _append_automation_atomic(path, {"id": "ours"})
+        else:
+            _restore_automation_file(
+                path, None if operation == "remove" else previous, current
+            )
+    (copy,) = tmp_path.glob(".eoai-recovery-*")
+    assert copy.read_bytes() == external
+    assert not list(tmp_path.glob(".*.tmp-*"))
+    if operation == "remove":
+        assert not path.exists()
+    else:
+        assert path.read_text(encoding="utf-8") == (
+            current if operation == "append" else previous
+        )
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_unavailable_hard_links_do_not_fall_back_to_overwrite(
+    tmp_path, monkeypatch, existing
+):
+    path = tmp_path / "automations.yaml"
+    if existing:
+        path.write_bytes(b"- id: first\n")
+
+    def denied(*args, **kwargs):
+        raise PermissionError("private path")
+
+    monkeypatch.setattr(native.os, "link", denied)
+    with pytest.raises(HomeAssistantError, match="hard link support") as caught:
+        _append_automation_atomic(path, {"id": "ours"})
+    assert "private path" not in str(caught.value)
+    assert not list(tmp_path.glob(".*"))
+    if existing:
+        assert path.read_bytes() == b"- id: first\n"
+    else:
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("change", ["target", "old_handle"])
+async def test_edit_during_successful_reload_does_not_announce_success(
+    hass, monkeypatch, change
+):
+    await _disable_automation_validation(monkeypatch)
+    path = Path(hass.config.config_dir) / "automations.yaml"
+    original = b"# stay private\r\n- id: first\r\n"
+    path.write_bytes(original)
+    path.chmod(0o600)
+    external = b"- id: editor\n"
+
+    async def successful_reload(*args, **kwargs):
+        nonlocal written
+        written = path.read_bytes()
+        (backup,) = path.parent.glob(".eoai-recovery-*")
+        assert backup.read_bytes() == original
+        if os.name == "posix":
+            assert path.stat().st_mode & 0o777 == backup.stat().st_mode & 0o777 == 0o600
+        hass.data[native.automation.DOMAIN] = SimpleNamespace(
+            entities=[
+                SimpleNamespace(unique_id=item["id"])
+                for item in yaml.safe_load(written)
+            ]
+        )
+        (path if change == "target" else backup).write_bytes(external)
+
+    written = b""
+    hass.services.async_call = AsyncMock(side_effect=successful_reload)
+    with pytest.raises(HomeAssistantError, match="eoai-recovery"):
+        await NativeFunction().add_automation(
+            hass,
+            {},
+            {"automation_config": "alias: New\ntriggers: []\nactions: []\n"},
+            None,
+            [],
+        )
+    (backup,) = path.parent.glob(".eoai-recovery-*")
+    assert backup.read_bytes() == (original if change == "target" else external)
+    assert path.read_bytes() == (external if change == "target" else written)
+    hass.services.async_call.assert_awaited_once()
+    hass.bus.async_fire.assert_not_called()
+
+
+def test_guard_rejects_non_regular_file(tmp_path):
+    with pytest.raises(HomeAssistantError, match="changed"):
+        native._automation_revision(tmp_path)
+
+
+def test_automation_staging_failure_leaves_the_original_alone(tmp_path, monkeypatch):
+    path = tmp_path / "automations.yaml"
+    original = b"# Saved elsewhere\r\n[]\r\n"
+    path.write_bytes(original)
+
+    def no_staging_space(**kwargs):
+        assert kwargs["dir"] == tmp_path
+        raise OSError("No space available for staging")
+
+    monkeypatch.setattr(native, "NamedTemporaryFile", no_staging_space)
+    with pytest.raises(OSError, match="No space"):
+        _append_automation_atomic(path, {"id": "test", "alias": "Example"})
+    assert path.read_bytes() == original
+    assert {item.name for item in tmp_path.iterdir() if item.is_file()} == {path.name}

@@ -65,16 +65,12 @@ from homeassistant.helpers import (
 from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
-
-_GARAGE = "binary_sensor.garage"
-_ENTITY_LIST = [{"entity_id": _GARAGE}]
-
-
-async def _commit(hass, instance):
-    future = hass.loop.create_future()
-    instance.queue_task(SynchronizeTask(future))
-    await future
-
+from tests_real_ha.recorder_queries import (
+    ENTITY_LIST as _ENTITY_LIST,
+    GARAGE as _GARAGE,
+    commit_recorder as _commit,
+    read_history as _read,
+)
 
 async def _start_recorder(hass, config=None):
     await history.async_setup_recorder_pauses(hass)
@@ -86,21 +82,6 @@ async def _start_recorder(hass, config=None):
     await _commit(hass, instance)
     async_expose_entity(hass, conversation.DOMAIN, _GARAGE, True)
     return instance
-
-
-async def _read(hass, name, start, end, state="on"):
-    return await NativeFunction().execute(
-        hass,
-        {"type": "native", "name": name},
-        {
-            "entity_id": _GARAGE,
-            "state": state,
-            "start_time": start.isoformat(),
-            "end_time": end.isoformat(),
-        },
-        None,
-        _ENTITY_LIST,
-    )
 
 
 @pytest.mark.parametrize("withdraw", ["projection", "next_turn"])

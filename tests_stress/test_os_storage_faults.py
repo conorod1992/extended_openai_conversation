@@ -139,6 +139,18 @@ async def test_delayed_scheduler_same_process_recovers_after_write_and_read_fail
     manager = await async_setup_delayed_tools(hass)
     path = Path(manager._store.path)
 
+    # A slow provider response can outlive the two-second delay. Hold the
+    # real due worker until the intended filesystem fault is armed, otherwise
+    # its claim can run before the injection, or steal the schedule fault.
+    fault_ready = asyncio.Event()
+    execute_due = manager._async_execute_due
+
+    async def execute_after_injection(call_id):
+        await fault_ready.wait()
+        return await execute_due(call_id)
+
+    monkeypatch.setattr(manager, "_async_execute_due", execute_after_injection)
+
     async def schedule(call_id, *, expect_uncertain=False):
         arguments = {
             "delay": {"seconds": 2},
@@ -216,7 +228,9 @@ async def test_delayed_scheduler_same_process_recovers_after_write_and_read_fail
             if phase == "schedule":
                 await schedule("unacknowledged", expect_uncertain=True)
                 assert write_attempted.is_set()
+                fault_ready.set()
             else:
+                fault_ready.set()
                 await asyncio.wait_for(write_attempted.wait(), 8)
                 await asyncio.gather(original_worker, return_exceptions=True)
             assert not manager._quarantined

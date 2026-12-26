@@ -99,6 +99,14 @@ Explicit windows are limited to 31 elapsed days. A query reads up to 4,096 in-wi
 
 Home Assistant resolves `!secret` values from the configured `automations.yaml` location. The written YAML and automation-registration event retain the references.
 
+**Before enabling Add automation**, make sure one editor can own the file while the assistant saves and Home Assistant reloads. Avoid simultaneous edits in Home Assistant, scripts and file editors. EOAI serializes its own writes, checks for intervening edits and refuses to replace a file another writer just created. Its lock does not cover an independent program that renames a file over the same path. A replacement at the final instant can still be lost.
+
+EOAI uses hard links in the destination directory to protect an existing revision through reload. If the filesystem cannot do this, use Home Assistant's automation editor. On a conflict or interrupted reload, check the automation list and the saved YAML before retrying. The new automation may already be present.
+
+1. Pause edits. Check for hidden `.eoai-recovery-*` files beside the actual YAML file, including at the target of a symbolic link.
+2. Keep private copies of both the live file and any recovery files. A recovery file may still be linked to the active file, so leave the originals untouched while comparing copies. They can contain sensitive configuration.
+3. Reconcile the intended entries by ID, preserving other people's edits. Check the configuration, reload automations in Home Assistant and confirm the intended automation appears once. Only then remove any unneeded recovery files.
+
 `send_broadcast` takes a text `message` and requires either a named `destination` or `whole_home: true`. Broadcast excludes the originating satellite. A direct call confirms queue admission. A delayed call confirms scheduling and resolves and authorizes destinations when it runs. Overview shows subsequent delivery outcomes. The built-in shortcut passes the composed message literally, including a leading word such as `that`. Broadcast is also available as a Home Assistant action. [Services and actions](../services.md)
 
 Custom schemas may supply `null` for an optional `destination` or `whole_home` field. Broadcast treats the field as omitted and still requires one destination mode.

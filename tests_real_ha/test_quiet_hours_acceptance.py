@@ -509,3 +509,77 @@ async def test_failed_quiet_hours_settings_save_preserves_actual_device_policy(
     assert hass.states.get(wake).state == "off"
     await manager.async_shutdown()
     await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("discovery", ["before", "after", "restart"])
+@pytest.mark.parametrize(
+    ("manual", "limit"), [(0.71, 0.30), (0.71, 0.10), (0.15, 0.10), (None, 0.30)]
+)
+async def test_active_limit_change_respects_the_same_manual_volume(
+    hass, freezer, discovery, manual, limit
+):
+    """The five-minute discovery callback must not change who owns this speaker."""
+    from datetime import UTC, datetime
+
+    from homeassistant.const import EVENT_CALL_SERVICE
+    from homeassistant.core import callback
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    now = datetime(2026, 12, 12, 22, tzinfo=UTC)
+    freezer.move_to(now)
+    _, player, _ = _install_satellite_entities(hass)
+    _install_control_services(hass)
+    manager = await async_get_quiet_hours(hass)
+    start, end = _active_window()
+    calls = []
+
+    @callback
+    def track(event):
+        if event.data.get("domain") == "media_player" and event.data.get("service") == "volume_set":
+            calls.append(event.data["service_data"]["volume_level"])
+
+    remove = hass.bus.async_listen(EVENT_CALL_SERVICE, track)
+    try:
+        await manager.async_update_config({
+            "enabled": True, "start": start, "end": end,
+            "max_volume": 0.20, "wake_sound": "unchanged", "overrides": {},
+        })
+        await hass.async_block_till_done()
+        assert calls == [0.20]
+        freezer.move_to(now + timedelta(minutes=1))
+        if manual is not None:
+            state = hass.states.get(player)
+            hass.states.async_set(
+                player, state.state, {**state.attributes, "volume_level": manual}
+            )
+        await hass.async_block_till_done()
+        tick = now + timedelta(minutes=2 if discovery == "before" else 5, seconds=1)
+        freezer.move_to(tick)
+        async_fire_time_changed(hass, tick)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        if discovery != "before" and manual is not None:
+            assert player not in manager.active["controls"]
+        if discovery == "restart":
+            manager._cancel_scheduled_callbacks()
+            if manager._registry_unsubscribe is not None:
+                manager._registry_unsubscribe()
+                manager._registry_unsubscribe = None
+            hass.data[DOMAIN].pop(_RUNTIME_KEY, None)
+            manager = await async_get_quiet_hours(hass)
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+        freezer.move_to(tick + timedelta(minutes=1))
+        await manager.async_update_config({**manager.config.as_dict(), "max_volume": limit})
+        await hass.async_block_till_done()
+        assert hass.states.get(player).attributes["volume_level"] == (
+            manual if manual is not None else limit
+        )
+        await manager.async_set_enabled(False)
+        await hass.async_block_till_done()
+        assert hass.states.get(player).attributes["volume_level"] == (
+            manual if manual is not None else 0.60
+        )
+        assert calls == ([0.20] if manual is not None else [0.20, limit, 0.60])
+    finally:
+        remove()
+        await manager.async_shutdown()
