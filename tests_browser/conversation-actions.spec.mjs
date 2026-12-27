@@ -1,6 +1,34 @@
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
+for (const bundled of [false, true]) test('History settings help after load and refresh, bundled=' + bundled, async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("data-memory/conversations", bundled ? "&bundle=1" : ""));
+  const panel = page.locator("extended-openai-management-panel");
+  const dialog = panel.locator("#config-help-popover");
+  const topics = {
+    archive_session_timeout:"Archive session timeout",
+    archive_model_search:"Model archive search",
+    shared_archive:"Shared-household archive",
+  };
+  await expect(panel.locator("[data-help=archive_session_timeout]")).toBeVisible();
+  for (const action of ["click", "Enter"]) {
+    if (action === "Enter") expect(await panel.evaluate(host => host._patchHistorySettings())).toBe(true);
+    for (const [key, title] of Object.entries(topics)) {
+      const button = panel.locator("[data-help=" + key + "]");
+      if (action === "click") await button.click();
+      else await button.press("Enter");
+      await expect(dialog).toBeVisible();
+      await expect(dialog.locator("#config-help-title")).toHaveText(title);
+      await expect(dialog.locator("#config-help-content")).not.toBeEmpty();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await expect(button).toBeFocused();
+    }
+  }
+  await expectHarnessClean(page, errors);
+});
+
 for (const size of [51, 1]) test(`Shipped Archive deletion shows the remaining browse page (${size} records)`, async ({page}) => {
   const errors = trackPageErrors(page);
   const url = fixtureUrl("data-memory/conversations", "&seed_conversations=1&bundle=1");
