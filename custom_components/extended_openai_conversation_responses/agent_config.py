@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
@@ -14,7 +14,7 @@ from typing import Any, cast
 
 import yaml
 
-from homeassistant.core import HomeAssistant, valid_entity_id
+from homeassistant.core import HomeAssistant, async_get_hass_or_none, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import template
 
@@ -83,6 +83,7 @@ from .const import (
     CONF_MEMORY_RETRIEVAL_MODE,
     CONF_PROMPT,
     CONF_PROVIDER_TIMEOUT,
+    CONF_READ_ONLY,
     CONF_REASONING_EFFORT,
     CONF_REPEAT_LAST_RESPONSE,
     CONF_RESPONSE_VERBOSITY,
@@ -170,6 +171,7 @@ from .const import (
     DEFAULT_VOICE_UNMAPPED_POLICY,
     DEFAULT_WEB_SEARCH,
     DEFAULT_WEB_SEARCH_CONTEXT,
+    DOMAIN,
     FUNCTION_GROUP_LOADER_TOOL_NAME,
     FUNCTION_GROUP_LOADING_MODES,
     FUNCTION_GROUP_LOADING_ON_DEMAND,
@@ -313,6 +315,7 @@ AGENT_CONFIG_DEFAULTS = MappingProxyType(
         CONF_CONTEXT_TRUNCATE_STRATEGY: DEFAULT_CONTEXT_TRUNCATE_STRATEGY,
         CONF_CONTINUE_CONVERSATION: DEFAULT_CONTINUE_CONVERSATION,
         CONF_CAMERA_INSPECTION: False,
+        CONF_READ_ONLY: False,
         CONF_REPEAT_LAST_RESPONSE: True,
         CONF_SHORTCUT_CREATION_MODE: "disabled",
         CONF_SHORTCUT_CREATION: "off",
@@ -1609,6 +1612,7 @@ def normalize_agent_config(
             CONF_SPEECH_STRIP_URLS,
             CONF_LOCAL_INTENTS_ENABLED,
             CONF_CAMERA_INSPECTION,
+            CONF_READ_ONLY,
             CONF_REPEAT_LAST_RESPONSE,
             CONF_SHORTCUT_CREATION_IN_GUEST_MODE,
             CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
@@ -2157,8 +2161,30 @@ def _configured_tools_yaml(data: Mapping[str, Any]) -> str | None:
     return dump_authored_function_configuration(configured)
 
 
-@lru_cache(maxsize=64)
-def _cached_configured_tools(raw_yaml: str | None) -> tuple[dict[str, Any], ...]:
+def tool_validation_state() -> dict[str, Any] | None:
+    """Keep templates and derived validation results with their owning Core."""
+    hass = async_get_hass_or_none()
+    if hass is None:
+        # A worker may have a private validation context or none at all. Never
+        # let either its templates or its failures determine live tool health.
+        return None
+    return cast(dict[str, Any], hass.data.setdefault(f"{DOMAIN}.tool_validation", {}))
+
+
+def tool_validation_cache[**P, T](
+    validate: Callable[P, T], maxsize: int
+) -> Callable[P, T]:
+    """Reuse a bounded validator only on its owner's event loop."""
+    state = tool_validation_state()
+    if state is None:
+        return validate
+    key = f"{validate.__module__}.{validate.__qualname__}.{maxsize}"
+    if key not in state:
+        state[key] = lru_cache(maxsize=maxsize)(validate)
+    return cast(Callable[P, T], state[key])
+
+
+def _validate_configured_tools(raw_yaml: str | None) -> tuple[dict[str, Any], ...]:
     """Parse and validate one distinct persisted Function Tool revision once."""
     data: dict[str, Any] = {}
     if raw_yaml is not None:
@@ -2166,16 +2192,17 @@ def _cached_configured_tools(raw_yaml: str | None) -> tuple[dict[str, Any], ...]
     return tuple(_configured_function_tools_from_data(data))
 
 
-_last_large_configured_tools = lru_cache(maxsize=1)(
-    _cached_configured_tools.__wrapped__
-)
+def _configured_tools_cache(
+    *,
+    large: bool = False,
+) -> Callable[[str | None], tuple[dict[str, Any], ...]]:
+    return tool_validation_cache(_validate_configured_tools, 1 if large else 64)
 
 
 def _validated_tools_for_data(data: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
     raw = _configured_tools_yaml(data)
-    if cacheable_authored_config(raw):
-        return _cached_configured_tools(raw)
-    return _last_large_configured_tools(raw)
+    cache = _configured_tools_cache(large=not cacheable_authored_config(raw))
+    return cache(raw)
 
 
 def configured_function_tool_metadata_from_data(

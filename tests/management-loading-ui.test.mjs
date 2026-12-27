@@ -190,6 +190,24 @@ assert.equal(await failedLoad, undefined);
 assert.equal(panel._busy, false);
 assert.match(panel._error, /Unable to load this frontend section: lazy import failed/);
 assert.equal(renders, 1);
+assert.equal(panel._eocFrontendFailure.view, currentView);
+assert.equal(panel._eocFrontendFailure.message, panel._error);
+
+// A loader may reject without an Error. A subsequent data failure on the
+// same view is a different problem and must not show asset recovery controls.
+const retried = {...panel, _render() {}};
+await routeModule.loadSectionAlongsideAsset(
+  retried, false, () => "loaded", currentView, Promise.reject(), currentToken,
+);
+assert.match(retried._error, /Unable to load this frontend section/);
+assert.notEqual(retried._error, panel._error);
+assert.equal(retried._eocFrontendFailure.message, retried._error);
+await routeModule.loadSectionAlongsideAsset(
+  retried, false, () => Promise.reject(new Error("Settings changed")), currentView,
+  Promise.resolve(), currentToken,
+);
+assert.match(retried._error, /Settings changed/);
+assert.equal(retried._eocFrontendFailure, null);
 
 // Settling an asset just after data rendered must not rebuild an already usable
 // route. A data render that still showed a lazy feature placeholder must retry.

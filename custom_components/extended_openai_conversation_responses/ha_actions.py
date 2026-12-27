@@ -50,6 +50,12 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+# These HA response actions retrieve data. Do not count them as device or
+# list changes in spoken receipts. Other response actions can perform writes.
+_LOOKUP_ACTIONS = frozenset(
+    {("todo", "get_items"), ("calendar", "get_events"), ("weather", "get_forecasts")}
+)
+
 ActionTargetRevalidator = Callable[[HomeAssistant, set[str]], None]
 type ActionTargetCheck = tuple[set[str], Callable[[], None]]
 _ACTIVE_ACTION_TARGET_REVALIDATOR: ContextVar[ActionTargetRevalidator | None] = (
@@ -177,6 +183,7 @@ async def async_dispatch_ha_service(
     *,
     native_action: PreparedNativeAction | None = None,
     recheck_rule: Callable[[], None] | None = None,
+    accepted_power_command: Callable[[str | None], None] | None = None,
 ) -> Any:
     """Dispatch an already authorized call with a shared, prepared effect receipt.
 
@@ -259,18 +266,35 @@ async def async_dispatch_ha_service(
         check_alias = effect_signature(
             f"ha_power_{'entity' if side == 'generic' else 'generic'}", alias
         )
+    effect = {
+        "domain": domain,
+        "service": service,
+        **prepared,
+        "return_response": request_response,
+        "user_id": getattr(context, "user_id", None),
+    }
+    if accepted_power_command is not None:
+        from .tool_replay_guard import rule_power_key
+
+        # A handler can mutate its input. Capture the effective request now
+        # and publish only after a genuine HA dispatch has returned.
+        command = (
+            rule_power_key(effect)
+            if registry is not hass.services and kwargs.get("blocking")
+            else None
+        )
     receipt = execution_started(
         recovery_alias=recovery_alias,
         check_alias=check_alias,
         kind="ha_service" if registry is not hass.services else "backend",
-        prepared={
-            "domain": domain.lower(),
-            "service": service.lower(),
-            **prepared,
-            "return_response": request_response,
-            "user_id": getattr(context, "user_id", None),
-        },
+        prepared=effect,
     )
+    if receipt is not None:
+        receipt.lookup = (
+            receipt.kind == "ha_service"
+            and request_response
+            and (domain, service) in _LOOKUP_ACTIONS
+        )
     try:
         response = await registry.async_call(domain=domain, service=service, **kwargs)
     except Exception as err:
@@ -285,11 +309,13 @@ async def async_dispatch_ha_service(
             log_handled_failure(
                 _LOGGER, "Home Assistant action acknowledgement failed", err
             )
-            raise EffectOutcomeUnknown() from None
+            raise EffectOutcomeUnknown(lookup_failed=receipt.lookup) from None
         if isinstance(err, _SERVICE_SCHEMA_ERRORS):
             raise HomeAssistantError(str(err)) from err
         raise
     execution_completed(receipt)
+    if accepted_power_command is not None:
+        accepted_power_command(command)
     return response
 
 

@@ -51,6 +51,7 @@ from .exposed_attributes import (
     async_load_exposed_state_translations,
     enrich_exposed_entities,
 )
+from .function_tool_policy import RETRIEVAL_FUNCTION_TOOL_NAMES
 from .guest_mode import GuestCapabilityPolicy
 from .memory import MemoryRecord, automatic_memory_enabled, memory_revision
 from .model_payload import (
@@ -67,6 +68,7 @@ from .model_payload import (
     temporary_memory_guidance,
 )
 from .public_errors import AssistantPromptError
+from .read_only import read_only_enabled
 from .request import function_call_budget_available
 from .scope import resolve_data_scope
 from .template_diagnostics import private_rendering_diagnostics
@@ -455,7 +457,23 @@ def render_effective_prompt(
         function_calls_available and function_call_budget_available(options)
     )
 
+    read_only = read_only_enabled(options)
+    if read_only:
+        sections.append(
+            PromptSection(
+                "read_only",
+                "Read-only assistant",
+                "This assistant is read-only. Answer questions using available data. "
+                "If current state is missing, say so. Explain that you cannot act, "
+                "schedule anything, change memories or change settings when asked. "
+                "Never claim to have done so or promise that a conversation is private.",
+                "stable",
+            )
+        )
+
     def admitted(name: str) -> bool:
+        if read_only and name not in RETRIEVAL_FUNCTION_TOOL_NAMES:
+            return False
         if admitted_tool_names is None:
             return function_tools_available
         return name in admitted_tool_names
@@ -517,8 +535,12 @@ def render_effective_prompt(
                 "Temporary Memory search",
                 _with_retrieved_data_safety(
                     "Use temporary_memory_search with specific keywords to find active "
-                    "short-term facts outside the opening context. If editing a result, "
-                    "use its updated_at as expected_revision.",
+                    "short-term facts outside the opening context."
+                    + (
+                        ""
+                        if read_only
+                        else " If editing a result, use its updated_at as expected_revision."
+                    ),
                     not retrieval_safety_added,
                 ),
                 "stable",

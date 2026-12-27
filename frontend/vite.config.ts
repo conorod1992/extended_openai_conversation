@@ -1,4 +1,5 @@
 import {defineConfig} from "vite";
+import {parallelStaticImports} from "./parallel-imports";
 
 const productionFrontend =
   "../custom_components/extended_openai_conversation_responses/frontend";
@@ -6,7 +7,9 @@ const productionFrontend =
 export default defineConfig({
   // HA serves this directory below its integration URL, not at the site root.
   base: "./",
+  plugins: [parallelStaticImports],
   build: {
+    modulePreload: false,
     rollupOptions: {
       input: {
         management: `${productionFrontend}/management-panel.js`,

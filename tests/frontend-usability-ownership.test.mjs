@@ -7,6 +7,24 @@ import {captureGuestInterval, acknowledgeGuestInterval} from "../custom_componen
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
 
+test("Read-only is a deliberate choice in both directions, including stored grants", () => {
+  const permissions = {camera_inspection:true, shortcut_creation:"anyone"};
+  const limited = {...permissions, read_only:true};
+  const enable = permissionChangeText(permissions, limited);
+  assert.match(enable, /Home Assistant can act first/);
+  assert.match(enable, /may reach your provider/);
+  assert.doesNotMatch(enable, /shared satellites/);
+  assert.equal(permissionChangeText(limited, {...limited, max_tokens:400}), "");
+  const later = permissionChangeText({read_only:true}, limited);
+  assert.match(later, /only when read-only is off/);
+  assert.match(later, /shared satellites/);
+  assert.match(cameraGuidance(limited, {}).title, /Inactive while read-only/);
+  const restored = permissionChangeText(limited, {...permissions, read_only:false});
+  assert.match(restored, /permissions will apply again/);
+  assert.match(restored, /shared satellites/);
+  assert.match(restored, /still from an Assist camera/);
+});
+
 test("Only wider grants need review, including a change of selected accounts", () => {
   const selected = {shortcut_creation:"selected", shortcut_creators:["a", "b"]};
   const anyone = {shortcut_creation:"anyone"};

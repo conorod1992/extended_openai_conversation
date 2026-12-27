@@ -124,7 +124,10 @@ def hass(tmp_path: Path, monkeypatch) -> Iterator[MagicMock]:
     hass.loop.create_future = lambda: asyncio.get_running_loop().create_future()
 
     # Set hass in thread-local storage for cv.template validation
+    from custom_components.extended_openai_conversation_responses import agent_config
+
     cv._hass.hass = hass
+    monkeypatch.setattr(agent_config, "async_get_hass_or_none", lambda: hass)
     # Current HA obtains schema context from the event loop before the legacy
     # thread-local fallback. Unit schemas must use this test's own HA double.
     monkeypatch.setattr(cv, "_async_get_hass_or_none", lambda: hass, raising=False)

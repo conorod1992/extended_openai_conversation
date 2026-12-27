@@ -168,17 +168,18 @@ test("open Home Assistant page survives a real backend process death and restart
   // single authoritative configuration state, not create a duplicate or roll back
   // when the delayed acknowledgement finally settles.
   await title.fill(pendingTitle);
-  if (await panel.getByText("Unsaved changes", {exact:true}).count()) {
+  const unsaved = panel.locator("#dirty-state");
+  if (await unsaved.count()) {
+    await expect(unsaved).toHaveText("Unsaved changes");
     await panel.getByRole("button", {name: "Save changes", exact: true}).click();
-    await expect(panel.getByText("Unsaved changes", {exact: true})).toHaveCount(0, {timeout:30_000});
+    await expect(unsaved).toHaveCount(0, {timeout:30_000});
   }
 
   const afterRestartTitle = "After real HA restart";
-  const unsaved = panel.getByText("Unsaved changes", {exact: true});
   const save = panel.getByRole("button", {name: "Save changes", exact: true});
   const status = panel.locator("#toast");
   await title.fill(afterRestartTitle);
-  await expect(unsaved).toBeVisible();
+  await expect(unsaved).toHaveText("Unsaved changes");
   await save.click();
   // The replacement process starts a new revision lineage. If the panel still
   // has the old acknowledgement, exercise its conflict recovery in place.
@@ -188,10 +189,11 @@ test("open Home Assistant page survives a real backend process death and restart
       ? "revision-conflict" : "pending";
   }, {timeout: 30_000}).toMatch(/^(saved|revision-conflict)$/);
   if (await unsaved.isVisible()) {
+    await expect(unsaved).toHaveText("Check saved settings");
     await panel.getByRole("button", {name:"Refresh settings", exact:true}).click();
     await expect(status).toContainText("Configuration refreshed");
     await expect(title).toHaveValue(afterRestartTitle);
-    await expect(unsaved).toBeVisible();
+    await expect(unsaved).toHaveText("Unsaved changes");
     await save.click();
   }
   await expect(unsaved).toHaveCount(0, {timeout: 30_000});

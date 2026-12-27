@@ -19,7 +19,7 @@ function policySelect(panel, key, label, value, help, fallback = false) {
     .map((item) => typeof item === "string" ? item : item.value)
     .filter((item) => !fallback || item !== "device_mapping");
   const savedChoice = values.includes(value) ? "" : `<option value="${escape(panel, value)}" disabled selected>${fallback && value === "device_mapping" ? "Legacy fallback · no retained data" : "Invalid saved policy"}</option>`;
-  return `<div class="setting" data-field="${key}" data-setting><label for="config-${key}">${escape(panel, label)}</label><select id="config-${key}" data-config="${key}">${savedChoice}${values.map((item) => `<option value="${escape(panel, item)}" ${item === value ? "selected" : ""}>${escape(panel, policyLabels[item] || item.replaceAll("_", " "))}</option>`).join("")}</select><small>${escape(panel, help)}</small><span class="field-error" data-error="${key}"></span></div>`;
+  return `<div class="setting" data-field="${key}" data-setting><label for="config-${key}">${escape(panel, label)}</label><select id="config-${key}" data-config="${key}" aria-describedby="detail-${key}">${savedChoice}${values.map((item) => `<option value="${escape(panel, item)}" ${item === value ? "selected" : ""}>${escape(panel, policyLabels[item] || item.replaceAll("_", " "))}</option>`).join("")}</select><small id="detail-${key}">${escape(panel, help)}</small><span class="field-error" data-error="${key}"></span></div>`;
 }
 
 export function renderVoiceIdentityCore(panel) {

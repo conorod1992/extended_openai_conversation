@@ -1,6 +1,6 @@
 import {writeFile} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
-import {SETTINGS_INDEX} from "../custom_components/extended_openai_conversation_responses/frontend/management-settings-index.js";
+import {SETTINGS_INDEX} from "../frontend/contracts/management-settings.mjs";
 
 const owners = {};
 for (const {configKey, page, section} of SETTINGS_INDEX) {
@@ -35,6 +35,23 @@ await writeFile(fileURLToPath(new URL(
 export const SETTING_LOOKUP = Object.freeze(Object.fromEntries([
 ${settings.map(item => "  " + JSON.stringify(item) + ",").join("\n")}
 ].map(([key, label, description, terms]) => [
-  key, {label, aliases: [label, description, terms, key].join(" ").toLowerCase()},
+  key, {label, description, terms, aliases: [label, description, terms, key].join(" ").toLowerCase()},
 ])));
+`);
+
+// Preserve search order, targeting overrides and result formatting without
+// a second copy of every label, description, alias and route.
+const order = SETTINGS_INDEX.map(item => {
+  if (!item.configKey) return item;
+  const {configKey, label, description, terms, page, section, target, ...metadata} = item;
+  if (target !== `config-${configKey}`) metadata.target = target;
+  return Object.keys(metadata).length ? [configKey, metadata] : [configKey];
+});
+await writeFile(fileURLToPath(new URL(
+  "../custom_components/extended_openai_conversation_responses/frontend/management-setting-order.js",
+  import.meta.url,
+)), `// Generated from SETTINGS_INDEX by scripts/generate-management-owners.mjs.
+export const SETTING_ORDER = [
+${order.map(entry => "  " + JSON.stringify(entry) + ",").join("\n")}
+];
 `);

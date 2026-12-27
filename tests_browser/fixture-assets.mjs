@@ -12,3 +12,15 @@ export function frontendAsset(file, bundled = false) {
   if (!asset) throw new Error("Missing packaged frontend entry for " + file);
   return root + "dist/" + asset;
 }
+
+
+// An emitted dependency can share a name with a separate lazy entry. Walk
+// the parent’s actual static imports so the test interrupts the right file.
+export function frontendDependency(file, dependency) {
+  if (!shipped) return frontendAsset(dependency + ".js");
+  frontendAsset(file);
+  const parent = manifest[".." + root + file];
+  const matches = (parent.imports || []).map(key => manifest[key]).filter(item => item.name === dependency);
+  if (matches.length !== 1) throw new Error("Missing or ambiguous dependency " + dependency + " of " + file);
+  return root + "dist/" + matches[0].file;
+}

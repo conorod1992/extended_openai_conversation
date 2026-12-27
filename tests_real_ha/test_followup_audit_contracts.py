@@ -1247,7 +1247,7 @@ async def test_cold_runtime_and_migration_yaml_are_off_loop(hass, monkeypatch):
         return original(value, **kwargs)
 
     monkeypatch.setattr(yaml_serialization, "_load_yaml_or_json", decode)
-    agent_config._cached_configured_tools.cache_clear()
+    agent_config._configured_tools_cache().cache_clear()
     agent_config._decoded_function_tools.cache_clear()
     agent = await _agent(hass, functions=raw, max_function_calls_per_conversation=0)
     await _agent(hass, title="Runtime sibling")

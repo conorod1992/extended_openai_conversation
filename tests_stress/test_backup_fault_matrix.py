@@ -29,6 +29,9 @@ from custom_components.extended_openai_conversation_responses.guest_mode import 
 from custom_components.extended_openai_conversation_responses.knowledge import (
     async_get_knowledge,
 )
+from custom_components.extended_openai_conversation_responses.management_ui import (
+    async_management_command,
+)
 from custom_components.extended_openai_conversation_responses.memory import (
     async_get_memory,
 )
@@ -76,6 +79,7 @@ PHASES = (
 async def test_populated_export_mutate_restore_is_semantically_equal(
     hass: HomeAssistant,
     monkeypatch: pytest.MonkeyPatch,
+    hass_admin_user,
     stress_trace: list[dict],
 ) -> None:
     owner = await hass.auth.async_create_user("Backup Memory owner")
@@ -201,6 +205,36 @@ async def test_populated_export_mutate_restore_is_semantically_equal(
         await backup.async_collect_backup_snapshot(hass, entry, subentry)
     ) == semantic(target)
     await assert_fresh_contents(hass, entry, subentry, target)
+    # Check that the restored restriction is still in force, then deliberately
+    # remove it to exercise the original, independent Guest and owner contracts.
+    scope = {
+        "section": "configuration",
+        "entry_id": entry.entry_id,
+        "subentry_id": subentry.subentry_id,
+    }
+    saved = await async_management_command(
+        hass,
+        hass_admin_user.id,
+        True,
+        {
+            **scope,
+            "action": "get",
+        },
+    )
+    assert saved["config"]["read_only"] is True
+    unblocked = await async_management_command(
+        hass,
+        hass_admin_user.id,
+        True,
+        {
+            **scope,
+            "action": "save",
+            "revision": saved["revision"],
+            "config": {"read_only": False},
+        },
+    )
+    assert unblocked["config"]["read_only"] is False
+    await hass.async_block_till_done()
     agent = conversation.async_get_agent(hass, entry.entry_id)
     assert agent is not None
     wire = _install_wire(

@@ -9,29 +9,41 @@ const fixture = route => `/tests_browser/real-ha-fixture.html?route=${encodeURIC
 const panel = page => page.locator("extended-openai-management-panel");
 const title = page => panel(page).locator('[data-config="__title"]');
 const save = page => panel(page).getByRole("button", {name: "Save changes", exact: true});
-const unsaved = page => panel(page).getByText("Unsaved changes", {exact: true});
+// A draft can outlive an indeterminate save. Both footer states still need
+// user action. A change in the heading does not acknowledge the write.
+const unsaved = page => panel(page).locator("#dirty-state");
 const toast = page => panel(page).locator("#toast");
+
+async function expectDraft(page, draft, {uncertain}) {
+  const footer = panel(page).getByRole("group", {
+    name: uncertain ? "Check saved settings" : "Unsaved changes", exact: true,
+  });
+  await expect(title(page)).toHaveValue(draft);
+  await expect(footer.getByRole("button", {name: "Discard changes", exact: true})).toBeEnabled();
+  await expect(footer.getByRole("button", {
+    name: uncertain ? "Refresh settings" : "Save changes", exact: true,
+  })).toBeVisible();
+  if (uncertain) {
+    await expect(footer).toContainText("without resending changes");
+    await expect(save(page)).toHaveCount(0);
+  }
+}
 
 const saveOutcomes = page => page.evaluate(() => window.browserHarness.calls.flatMap((call, index) =>
   call.section === "configuration" && call.action === "save"
     ? [window.browserHarness.outcomes[index]?.success] : []));
 
-async function retrySave(page, draft, {mustRefresh = false} = {}) {
+async function retrySave(page, draft, {mustRefresh}) {
   const failures = await saveOutcomes(page);
   expect(failures.length).toBeGreaterThan(0);
   expect(failures.every(success => success === false)).toBe(true);
-  const action = panel(page).locator("#save-config");
-  await expect(action).toHaveText(mustRefresh ? "Refresh settings" : /^(Refresh settings|Save changes)$/);
-  await action.click();
-  await expect.poll(async () => {
-    if (!await unsaved(page).isVisible()) return "saved";
-    return (await toast(page).textContent()).includes("Configuration refreshed") ? "refreshed" : "waiting";
-  }).toMatch(mustRefresh ? /^refreshed$/ : /^(refreshed|saved)$/);
-  if (await unsaved(page).isVisible()) {
-    await expect(title(page)).toHaveValue(draft);
+  if (mustRefresh) {
+    await panel(page).getByRole("button", {name: "Refresh settings", exact: true}).click();
+    await expect(toast(page)).toContainText("Configuration refreshed");
+    await expectDraft(page, draft, {uncertain: false});
     expect(await saveOutcomes(page)).toEqual(failures);
-    await save(page).click();
   }
+  await save(page).click();
   await expect(unsaved(page)).toHaveCount(0);
   expect(await saveOutcomes(page)).toEqual([...failures, true]);
 }
@@ -61,8 +73,7 @@ test("dropped save keeps its draft and the authoritative HA state", async ({page
   await save(page).click();
   await expect.poll(() => dropped).toBe(1);
   await expect(toast(page)).toContainText("Unable to save configuration");
-  await expect(title(page)).toHaveValue(draft);
-  await expect(unsaved(page)).toBeVisible();
+  await expectDraft(page, draft, {uncertain: true});
 
   const fresh = await page.context().newPage();
   try {
@@ -86,12 +97,14 @@ test("expired transport and owner-to-restricted change never claim a successful 
     const before = (await saveOutcomes(page)).length;
     await title(page).fill(draft);
     await control(page, identity);
-    await save(page).click();
-    await expect.poll(async () => (await saveOutcomes(page)).slice(before)).toEqual([false]);
-    await expect(toast(page)).toContainText("Unable to save configuration");
-    await expect(title(page)).toHaveValue(draft);
-    await expect(unsaved(page)).toBeVisible();
-    await control(page, "owner");
+    try {
+      await save(page).click();
+      await expect.poll(async () => (await saveOutcomes(page)).slice(before)).toEqual([false]);
+      await expect(toast(page)).toContainText("Unable to save configuration");
+      await expectDraft(page, draft, {uncertain: identity === "expired"});
+    } finally {
+      await control(page, "owner");
+    }
     const fresh = await page.context().newPage();
     try {
       await fresh.goto(fixture("assistant/basics"));
@@ -99,7 +112,7 @@ test("expired transport and owner-to-restricted change never claim a successful 
     } finally { await fresh.close(); }
   }
   const draft = `Protected restricted draft ${seed}`;
-  await retrySave(page, draft);
+  await retrySave(page, draft, {mustRefresh: false});
   await page.goto(fixture("assistant/basics"));
   await expect(title(page)).toHaveValue(draft);
 });
@@ -149,7 +162,7 @@ test("long-lived browser and fresh browser agree after seeded saves", async ({pa
     const value = `Nightly ${seed} revision ${index}`;
     await title(page).fill(value);
     await panel(page).getByRole("button", {name: "Save changes", exact: true}).click();
-    await expect(panel(page).getByText("Unsaved changes", {exact: true})).toHaveCount(0);
+    await expect(unsaved(page)).toHaveCount(0);
   }
   const expected = `Nightly ${seed} revision 11`;
   const fresh = await page.context().newPage();

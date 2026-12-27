@@ -320,3 +320,70 @@ test.describe("an HA locale change while the English management panel is open", 
     });
   }
 });
+
+
+test.describe("model change with an immediate validation reply", () => {
+  test.use({hasTouch:true});
+
+  async function editModel(page) {
+    await page.goto(fixtureUrl("assistant/model-responses"));
+    const host = panel(page);
+    const model = host.locator('[data-config="chat_model"]');
+    await expect(model).toHaveValue("gpt-5-mini");
+    await model.fill("gpt-4.1");
+    await expect(model).toBeFocused();
+    return {host, model};
+  }
+
+  for (const gesture of ["click", "tap"]) {
+    for (const action of ["Save changes", "Discard changes"]) {
+      test(gesture + " activates " + action + " on the first attempt", async ({page}) => {
+        const errors = trackPageErrors(page);
+        if (gesture === "tap") await page.setViewportSize(narrow);
+        const {host, model} = await editModel(page);
+        const button = host.getByRole("button", {name:action, exact:true});
+        await button[gesture]();
+        await expect(host.locator("#save-config")).toHaveCount(0);
+        const saved = action === "Save changes";
+        const expected = saved ? "gpt-4.1" : "gpt-5-mini";
+        await expect(model).toHaveValue(expected);
+        const requests = await page.evaluate(() => browserHarness.calls.filter(c => c.section === "configuration"));
+        // A touch discard can retire the edit before the lookup returns.
+        // A mouse press exercises synchronous change before button release.
+        if (gesture === "click") {
+          expect(requests.some(r => r.action === "validate" && r.config?.chat_model === "gpt-4.1")).toBe(true);
+        }
+        expect(requests.filter(r => r.action === "save").map(r => r.config)).toEqual(saved ? [{chat_model:"gpt-4.1"}] : []);
+        await page.goto(fixtureUrl("assistant/model-responses"));
+        await expect(model).toHaveValue(expected);
+        await expectHarnessClean(page, errors);
+      });
+    }
+  }
+
+  test("Tab reaches API help and the format control without losing the model", async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize(narrow);
+    const {host, model} = await editModel(page);
+    const help = host.getByRole("button", {name:"More information about Provider API format"});
+    await model.press("Tab");
+    await expect(help).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(host.locator("#config-api_mode")).toBeFocused();
+    await expect(model).toHaveValue("gpt-4.1");
+    await expect(host.locator("#save-config")).toBeEnabled();
+    await expectHarnessClean(page, errors);
+  });
+
+  test("a single tap on Review changes reaches the pending model edit", async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize(narrow);
+    const {host, model} = await editModel(page);
+    await host.getByRole("button", {name:"Review changes", exact:true}).tap();
+    await expect(host.locator("#dirty-state")).toBeFocused();
+    await expect(host.locator("#save-config")).toBeInViewport({ratio:1});
+    await expect(model).toHaveValue("gpt-4.1");
+    expect(await page.evaluate(() => browserHarness.calls.filter(c => c.action === "save"))).toEqual([]);
+    await expectHarnessClean(page, errors);
+  });
+});

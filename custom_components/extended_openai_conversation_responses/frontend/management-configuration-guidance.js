@@ -68,8 +68,14 @@ export function apiModeConsequence(config = {}, guidance = {}) {
   };
 }
 
+const readOnlyPause = {
+  kind:"dormant", title:"Inactive while read-only",
+  text:"Your choice is kept for when the assistant can act again.",
+};
+
 export function cameraGuidance(config, runtime) {
   if (!config.camera_inspection) return null;
+  if (config.read_only) return readOnlyPause;
   const models = runtime.camera_models;
   const mode = config.api_mode === "auto"
     ? runtime.camera_route_model === config.chat_model && runtime.effective_api_mode : config.api_mode;
@@ -90,6 +96,7 @@ export function cameraGuidance(config, runtime) {
 }
 
 export function webSearchConflict(config = {}, guidance = {}) {
+  if (config.read_only && config.web_search) return readOnlyPause;
   const status = guidance.web_search || {};
   if (!config.web_search || status.available !== false) return null;
   if (status.reason === "requires_responses") {
@@ -121,7 +128,7 @@ export function webSearchConflict(config = {}, guidance = {}) {
 }
 
 export function webSearchDetailConsequence(config = {}, guidance = {}) {
-  if (!config.web_search || guidance.web_search?.available === false) return null;
+  if (config.read_only || !config.web_search || guidance.web_search?.available === false) return null;
   if (!["medium", "high"].includes(config.web_search_context)) return null;
   return {
     kind: "info",
@@ -131,6 +138,7 @@ export function webSearchDetailConsequence(config = {}, guidance = {}) {
 }
 
 export function skillLoaderConflict(config = {}, guidance = {}) {
+  if (config.read_only && config.skills?.length) return readOnlyPause;
   const status = guidance.skills;
   if (!config.skills?.length || status?.available !== false) return null;
   return {
@@ -230,16 +238,34 @@ function decorateProviderGuidance(panel) {
   const config = activeConfig(panel);
   const runtime = activeRuntimeGuidance(panel);
 
-  const camera = root.querySelector('[data-field="camera_inspection"]');
-  if (camera) {
-    const guidance = cameraGuidance(config, runtime);
-    placeGuidance(panel, camera, "afterend", guidance, "camera");
-    const control = camera.querySelector("input");
+  for (const [field, key, guidance] of [
+    ["read_only", "read-only", config.read_only && {
+      kind:"info",
+      title:config.exposed_entities_enabled ? "Exposed entity context is on" : "Exposed entity context is off",
+      text:config.exposed_entities_enabled
+        ? "Your provider can receive exposed device states. Preview the request to check what is included."
+        : "For device questions, review which names and states you want to send to your provider.",
+      action:{label:"Review device context", page:"assistant", subsection:"prompt-context", target:"config-exposed_entities_enabled"},
+    }],
+    ["camera_inspection", "camera", cameraGuidance(config, runtime)],
+    ["voice_scope_policy", "voice-repeat", (config.repeat_last_response ?? true) && {
+      kind:"info",
+      title:"Sharing a satellite?",
+      text:"With Repeat last response on, anyone at the same satellite can ask to hear an eligible reply for two minutes. A device assignment cannot identify the speaker.",
+      action:{label:"Review repeat setting", page:"capabilities", subsection:"home-assistant", target:"config-repeat_last_response"},
+    }],
+  ]) {
+    const setting = root.querySelector(`[data-field="${field}"]`);
+    if (!setting) continue;
+    placeGuidance(panel, setting, "afterend", guidance, key);
+    const control = setting.querySelector(`[data-config="${field}"]`);
+    if (!control) continue;
     const descriptions = new Set((control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
-    descriptions.delete("camera-guidance");
+    const id = key + "-guidance";
+    descriptions.delete(id);
     if (guidance) {
-      const note = root.querySelector('[data-eoc-guidance-generated="camera"]');
-      note.id = "camera-guidance";
+      const note = root.querySelector(`[data-eoc-guidance-generated="${key}"]`);
+      note.id = id;
       note.setAttribute("role", "status");
       descriptions.add(note.id);
     }
@@ -330,7 +356,7 @@ export function enhanceConfigurationGuidance(panel) {
   refreshModelGuidance(panel);
   enhanceGroup(panel, "dependencies", [config.conversation_continuity, config.web_search, config.archive_enabled, config.speech_processing_enabled, config.local_intents_enabled, panel._result?.local_handling || panel._configData?.local_handling], decorateDependencies);
   enhanceGroup(panel, "memory", [config.memory_retrieval_mode], decorateMemory);
-  enhanceGroup(panel, "provider", [config.camera_inspection, config.chat_model, config.max_function_calls_per_conversation, config.api_mode, config.web_search, config.web_search_context, config.skills, activeRuntimeGuidance(panel)], decorateProviderGuidance);
+  enhanceGroup(panel, "provider", [config.repeat_last_response, config.read_only, config.exposed_entities_enabled, config.camera_inspection, config.chat_model, config.max_function_calls_per_conversation, config.api_mode, config.web_search, config.web_search_context, config.skills, activeRuntimeGuidance(panel)], decorateProviderGuidance);
   enhanceGroup(panel, "search", [capabilities, panel._eocSearchResultsRevision], decorateSearchAvailability);
   bindGuidanceRoutes(panel);
 }
@@ -356,7 +382,7 @@ function refreshRuntimeGuidance(panel) {
 }
 
 export function configurationGuidanceChanged(panel, key, committed = false) {
-  if (["camera_inspection", "chat_model", "max_function_calls_per_conversation", "conversation_continuity", "web_search", "archive_enabled", "speech_processing_enabled", "local_intents_enabled", "memory_retrieval_mode", "api_mode", "web_search_context", "skills", ...MODEL_PARAMETERS.map((spec) => spec.key)].includes(key)) queueEnhance(panel);
+  if (["read_only", "exposed_entities_enabled", "camera_inspection", "chat_model", "max_function_calls_per_conversation", "conversation_continuity", "web_search", "archive_enabled", "speech_processing_enabled", "local_intents_enabled", "memory_retrieval_mode", "api_mode", "web_search_context", "skills", ...MODEL_PARAMETERS.map((spec) => spec.key)].includes(key)) queueEnhance(panel);
   if (key === "api_mode" && committed) refreshRuntimeGuidance(panel);
 }
 

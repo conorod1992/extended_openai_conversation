@@ -1,8 +1,8 @@
 import {same, clone, saveBarMarkup} from "./unsaved-state.js";
-import {reconcileSavedConfiguration} from "./configuration-save-dom.js";
+import {reconcileSavedConfiguration, refreshConfigurationSaveBar} from "./configuration-save-dom.js";
 import {isConfigurationSnapshot, isConfigurationRevisionConflict} from "./configuration-response.js";
 import {requireMutationAcknowledgement, captureConfigurationDraftOwner, captureConfigurationOwner, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement, reconcileConfigurationAcknowledgement, discardConfigurationDraft, recoverCommittedRetention, USAGE_RETENTION_FIELDS, markConfigurationSaveRecovery, uncertainConfigurationSave} from "./configuration-acknowledgement.js";
-import {permissionChangeText} from "./shortcut-settings.js";
+import {permissionChangeText, sharesConnection} from "./shortcut-settings.js";
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {SETTING_LOOKUP} from "./management-setting-lookup.js";
 import {focusManagementSetting} from "./frontend-navigation.js";
@@ -24,6 +24,50 @@ function fieldErrorKey(key) {
 
 const baseErrorKey = key => fieldErrorKey(key.split(/\[|\./)[0]);
 
+function syncConfigurationAccess(panel, selected, owner, recovery) {
+  const unknown = recovery?.fields?.includes("read_only");
+  const notice = panel.shadowRoot.querySelector("[data-read-only]");
+  if (notice) notice.hidden = Boolean(unknown || !selected?.read_only);
+  const access = panel.shadowRoot.getElementById("read-only-status");
+  if (!access || !owner) return;
+  const saved = panel._configData?.config?.read_only;
+  const text = unknown ? "Saved access is unconfirmed. Select Refresh settings before relying on this switch."
+    : panel._eocConfigurationSubmission?.fields?.includes("read_only") ? "Save pending…"
+    : saved === panel._draft.read_only ? ""
+    : saved ? "Last confirmed on. Save to turn it off." : "Last confirmed off. Save to turn it on.";
+  if (access.textContent !== text) access.textContent = text;
+}
+
+function syncRecoveryControls(panel, save, refreshing, recovery) {
+  const check = Boolean(refreshing || recovery);
+  const label = refreshing ? "Refreshing…" : check ? "Refresh settings" : save.dataset.label;
+  if (save.textContent !== label) save.textContent = label;
+  save.toggleAttribute("data-refresh", check);
+  if (refreshing) save.disabled = true;
+  const discard = panel.shadowRoot.getElementById("revert-config");
+  if (discard) {
+    discard.hidden = check && !panel._configDirty;
+    discard.disabled = Boolean(refreshing || panel._busy);
+  }
+  const bar = save.closest(".save-bar");
+  const heading = bar?.querySelector("#dirty-state");
+  if (heading) {
+    const title = check ? "Check saved settings" : "Unsaved changes";
+    if (heading.textContent !== title) heading.textContent = title;
+  }
+  const help = bar?.querySelector("small.help");
+  if (help && check) {
+    help.dataset.original ??= help.textContent;
+    const text = (recovery?.fields?.includes("read_only") ? "Saved access is unconfirmed. " : "")
+      + "Refresh checks saved settings without resending changes."
+      + (panel._configDirty ? " Discard only clears the draft." : "");
+    if (help.textContent !== text) help.textContent = text;
+  } else if (help?.dataset.original) {
+    help.textContent = help.dataset.original;
+    delete help.dataset.original;
+  }
+}
+
 function syncReviewControls(panel) {
   // The dirty event can precede insertion or removal of the local save bar.
   if (panel._eocReviewQueued) return;
@@ -37,15 +81,24 @@ function syncReviewControls(panel) {
       && panel._canAccessView?.(panel._page, panel._subsection) !== false;
     const scope = panel._unsavedState?.scopes.get(panel._viewKey());
     const page = active && root.getElementById("save-page") && scope?.isCurrent();
+    const selected = panel._selectedAgent();
+    const owner = active && panel._draft && panel._draftAgentId === panel._agentId && selected;
+    const recovery = selected && uncertainConfigurationSave(panel);
+    const refreshing = owner && panel._eocRecoveryRead && configurationSubmissionIsCurrent(panel, panel._eocRecoveryRead);
+    const check = refreshing || recovery;
+    // A reversion can remove the inline footer while saving. Its recovery
+    // obligation survives even when the new draft matches the old baseline.
+    // Conversely, a fresh read can settle the last edit without changing the
+    // route markup. Update just the controls so focus stays in the form.
+    if (owner && !panel._busy && !panel._configurationSaving
+        && root.querySelector("main #save-bar-anchor,main #memory-settings-save-anchor")) {
+      refreshConfigurationSaveBar(panel, check);
+    }
     const save = root.getElementById("save-config");
-    const agent = active && panel._draftAgentId === panel._agentId && save && panel._selectedAgent();
-    const refreshing = agent && panel._eocRecoveryRead && configurationSubmissionIsCurrent(panel, panel._eocRecoveryRead);
-    const check = agent && (refreshing || uncertainConfigurationSave(panel));
+    const agent = save && owner;
+    syncConfigurationAccess(panel, selected, owner, recovery);
     if (agent && !panel._configurationSaving) {
-      const label = refreshing ? "Refreshing…" : check ? "Refresh settings" : save.dataset.label;
-      if (save.textContent !== label) save.textContent = label;
-      save.toggleAttribute("data-refresh", !!check);
-      if (refreshing) save.disabled = true;
+      syncRecoveryControls(panel, save, refreshing, recovery);
     }
     const update = (node, text, label) => {
       const button = node.nextElementSibling;
@@ -70,7 +123,8 @@ export function syncSharedConfigurationBar(panel) {
   if (!host) return;
   syncReviewControls(panel);
   const main = root.querySelector("main");
-  const visible = Boolean((panel._configDirty || panel._configurationSaving)
+  const recovery = panel._draft && uncertainConfigurationSave(panel);
+  const visible = Boolean((panel._configDirty || panel._configurationSaving || recovery)
     && panel._data?.is_admin && panel._draftAgentId === panel._agentId
     && panel._canAccessView?.(panel._page, panel._subsection) !== false
     && panel._draft && panel._configData?.config && panel._selectedAgent()
@@ -87,7 +141,8 @@ export function syncSharedConfigurationBar(panel) {
   const save = host.querySelector("#save-config");
   save.disabled = pending || panel._busy;
   const title = host.querySelector("#assistant-dirty-state");
-  const heading = `Unsaved assistant settings · ${assistantScopeLabel(panel._selectedAgent())}`;
+  const description = recovery ? "Check saved settings" : "Unsaved assistant settings";
+  const heading = `${description} · ${assistantScopeLabel(panel._selectedAgent())}`;
   if (title.textContent !== heading) title.textContent = heading;
   const label = pending ? "Saving…" : save.dataset.label;
   if (save.textContent !== label) save.textContent = label;
@@ -347,8 +402,16 @@ async function saveConfiguration(panel, button) {
         "Save Voice Identity changes", assistant,
       ))) return;
     }
-    const permissions = permissionChangeText(submission.baseline, {...submission.baseline, ...changed});
-    if (permissions && !confirmed(await panel._confirm("Expand assistant access?", permissions, "Save permissions", assistant))) return;
+    const sharedConnection = changed.read_only === true && sharesConnection(panel, assistant);
+    const proposed = {...submission.baseline, ...changed};
+    const permissions = permissionChangeText(submission.baseline, proposed, sharedConnection);
+    if (permissions) {
+      const readOnly = changed.read_only;
+      const title = readOnly === true ? "Turn on read-only?" : readOnly === false ? "Turn off read-only?"
+        : submission.baseline.read_only ? "Save permissions for later?" : "Expand assistant access?";
+      const action = readOnly === true ? "Save and turn on read-only" : readOnly === false ? "Save and turn off read-only" : "Save permissions";
+      if (!confirmed(await panel._confirm(title, permissions, action, assistant, {danger:!proposed.read_only}))) return;
+    }
     const result = await panel._call("configuration", "save", {
       config: changed,
       ...(dirty.has("__title") ? {title: submittedTitle} : {}),
@@ -364,7 +427,9 @@ async function saveConfiguration(panel, button) {
       return;
     }
 
-    requireMutationAcknowledgement(result?.valid === true && isConfigurationSnapshot(result, "full", {
+    requireMutationAcknowledgement(result?.valid === true
+      && (!Object.hasOwn(changed, "read_only") || result.config?.read_only === changed.read_only)
+      && isConfigurationSnapshot(result, "full", {
       baseline: submission.baseline, submitted: submission.fields, recovery: true,
     }), "saving configuration");
     panel._eocConfigurationConflictFields = null;
@@ -403,7 +468,7 @@ async function saveConfiguration(panel, button) {
     }
     if (configurationSubmissionIsCurrent(panel, submission)) {
       const accessUnknown = !committed && err.mutationOutcome === "uncertain"
-        && submission.fields.some(key => key === "camera_inspection" || key.startsWith("shortcut_"));
+        && submission.fields.some(key => key === "read_only" || key === "camera_inspection" || key.startsWith("shortcut_"));
       panel._toast(accessUnknown
         ? `Save unconfirmed for ${assistantScopeLabel(assistant)}. Select Refresh settings to check current access without resending. Recheck access after Home Assistant restarts.`
         : committed ? err.message : `Unable to save configuration: ${err.message || String(err)}`, true);

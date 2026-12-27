@@ -2,7 +2,12 @@
   "schema_version": 1,
   "purpose": "Reviewed source-level tripwire for interactive frontend markup. Runtime reachability is exercised by tests_browser/control-reachability.spec.mjs.",
   "interactive_marker_pattern": "<(?:button|input|select|textarea|summary|a)\\\\b|<ha-selector\\\\b|role=[\\\"'](?:button|switch|checkbox|link|tab)[\\\"']",
-  "expected_total_markers": 503,
+  "expected_total_markers": 506,
+  "route_groups": {
+    "Assistant and navigation": ["overview", "guide", "assistant"],
+    "Capabilities": ["capabilities"],
+    "Data and maintenance": ["data-memory", "usage-maintenance"]
+  },
   "viewports": [
     {
       "name": "small-phone",
@@ -49,7 +54,7 @@
     "guest-mode-ui.js": 11,
     "guide-page-impl.js": 6,
     "ha-llm-tools-list.js": 3,
-    "ha-llm-tools.js": 9,
+    "ha-llm-tools.js": 11,
     "management-actions.js": 1,
     "management-decision-guidance.js": 3,
     "management-dialogs.js": 2,
@@ -69,6 +74,7 @@
     "management-scheduled-actions.js": 3,
     "management-temporary-memory.js": 16,
     "memory-settings-ui.js": 5,
+    "memory-explanation.js": 1,
     "memory-view-switch.js": 1,
     "model-bench.js": 10,
     "model-catalog.js": 2,

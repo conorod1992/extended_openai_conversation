@@ -99,16 +99,24 @@ def test_reachability_campaign_is_part_of_normal_and_nightly_browser_discovery()
         "tests_browser/control-reachability.spec.mjs::chromium::"
         "control-reachability.spec.mjs::"
     )
-    for viewport in _payload()["viewports"]:
+    inventory = _payload()
+    routes = json.loads(ROUTES.read_text(encoding="utf-8"))["routes"]
+    sections = {route.split("/", 1)[0] for route in routes}
+    groups = inventory["route_groups"]
+    assert all(groups.values())
+    grouped = [part for group in groups.values() for part in group]
+    assert sorted(grouped) == sorted(sections)
+    for viewport in inventory["viewports"]:
         assert (
             prefix
             + f"conditional recovery controls remain reachable ({viewport['name']})"
         ) in reviewed
-        assert (
-            prefix
-            + "all rendered controls remain reachable across shipped routes and viewports::"
-            + f"reachable controls: {viewport['name']}"
-        ) in reviewed
+        for group in groups:
+            assert (
+                prefix
+                + "all rendered controls remain reachable across shipped routes and viewports::"
+                + f"reachable controls: {viewport['name']} / {group}"
+            ) in reviewed
 
 
 def test_review_controls_account_for_both_mobile_save_footers() -> None:

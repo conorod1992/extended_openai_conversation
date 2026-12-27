@@ -29,6 +29,7 @@ from custom_components.extended_openai_conversation_responses.ha_tool_result_com
 from custom_components.extended_openai_conversation_responses.function_tool_policy import (
     is_integration_owned_read_only_tool,
 )
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
 
@@ -192,6 +193,23 @@ def test_truthy_non_string_tool_name_keeps_request_round_definition() -> None:
 
     assert latest_function_tool_for_execution(agent, request_tool) is request_tool
     resolver.assert_not_called()
+
+
+def test_read_only_live_revision_blocks_previously_advertised_write() -> None:
+    """No schema resolver or dispatch runs after an access restriction."""
+    advertised = _tool("notify", {"type": "service", "service": "notify.current"})
+    agent, entry_lookup, resolver = _resolution_agent([advertised])
+    entry_lookup.return_value.subentries["agent-1"].data["read_only"] = True
+    with pytest.raises(HomeAssistantError, match="read-only"):
+        latest_function_tool_for_execution(agent, advertised)
+    resolver.assert_not_called()
+    entry_lookup.assert_called_once_with("entry-1")
+    with pytest.raises(HomeAssistantError, match="read-only"):
+        configured_function_tool_for_execution(agent, "notify")
+    allowed = _tool("who", {"type": "native", "name": "get_user_from_user_id"})
+    resolver.return_value = [allowed]
+    assert latest_function_tool_for_execution(agent, allowed) is allowed
+    assert configured_function_tool_for_execution(agent, "who") is allowed
 
 
 def test_ha_llm_reference_match_preserves_request_round_schema() -> None:

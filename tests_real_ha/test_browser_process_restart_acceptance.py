@@ -336,7 +336,7 @@ async def test_open_browser_survives_true_home_assistant_process_restart(
 
 async def _ensure_entry(hass: Any) -> Any:
     """Create the persisted integration entry on first boot, reuse it thereafter."""
-    from homeassistant.config_entries import ConfigEntryState, SOURCE_USER
+    from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
     from homeassistant.const import CONF_API_KEY, CONF_NAME
     from homeassistant.data_entry_flow import FlowResultType
 
@@ -382,19 +382,21 @@ async def _ensure_browser_auth(hass: Any, sync_dir: Path, base_url: str) -> None
         return
 
     from homeassistant.auth.const import GROUP_ID_ADMIN
-    from pytest_homeassistant_custom_component.common import CLIENT_ID
 
+    # This fresh HA process has no pytest plugin aliases. Use the actual
+    # loopback frontend origin for both sides of the test browser session.
+    client_id = f"{base_url}/"
     user = await hass.auth.async_create_user(
         "Browser Process Restart Admin", group_ids=[GROUP_ID_ADMIN]
     )
-    refresh_token = await hass.auth.async_create_refresh_token(user, CLIENT_ID)
+    refresh_token = await hass.auth.async_create_refresh_token(user, client_id)
     access_token = hass.auth.async_create_access_token(refresh_token)
     expires_in = int(refresh_token.access_token_expiration.total_seconds())
     auth_path.write_text(
         json.dumps(
             {
                 "hassUrl": base_url,
-                "clientId": CLIENT_ID,
+                "clientId": client_id,
                 "expires": int(time.time() * 1000) + expires_in * 1000,
                 "refresh_token": refresh_token.token,
                 "access_token": access_token,

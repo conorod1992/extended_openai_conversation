@@ -497,6 +497,18 @@ async def test_auto_web_search_probes_production_responses_path():
     client.chat.completions.create.assert_not_awaited()
 
 
+async def test_read_only_probe_leaves_web_search_and_skills_dormant():
+    result, client, _ = await _run(
+        {"read_only": True, CONF_WEB_SEARCH: True, "skills": ["weather"]}
+    )
+    checks = {check.name: check for check in result.checks}
+    assert checks["Read-only assistant"].status == "Passed"
+    assert checks["Web Search"].message == "Inactive while read-only"
+    assert checks["Skills"].status == "Skipped"
+    sent = client.chat.completions.create.await_args.kwargs
+    assert all(t["type"] != "web_search" for t in sent.get("tools", []))
+
+
 async def test_invalid_authentication() -> None:
     hass, entry, subentry, client, usage = _objects()
     request = MagicMock()

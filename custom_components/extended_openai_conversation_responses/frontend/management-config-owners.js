@@ -6,6 +6,7 @@ export const CONFIG_OWNER_BY_KEY = Object.freeze({
   "satellite_provider_timeout": "assistant/basics",
   "max_function_calls_per_conversation": "assistant/basics",
   "function_tool_error_recovery": "assistant/basics",
+  "read_only": "assistant/basics",
   "camera_inspection": "assistant/basics",
   "chat_model": "assistant/model-responses",
   "azure_model": "assistant/model-responses",

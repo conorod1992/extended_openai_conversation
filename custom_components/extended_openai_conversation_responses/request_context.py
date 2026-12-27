@@ -19,7 +19,16 @@ from .operation_settlement import async_wait_owned_cleanup
 
 if TYPE_CHECKING:
     from .function_groups import FunctionGroupSession
+    from .memory_explanation import PromptMemories
     from .scope import ResolvedDataScope
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RuleHandoff:
+    """Local work finished before this assistant forwarded the request to AI."""
+
+    owner: object
+    power_key: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +47,8 @@ class ConversationTurnContext:
     temporary_scope: str | None = None
     function_group_session: FunctionGroupSession | None = None
     memory_session: tuple[str, int] | None = None
+    prompt_memories: PromptMemories | None = None
+    rule_handoff: RuleHandoff | None = None
     request_skips: frozenset[str] = frozenset()
 
 
@@ -45,6 +56,12 @@ _NO_TURN = ConversationTurnContext()
 _ACTIVE_TURN: ContextVar[ConversationTurnContext] = ContextVar(
     "extended_openai_conversation_turn", default=_NO_TURN
 )
+
+
+def current_rule_handoff(entity: object) -> RuleHandoff | None:
+    """Nested calls and other assistants cannot inherit a command receipt."""
+    handoff = _ACTIVE_TURN.get().rule_handoff
+    return handoff if handoff is not None and handoff.owner is entity else None
 
 
 @dataclass(frozen=True, slots=True)

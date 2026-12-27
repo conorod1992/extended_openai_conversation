@@ -79,6 +79,9 @@ async def real_ha_prerequisites(
     from custom_components.extended_openai_conversation_responses.ha_permissions import (
         bind_active_ha_context,
     )
+    from tests_real_ha.recorder_lifecycle import async_finish_recorder_startup
 
     with bind_active_ha_context(None):
         yield
+
+    await async_finish_recorder_startup(hass)

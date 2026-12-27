@@ -34,9 +34,10 @@ from custom_components.extended_openai_conversation_responses.conversation impor
 from custom_components.extended_openai_conversation_responses.scope import user_scope
 from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_API_KEY, EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
+from tests_real_ha.recorder_lifecycle import async_fire_final_write
 
 OWNER_SCOPE = "user:alice"
 
@@ -237,8 +238,7 @@ async def test_real_ha_unload_reload_rehydrates_durable_agent_state(
     # registers a final-write listener so pending state is committed during a
     # graceful shutdown. Exercise that real restart durability boundary before
     # discarding process-local manager objects.
-    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
-    await hass.async_block_till_done()
+    await async_fire_final_write(hass)
 
     before = {
         "memory": await first._memory.async_backup_data(),

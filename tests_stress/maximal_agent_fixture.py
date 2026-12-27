@@ -99,6 +99,7 @@ FIXTURE_OVERRIDES = {
     "prompt": "Preserve café 🎯 and answer in English.",
     "provider_timeout": 220,
     "reasoning_effort": "medium",
+    "read_only": True,
     "repeat_last_response": False,
     "response_verbosity": "low",
     "satellite_provider_timeout": 65,

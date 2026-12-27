@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime
 import json
 import logging
-from typing import Any
+from typing import Any, cast
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, async_get_hass_or_none
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 
 from .const import CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL, DOMAIN
 from .helpers import (
@@ -81,6 +81,22 @@ def configured_lifecycle(
     return lifecycle_snapshot(model, today=today)
 
 
+async def async_validate_inherited_model[**P, T](
+    hass: HomeAssistant, validate: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Keep model migration checks off the loop with the correct template owner."""
+    if async_get_hass_or_none() is not hass:
+        # Without a running Core, async_validate would run on the calling thread.
+        return await asyncio.to_thread(validate, *args, **kwargs)
+
+    @cv.not_async_friendly
+    def check(_: None) -> T:
+        # Readiness can validate script and template tools even on a cold boot.
+        return validate(*args, **kwargs)
+
+    return cast(T, await cv.async_validate(hass, check, None))
+
+
 async def async_inherited_openai_model_notice(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -99,8 +115,8 @@ async def async_inherited_openai_model_notice(
     subentry_type = getattr(subentry, "subentry_type", "conversation")
     if not inherits_direct_openai_model(options, entry_data, client=client):
         return None
-    model = await asyncio.to_thread(
-        select_inherited_openai_replacement, options, entry_data, subentry_type
+    model = await async_validate_inherited_model(
+        hass, select_inherited_openai_replacement, options, entry_data, subentry_type
     )
     if model is None:
         return _inherited_model_settings_notice(subentry_type)
@@ -117,7 +133,8 @@ async def async_inherited_openai_model_notice(
         )
     except HomeAssistantError:
         return None
-    if await asyncio.to_thread(
+    if await async_validate_inherited_model(
+        hass,
         incompatible_inherited_model_rule,
         rules,
         options,

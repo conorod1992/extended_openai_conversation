@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import suppress
 import logging
 from types import MappingProxyType
@@ -129,7 +128,7 @@ from .model_catalog_manager import (
     async_start_model_catalog_refresh,
     async_stop_model_catalog_refresh,
 )
-from .model_lifecycle import sync_entry_model_lifecycle
+from .model_lifecycle import async_validate_inherited_model, sync_entry_model_lifecycle
 from .native_function_schema_migration import (
     migrate_legacy_stock_native_function_tools_yaml,
 )
@@ -854,7 +853,7 @@ async def _async_migrate_saved_assistant(
         )
         return changed, model
 
-    changed, model = await asyncio.to_thread(migrate)
+    changed, model = await async_validate_inherited_model(hass, migrate)
     if model is not None and kind == "conversation":
         from .request_rules import (
             async_read_committed_request_rules,
@@ -864,7 +863,8 @@ async def _async_migrate_saved_assistant(
         rules = await async_read_committed_request_rules(
             hass, entry.entry_id, subentry.subentry_id
         )
-        rule = await asyncio.to_thread(
+        rule = await async_validate_inherited_model(
+            hass,
             incompatible_inherited_model_rule,
             rules,
             data,

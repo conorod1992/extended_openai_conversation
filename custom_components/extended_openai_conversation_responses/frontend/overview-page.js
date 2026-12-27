@@ -42,8 +42,8 @@ function queueRender(panel) {
         || panel._agentId !== agentId) return;
     if (failure.length) {
       const [err] = failure;
-      panel._eocFrontendFailureView = "overview";
-      panel._error = `Unable to load Overview: ${err.message || String(err)}`;
+      panel._error = `Unable to load Overview: ${err?.message || String(err)}`;
+      panel._eocFrontendFailure = {view:"overview", message:panel._error};
     }
     panel._render?.();
   };

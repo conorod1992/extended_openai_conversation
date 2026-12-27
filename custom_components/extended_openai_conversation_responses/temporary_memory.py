@@ -739,6 +739,17 @@ class TemporaryMemory:
             owner, content, expires_at, category, owner_scope_id=owner, source="manual"
         )
 
+    async def async_owned_snapshot(
+        self, owner_scope_id: str, memory_id: str
+    ) -> TemporaryMemoryRecord | None:
+        """Read one unexpired record without pruning or limiting to prompt results."""
+        async with async_storage_lock(self, self._lock):
+            await self._async_initialize_locked()
+            record = self._records.get(memory_id)
+            if record and self._records_for_owner(owner_scope_id, records=[record]):
+                return record
+            return None
+
     async def async_list_owned(
         self, owner_scope_id: str
     ) -> list[TemporaryMemoryRecord]:

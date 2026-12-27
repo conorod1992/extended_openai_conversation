@@ -193,9 +193,11 @@ async def test_disconnect_before_tool_completion_never_speaks_a_success_claim(
         call.update(output_index=1, sequence_number=3)
         frames = [*_speech_frames(_responses_sse_text(claim))[:3], call]
     wire = _install_wire(monkeypatch, agent, [_speech_events(frames)])
-    events = await _run_assist(
-        await hass_ws_client(hass), pipeline_id=agent.entity_id,
-        text="Turn off the provider wire test light", end_stage="tts",
+    events = await _run_recorded_assist(
+        hass,
+        await hass_ws_client(hass),
+        pipeline_id=agent.entity_id,
+        text="Turn off the provider wire test light",
         conversation_id="disconnect-before-tool",
     )
     assert not calls and len(wire.requests) == 1
@@ -230,9 +232,11 @@ async def test_final_answer_supersedes_provisional_tool_speech(
     end["response"]["output"] = [first[-1]["item"], done["item"]]
     body = _speech_events([*first, opening, delta, done, end])
     wire = _install_wire(monkeypatch, agent, [_speech_wire_reply(body, API_MODE_RESPONSES, streaming)])
-    events = await _run_assist(
-        await hass_ws_client(hass), pipeline_id=agent.entity_id,
-        text="Turn off the provider wire test light", end_stage="tts",
+    events = await _run_recorded_assist(
+        hass,
+        await hass_ws_client(hass),
+        pipeline_id=agent.entity_id,
+        text="Turn off the provider wire test light",
         conversation_id="provisional-tool-speech",
     )
     assert not calls and len(wire.requests) == 1
@@ -579,9 +583,12 @@ async def test_tts_preserves_conditions_and_never_acts_on_text(
     else:
         replies = ([_chat_sse_tool_call()] if effects else []) + [_chat_sse_deltas(list(text))]
     wire = _install_wire(monkeypatch, agent, replies)
-    events = await _run_assist(
-        await hass_ws_client(hass), pipeline_id=agent.entity_id,
-        conversation_id="speech-corrections", end_stage="tts", text="Turn off the light",
+    events = await _run_recorded_assist(
+        hass,
+        await hass_ws_client(hass),
+        pipeline_id=agent.entity_id,
+        conversation_id="speech-corrections",
+        text="Turn off the light",
     )
     if expected is None:
         expected = (
@@ -601,6 +608,30 @@ async def test_tts_preserves_conditions_and_never_acts_on_text(
         )
 
 
+# Four silent MPEG-1 Layer III frames at 128 kbps, 44.1 kHz, mono. HA writes
+# ID3 metadata when it caches speech, so the recorder must return real frames.
+_SILENT_FRAME = bytes.fromhex("ff fb 90 c0") + bytes(413)
+
+
+async def _run_recorded_assist(
+    hass, client: Any, **kwargs: Any
+) -> list[dict[str, Any]]:
+    """Run Assist through the recording engine and wait for its actual audio."""
+    events = await _run_assist(client, end_stage="tts", **kwargs)
+    # run-end can come before the TTS engine has received the text.
+    (token,) = [
+        event["data"]["tts_output"]["token"]
+        for event in events
+        if event["type"] == "tts-end"
+    ]
+    stream = tts.async_get_stream(hass, token)
+    assert stream is not None
+    async with asyncio.timeout(5):
+        audio = b"".join([part async for part in stream.async_stream_result()])
+    assert audio == _SILENT_FRAME * 4
+    return events
+
+
 async def _record_assist_tts(hass, monkeypatch):
     from homeassistant.components.assist_pipeline import websocket_api
     from homeassistant.components.tts.const import DATA_COMPONENT
@@ -618,7 +649,8 @@ async def _record_assist_tts(hass, monkeypatch):
             spoken.append("".join([part async for part in request.message_gen]))
 
             async def audio():
-                yield b"recorded audio"
+                for _ in range(4):
+                    yield _SILENT_FRAME
 
             return TTSAudioResponse("mp3", audio())
 
@@ -772,11 +804,11 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
     )
     client = await hass_ws_client(hass)
     conversation_id = "moderation-assist-tts"
-    events = await _run_assist(
+    events = await _run_recorded_assist(
+        hass,
         client,
         pipeline_id=agent.entity_id,
         conversation_id=conversation_id,
-        end_stage="tts",
     )
     await hass.async_block_till_done(wait_background_tasks=True)
     if env_endpoint:
@@ -967,11 +999,11 @@ async def test_azure_responses_moderation_precedes_assist_and_tool_dispatch(
     )
     client = await hass_ws_client(hass)
     conversation_id = "responses-moderation-assist-tts"
-    events = await _run_assist(
+    events = await _run_recorded_assist(
+        hass,
         client,
         pipeline_id=agent.entity_id,
         conversation_id=conversation_id,
-        end_stage="tts",
     )
     await hass.async_block_till_done(wait_background_tasks=True)
     assert wire.requests[0]["path"] == (

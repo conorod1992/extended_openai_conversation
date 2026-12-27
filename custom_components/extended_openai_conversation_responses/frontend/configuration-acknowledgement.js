@@ -357,6 +357,8 @@ export function reconcileConfigurationAcknowledgement(panel, saved, submission, 
     if (agent.subentry_id && !Object.hasOwn(agent, "configuration_issue")) delete selected.configuration_issue;
     Object.assign(selected, settings);
   }
+  const selected = panel._selectedAgent?.();
+  if (full && selected && typeof updates.read_only === "boolean") selected.read_only = updates.read_only;
   panel._syncConfigDirty?.();
   return true;
 }

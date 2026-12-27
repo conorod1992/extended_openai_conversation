@@ -57,6 +57,7 @@ class _AuthorizedScriptServices:
         authorize_action: Callable[[Mapping[str, Any]], None] | None = None,
         *,
         delayed: bool = False,
+        accepted_power_command: Callable[[str | None], None] | None = None,
     ) -> None:
         self._hass = hass
         self._function = function
@@ -64,6 +65,7 @@ class _AuthorizedScriptServices:
         self._internal_services = internal_services
         self._authorize_action = authorize_action
         self._delayed = delayed
+        self._accepted_power_command = accepted_power_command
         self.effect_outcome_unknown = False
 
     def __getattr__(self, name: str) -> Any:
@@ -140,6 +142,7 @@ class _AuthorizedScriptServices:
                 service,
                 kwargs,
                 recheck_rule=recheck_rule if self._function is None else None,
+                accepted_power_command=self._accepted_power_command,
             )
         except ActionAuthorizationError as err:
             if self._function is None:
@@ -206,6 +209,7 @@ class _AuthorizedScriptHass:
         authorize_action: Callable[[Mapping[str, Any]], None] | None = None,
         *,
         delayed: DelayedExecutionContext | None = None,
+        accepted_power_command: Callable[[str | None], None] | None = None,
     ) -> None:
         self._hass = hass
         self.services = _AuthorizedScriptServices(
@@ -215,6 +219,7 @@ class _AuthorizedScriptHass:
             internal_services,
             authorize_action,
             delayed=delayed is not None,
+            accepted_power_command=accepted_power_command,
         )
         if delayed is not None:
             self.bus = _AuthorizedDelayedScriptBus(hass, delayed)

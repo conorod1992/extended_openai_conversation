@@ -17,6 +17,7 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
+    CONF_READ_ONLY,
     CONF_SKILLS,
     CONF_WEB_SEARCH,
     DEFAULT_API_MODE,
@@ -108,6 +109,8 @@ def configuration_guidance_snapshot(
 
     # Check the hypothetical feature without changing the current route.
     probe = dict(options)
+    # Show provider compatibility for the saved setting even while dormant.
+    probe[CONF_READ_ONLY] = False
     probe[CONF_WEB_SEARCH] = True
     web_search_available = True
     web_search_message: str | None = None

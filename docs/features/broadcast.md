@@ -4,7 +4,9 @@ Broadcast sends a spoken message to announcement-capable Assist Satellites. Enab
 
 ## Built-in voice command
 
-With **Enable Broadcast** on, say **“Broadcast dinner is ready.”** EOAI queues “dinner is ready” for the whole home without an AI request. **Built-in voice command** is on by default beside the master switch in **Overview → Broadcast**. It works even when the selected agent's general local handling is off, and also accepts text sent directly to the conversation agent.
+A [read-only assistant](read-only-assistant.md) cannot send a Broadcast by conversation. Its setting does not turn off other assistants, the admin controls or Home Assistant automations.
+
+On an assistant allowed to broadcast, turn on **Enable Broadcast** and say **“Broadcast dinner is ready.”** If the shortcut handles the request, EOAI queues “dinner is ready” for the whole home without an AI request. **Built-in voice command** is on by default beside the master switch in **Overview → Broadcast**. It works even when the selected agent's general local handling is off, and also accepts text sent directly to the conversation agent.
 
 The command must start with `Broadcast` (case-insensitive), followed by whitespace or punctuation (`,`, `:`, `;`, `.`, `!`, `?`) and a nonempty message; for example, `Broadcast, dinner is ready`. Leading/trailing whitespace is ignored. The shortcut does not infer destinations or remove leading “that”. Leading `to`, `in`, `on`, `at`, `after`, `for`, and the old `a message` form use normal handling. Later `to`, `on`, `at`, `for`, `after`, or destination-like `in` wording also falls back before anything is queued locally: for example, `Broadcast dinner is ready in the kitchen`. Simple duration endings such as `Broadcast dinner is ready in ten minutes` remain immediate literal announcements. Accepted message text is spoken literally. This is a conservative syntactic check, not a language or scheduling parser; use a Request Rule or AI for targeted or future actions. It does not recognize `tell`, `announce`, or `send`.
 
@@ -12,7 +14,7 @@ Request Rules run first. A rule that handles the request or routes it to AI take
 
 Administrators can turn **Built-in voice command** off to manage Broadcast phrases entirely with Request Rules or their AI model. This preference is saved globally and independently of **Enable Broadcast**. Disabling it does not disable the typed composer, Home Assistant action, Request Rules or Function Tools. Guest Mode skips the shortcut and retains its existing policy path. If Guest Mode activates or the shortcut is disabled while admission is awaiting authorization, EOAI rechecks before queue insertion and reports the rejection locally without an AI retry. Broadcast excludes the originating satellite or device. See [Destination permissions](#destination-permissions) for the caller checks.
 
-Home Assistant's pipeline-level **Prefer handling commands locally** (also labelled **Prefer local handling** in some versions) is separate. An upstream Home Assistant intent may execute before EOAI receives a request. Neither EOAI's shortcut switch nor its intent exclusions control that upstream behavior.
+Home Assistant's pipeline-level **Prefer handling commands locally** is separate. An upstream Home Assistant intent may execute before EOAI receives a request. Neither EOAI's shortcut switch nor its intent exclusions control that upstream behavior.
 
 ### Custom phrase: tell the kitchen
 
@@ -41,7 +43,9 @@ Create a Request Rule with:
 
 The published 6.8.3 free-form targeted local parser has been removed. Its `tell`, `announce`, `send`, and targeted `Broadcast to …` phrases now need Request Rules or AI. Backend destination resolution and delivery remain available to the UI, Function Tool and Home Assistant action.
 
-Existing Broadcast master-switch values are preserved. Older global storage without the new field defaults **Built-in voice command** to on. Explicit saved per-agent `HassBroadcast` exclusions remain opt-outs from the new command, even when general local handling is off; the global switch does not override them. They appear as unavailable legacy choices in the local-handling exception list, so they can be retained or explicitly removed. New agents do not offer `HassBroadcast` as a generic delegated intent. To clear a legacy exclusion, temporarily enable general local handling, uncheck `HassBroadcast` under **Review saved choices**, then restore your preferred local-handling setting before saving. No automatic migration rewrites agent exclusions.
+Existing Broadcast master-switch values are preserved. Older global storage without the new field defaults **Built-in voice command** to on. Explicit saved per-agent `HassBroadcast` exclusions remain opt-outs from the new command, even when general local handling is off; the global switch does not override them. They appear as unavailable legacy choices in the local-handling exception list, so they can be retained or explicitly removed. New agents do not offer `HassBroadcast` as a generic delegated intent.
+
+To remove a legacy opt-out, open **Capabilities → Home Assistant & local handling**. If **Use Extended OpenAI local handling** is off, turn it on temporarily. Under **Command types sent to AI**, clear the checkbox for `HassBroadcast`. Restore your preferred local handling setting before choosing **Save changes**. The Broadcast shortcut can then work when its global switches and the assistant’s permissions allow it.
 
 ### Upgrading Home Assistant to 2026.12
 

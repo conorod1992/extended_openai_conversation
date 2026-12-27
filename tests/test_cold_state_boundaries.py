@@ -168,7 +168,7 @@ async def test_first_assist_prepares_yaml_before_guest_lookup(hass, monkeypatch)
         return policy
 
     entity._resolve_live_guest_policy.side_effect = resolve
-    agent_config._cached_configured_tools.cache_clear()
+    agent_config._configured_tools_cache().cache_clear()
     if hasattr(agent_config, "_decoded_function_tools"):
         agent_config._decoded_function_tools.cache_clear()
     raw = entity.subentry.data["functions"]

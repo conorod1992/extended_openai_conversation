@@ -39,7 +39,12 @@ function renderRouteContent(panel, agent) {
   if (panel._busy) return panel._loadingContent?.(agent) || panel._loading();
   if (!agent && !["overview", "guide", "capabilities/quiet-hours"].includes(panel._viewKey())) return assistantSetup(panel);
   const section = panel._page === "assistant" && pageMetadata("assistant").sections.find(item => item.id === panel._subsection);
-  return (section ? `<section class="page-intro"><h1>${section.label}</h1><p>${section.description} Changes save together.</p></section>` : "") + panel._content(agent);
+  const limited = agent?.read_only && !globalManagementView(panel)
+    && ["overview", "capabilities", "data-memory"].includes(panel._page);
+  const access = limited
+    ? '<p class="notice" data-read-only><strong>Read-only assistant.</strong> Actions and external tools are blocked in conversation. You can still manage saved settings and data here.</p>'
+    : "";
+  return (section ? `<section class="page-intro"><h1>${section.label}</h1><p>${section.description} Changes save together.</p></section>` : "") + access + panel._content(agent);
 }
 
 function recoveryValues(panel, copy) {
@@ -270,7 +275,7 @@ async function selectAssistant(panel, nextAgent) {
   if (panel._eocAgentMutations || !panel._data?.agents.some(agent => agent.subentry_id === nextAgent)) return;
   if (panel._eocRemovedAssistant) {
     if ((!panel._eocRemovedAssistant.isAdmin || panel._data?.is_admin === true)
-        && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant")) return;
+        && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant", undefined, {danger:false})) return;
     panel._eocRemovedAssistant = null;
   } else if (!await panel._confirmUnsavedNavigation(null)) return;
   // Editor protection belongs to the panel, not the selected assistant.

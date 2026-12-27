@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
@@ -494,15 +495,24 @@ async function closeSurface(panel, surface) {
 
 test.describe("all rendered controls remain reachable across shipped routes and viewports", () => {
   test.describe.configure({mode: "parallel"});
-  for (const viewport of reachabilityInventory.viewports) {
-    test(`reachable controls: ${viewport.name}`, async ({page}, testInfo) => {
+  // Keep the full set of trial clicks within the per-test deadline, including
+  // on slower runners. A new or duplicated section must never be overlooked.
+  const allRoutes = Object.keys(routeInventory.routes);
+  const groups = Object.entries(reachabilityInventory.route_groups).map(([group, sections]) => ({
+    group, routes: allRoutes.filter(route => sections.includes(route.split("/", 1)[0])),
+  }));
+  assert.deepEqual(groups.flatMap(item => item.routes).sort(), [...allRoutes].sort());
+  const checks = reachabilityInventory.viewports.flatMap(viewport =>
+    groups.map(({group, routes}) => ({viewport, group, routes})));
+  for (const {viewport, group, routes} of checks) {
+    test(`reachable controls: ${viewport.name} / ${group}`, async ({page}, testInfo) => {
       test.setTimeout(180_000);
       const diagnostics = trackPageErrors(page);
       const evidence = [];
       await page.setViewportSize({width: viewport.width, height: viewport.height});
 
       try {
-        for (const route of Object.keys(routeInventory.routes)) {
+        for (const route of routes) {
           const extra = ROUTE_EXTRAS[route] || "";
           await page.goto(fixtureUrl(route, extra));
           const panel = page.locator("extended-openai-management-panel");

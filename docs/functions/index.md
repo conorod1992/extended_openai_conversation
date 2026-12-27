@@ -6,6 +6,8 @@ You do **not** need to define a custom function just to control an ordinary expo
 
 Custom functions are for cases where the model needs a new action or data source.
 
+Try [five examples with preview enabled](recipes.md) for script fields and results, shopping lists, Music Assistant by area, calendar events and a daily weather Skill. A [read-only assistant](../features/read-only-assistant.md) excludes these script tools.
+
 Before enabling a Function Tool, review its templates, credentials and any scripts or external services it calls. [Permission checks](../features/home-assistant-access.md#limits-of-permission-checks) cannot guarantee that every effect is safe, especially on shared voice devices.
 
 ## When to create one
@@ -119,7 +121,7 @@ The integration supports several implementation types:
 
 See [Function types and examples](function-types.md), [Native Function Tools](native-details.md), [File Function Tools](file-tools.md), [Bash Function Tool](bash.md), [SQLite Function Tool](sqlite.md), and [Scrape Function Tool](scrape.md) for details.
 
-Use **+ Add**, then **Home Assistant tool** to select capabilities supplied by Home Assistant or installed
+Use **+ Add**, then **Use a Home Assistant tool** to select capabilities supplied by Home Assistant or installed
 services, including registered MCP APIs. These are live references, with the same
 enabled controls and Function Groups, rather than editable Function YAML. Bulk
 addition saves only the individual tools selected now; future source tools are not

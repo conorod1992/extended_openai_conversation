@@ -21,7 +21,11 @@ from homeassistant.helpers import llm
 
 from .action_timing import model_timing_spec, parse_action_timing
 from .const import DOMAIN
-from .exceptions import EffectReplayBlocked, FunctionValidationInfrastructureError
+from .exceptions import (
+    EffectReplayBlocked,
+    FunctionValidationInfrastructureError,
+    RepeatedRuleCommand,
+)
 from .execution_arguments import _ResponseIdentity, execution_identity
 from .function_execution import (
     _schema_contains_pattern,
@@ -34,6 +38,7 @@ from .function_execution import (
 from .function_tool_policy import is_integration_owned_read_only_tool
 from .function_tool_recovery import MalformedToolArguments
 from .ha_tool_result_compat import is_tool_result_content
+from .request_context import current_rule_handoff
 from .schema_errors import SCHEMA_ERRORS
 
 _MAX_AMBIGUOUS_CONVERSATIONS = 32
@@ -297,10 +302,57 @@ def effect_signature(kind: str, prepared: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def check_effect_replay(entity: Any, signature: str) -> None:
+def rule_power_key(effect: dict[str, Any]) -> str | None:
+    """Compare single power commands without weakening the recovery ledger.
+
+    Core may use TargetKey.ENTITY_ID and wrap light fields in params. Match
+    only a bare power request across generic and domain-specific commands.
+    Keep all other prepared data and the caller in the comparison.
+    """
+    data = effect["data"]
+    if (
+        effect["service"] not in {"toggle", "turn_on", "turn_off"}
+        or effect["return_response"]
+        or type(data) is not dict
+    ):
+        return None
+    parameters = data.copy()
+    target = parameters.pop("entity_id", None)
+    if type(target) is list and len(target) == 1:
+        target = target[0]
+    if not isinstance(target, str) or "." not in target:
+        return None
+    domain = effect["domain"]
+    if (
+        domain == "light"
+        and type(params := parameters.get("params")) is dict
+        and not params
+    ):
+        del parameters["params"]
+    if domain == "homeassistant" and not parameters:
+        domain = target.split(".", 1)[0]
+    try:
+        return effect_signature(
+            "rule_power",
+            {**effect, "domain": domain, "data": {**parameters, "entity_id": target}},
+        )
+    except UnidentifiableEffect:
+        return None
+
+
+def check_effect_replay(
+    entity: Any, signature: str, *, service: dict[str, Any] | None = None
+) -> None:
     scope = _effect_replay_scope.get()
     if scope is None or not scope.active or scope.entity is not entity:
         return
+    if (
+        service is not None
+        and (handoff := current_rule_handoff(entity)) is not None
+        and handoff.power_key is not None
+        and rule_power_key(service) == handoff.power_key
+    ):
+        raise RepeatedRuleCommand()
     signatures = replay_safety(entity).effects.get(scope.conversation_id, ())
     if (
         signature in signatures
@@ -584,6 +636,7 @@ def turn_action_receipt(
     ledger = getattr(entity, "_execution_effect_receipts", {})
     accepted: set[tuple[str, int]] = set()
     uncertain: set[tuple[str, int]] = set()
+    completed_lookup = uncertain_lookup = False
     other = False
     for content in chat_log.content:
         if id(content) in existing_content_ids or not isinstance(
@@ -601,12 +654,20 @@ def turn_action_receipt(
                     # Completion of a custom tool does not prove its business result.
                     other = True
                     continue
+                if receipt.lookup:
+                    if receipt.outcome == "completed":
+                        completed_lookup = True
+                    else:
+                        uncertain_lookup = True
+                    continue
                 group = accepted if receipt.outcome == "completed" else uncertain
                 group.add((receipt.invocation_id, receipt.ordinal))
     parts = []
     if accepted:
         parts.append(
-            "Home Assistant accepted the command."
+            "Home Assistant accepted one command."
+            if len(accepted) == 1 and (completed_lookup or uncertain_lookup)
+            else "Home Assistant accepted the command."
             if len(accepted) == 1
             else f"Home Assistant accepted {len(accepted)} commands."
         )
@@ -626,7 +687,11 @@ def turn_action_receipt(
         parts.append(
             "Another action may have run." if parts else "An action may have run."
         )
-    if parts:
+    if uncertain_lookup:
+        parts.append("I couldn't confirm a lookup.")
+    elif completed_lookup and not parts:
+        parts.append("Home Assistant completed a lookup.")
+    if accepted or uncertain or other:
         parts.append("Check the result before repeating the request.")
     return " ".join(parts)
 

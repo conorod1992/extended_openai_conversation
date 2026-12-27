@@ -17,6 +17,7 @@ from .exceptions import (
     EntityNotExposed,
     FunctionResponseParseError,
     FunctionValidationInfrastructureError,
+    RepeatedRuleCommand,
     SQLiteDeadlineExceeded,
     SQLiteResultLimitExceeded,
     SQLiteResultValueError,
@@ -196,7 +197,11 @@ def safe_operational_explanation(error: BaseException) -> str | None:
     if type(error) is StorageRepairRequired:
         return "The store is quarantined. Have an administrator repair it or recover a validated backup into a clean assistant."
     if type(error) is EffectOutcomeUnknown:
+        if error.lookup_failed is True:
+            return str(EffectOutcomeUnknown(lookup_failed=True))
         return "An action may already have taken effect. Check the actual result before retrying."
+    if type(error) is RepeatedRuleCommand:
+        return str(RepeatedRuleCommand())
     if type(error) is EffectReplayBlocked:
         return "A previous effect is unacknowledged. Check the actual result before retrying."
     if (
@@ -244,6 +249,8 @@ def sanitize_backend_error(error: BaseException) -> BaseException:
         return public
     # These types control recovery and must retain their semantics through
     # nested/composite calls. Reconstruct them using fixed, source-free text.
+    if type(error) is RepeatedRuleCommand:
+        return RepeatedRuleCommand()
     if isinstance(error, EffectReplayBlocked):
         return EffectReplayBlocked(
             "A prior effect was not acknowledged, so this operation cannot safely repeat."

@@ -1,0 +1,33 @@
+eoai_energy_estimate:
+  alias: Estimate energy use
+  mode: parallel
+  max: 4
+  fields:
+    watts:
+      name: Rated power in watts
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 10000
+          unit_of_measurement: W
+    minutes:
+      name: Time running
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 1440
+          unit_of_measurement: min
+  sequence:
+    - condition: template
+      value_template: >-
+        {{ watts is number and watts is not boolean and 1 <= watts <= 10000
+           and minutes is number and minutes is not boolean and 1 <= minutes <= 1440 }}
+    - variables:
+        estimate:
+          status: estimate
+          energy: "{{ (watts * minutes / 60000) | round(4) }}"
+          unit: kWh
+    - stop: Return the estimate
+      response_variable: estimate

@@ -178,8 +178,17 @@ test("keyboard-only Request Rule journey creates, edits and deletes a routing ru
   await expect(card.locator(".rule-edit")).toBeFocused();
 
   const moveMenu = card.locator(".rule-move-menu > summary");
-  await tabTo(page, moveMenu);
+  // The menu immediately precedes Edit. Moving forward from Edit would rely
+  // on the browser wrapping from the end of the document to its beginning.
+  await page.keyboard.press("Shift+Tab");
+  await expect(moveMenu).toBeFocused();
+  await assertUsableFocus(page);
+  await page.keyboard.press("Tab");
+  await expect(card.locator(".rule-edit")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(moveMenu).toBeFocused();
   await page.keyboard.press("Enter");
+  await expect(card.locator(".rule-move-menu")).toHaveJSProperty("open", true);
   await tabTo(page, card.locator(".rule-delete"));
   await page.keyboard.press("Enter");
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", true);

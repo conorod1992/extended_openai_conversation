@@ -4,28 +4,7 @@ import {refreshSettingEffects} from "./management-setting-metadata.js";
 import {configurationGuidanceChanged} from "./management-configuration-guidance.js";
 import {bindSingleRequestSave} from "./management-actions.js";
 import {discardConfigurationDraft} from "./configuration-acknowledgement.js";
-import {saveBarMarkup} from "./unsaved-state.js";
-import {enhancementChanged} from "./management-enhancement-state.js";
-
-export function refreshConfigurationSaveBar(panel) {
-  const root = panel.shadowRoot;
-  if (enhancementChanged(panel, "configuration-save-state", [Boolean(panel._configDirty)])) {
-    for (const id of ["duplicate-agent"]) {
-      const button = root.querySelector(`#${id}`);
-      if (!button) continue;
-      button.disabled = Boolean(panel._configDirty);
-      if (panel._configDirty) button.title = "Save or revert the shared draft first";
-      else button.removeAttribute("title");
-    }
-    const help = root.querySelector(".action-help");
-    if (help) help.hidden = !panel._configDirty;
-  }
-  const bar = root.querySelector("main #save-config")?.closest(".save-bar");
-  if (!panel._configDirty) { bar?.remove(); return; }
-  if (bar) return;
-  const anchor = root.querySelector("#save-bar-anchor") || root.querySelector("#memory-settings-save-anchor");
-  anchor?.insertAdjacentHTML("beforebegin", saveBarMarkup({configuration:true, pending:Boolean(panel._configurationSaving)}));
-}
+import {refreshConfigurationSaveBar} from "./configuration-save-dom.js";
 
 function setDependent(root, key, enabled) {
   const container = key === "memory_retrieval_mode" ? root.querySelector("[data-memory-hybrid]") : root.querySelector(`[data-dependent="${CSS.escape(key)}"]`);

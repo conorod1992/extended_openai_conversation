@@ -87,6 +87,7 @@ from .model_capabilities import (
     validate_reasoning_effort,
 )
 from .model_payload import count_model_function_tools, prepare_model_function_tools
+from .read_only import read_only_enabled, read_only_tool
 from .scheduled_action_tools import scheduled_action_tools
 from .schema_references import local_pointer_parts, resolve_pointer
 from .temporary_memory import TEMPORARY_MEMORY_TOOL_NAMES, temporary_memory_tools
@@ -361,6 +362,13 @@ class BasicProviderSettingError(HomeAssistantError):
     """A provider request needs a correction to its Basic settings."""
 
 
+def web_search_enabled(options: Mapping[str, Any]) -> bool:
+    """Keep API routing, testing and Web Search admission in agreement."""
+    return not read_only_enabled(options) and bool(
+        options.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH)
+    )
+
+
 def build_web_search_tool(
     options: Mapping[str, Any],
     api_mode: str,
@@ -370,7 +378,7 @@ def build_web_search_tool(
     client: Any = None,
 ) -> dict[str, Any] | None:
     """Build the native OpenAI Responses Web Search tool when enabled."""
-    if not options.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH):
+    if not web_search_enabled(options):
         return None
     if api_mode != API_MODE_RESPONSES:
         raise BasicProviderSettingError(
@@ -420,6 +428,8 @@ def ha_tool_discovery_references(
     """Select enabled HA references, including members of enabled on-demand groups."""
     from .agent_config import function_tool_enabled
 
+    if read_only_enabled(options):
+        return []
     disabled_members = {
         name
         for group in groups
@@ -718,7 +728,7 @@ def build_provider_request_snapshot(
                 configured_api,
                 needs_tools,
                 effort,
-                bool(options.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH)),
+                web_search_enabled(options),
             )
             api_kwargs: dict[str, Any] = {
                 "model": model,
@@ -945,6 +955,8 @@ def assemble_integration_function_tools(
                 f"Reserved Guest Mode tool name configured: {GUEST_MODE_RESTRICT_TOOL_NAME}"
             )
         result.append(guest_mode_restrict_tool())
+    if read_only_enabled(options):
+        return [tool for tool in result if read_only_tool(tool)]
     return result
 
 
@@ -1104,6 +1116,8 @@ def validate_runtime_readiness(
     )
 
     def guaranteed(tool: dict[str, Any]) -> bool:
+        if read_only_enabled(options) and not read_only_tool(tool):
+            return False
         if is_ha_tool(tool):
             return (
                 ha_snapshot is not None or reserve_configured_ha_tools

@@ -55,7 +55,8 @@ const hass = {
         primary.provider_validation_skipped = params.get("skip_provider_probe") === "1";
       }
       return {is_admin: isAdmin, agents: Array.from({length:agentCount}, (_, index) => index === 0 ? primary : {
-        ...primary, entry_id:`scale-entry-${index}`, subentry_id:`scale-agent-${index}`, title:`Scale agent ${index}`,
+        ...primary, entry_id:params.get("shared_entry") === "1" ? primary.entry_id : `scale-entry-${index}`,
+        subentry_id:`scale-agent-${index}`, title:`Scale agent ${index}`,
       }), scopes: backend.scopes()};
     }
     if (message.type === backupTransferType) return backupTransfer(message);

@@ -246,7 +246,6 @@ async def test_repairable_prewarm_reuses_quarantine_on_first_read(
     subentry.data = {**subentry.data, "functions": yaml.safe_dump([*tools, invalid])}
     original_data = deepcopy(subentry.data)
     monkeypatch.setattr(repair, "_persisted_projections", OrderedDict())
-    function_analysis._cached_isolated_function_tools.cache_clear()
     isolate = Mock(wraps=function_analysis._isolate_function_tools_uncached)
     monkeypatch.setattr(function_analysis, "_isolate_function_tools_uncached", isolate)
 

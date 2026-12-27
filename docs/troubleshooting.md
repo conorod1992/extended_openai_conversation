@@ -126,7 +126,7 @@ when saving. [Voice Identity](features/voice-identity.md)
 ## A delayed command runs immediately or does not appear in Scheduled Actions
 
 1. Turn off **Prefer handling commands locally** in the Home Assistant Assist pipeline for this test so the phrase reaches EOAI. Choose a phrase that does not match an EOAI Request Rule.
-2. In **Capabilities → Home Assistant & local handling**, enable **Use EOAI for delayed actions** and save. This routes delayed commands that reach EOAI. Turn off EOAI’s general local handling during the test to isolate the Function Tool path.
+2. In **Capabilities → Home Assistant & local handling**, enable **Send delayed actions to Function Tools** and save. This routes delayed commands that reach EOAI. Turn off EOAI’s general local handling during the test to isolate the Function Tool path.
 3. Enable the **Execute services** preset, which accepts relative delays and clock times. Existing compatible cards can opt in with `action_timing: true`. The object-shaped `delay` input is the legacy method for relative delays.
 4. Ask “Turn off the kitchen light in twenty minutes.” Look for an action ID and due time, then verify the entry under **Scheduled Actions**. Home Assistant manages its ordinary timers and native scheduled commands separately.
 

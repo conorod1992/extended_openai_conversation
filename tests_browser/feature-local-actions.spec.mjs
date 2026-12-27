@@ -8,8 +8,14 @@ for (const bundled of [false, true]) {
     const panel = await openDataCollection(page, "temporary", 20, bundled);
     await panel.evaluate(host => { host._render(); host._bindActions(); host._bindActions(); });
     const card = panel.locator('[data-memory-id="temporary-4"]');
-    await card.locator(".card-main").focus();
-    await card.locator(".card-main").press("Enter");
+    const edit = card.getByRole("button", {name: /Temporary 4/});
+    await edit.focus();
+    await expect(edit).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(card.locator("[data-memory-why] summary")).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(edit).toBeFocused();
+    await page.keyboard.press("Enter");
     const dialog = panel.locator("#temporary-memory-dialog");
     await expect(dialog).toHaveJSProperty("open", true);
     await panel.locator("#temporary-memory-content").fill("Unsaved short-term edit");

@@ -150,8 +150,34 @@ for (const bundled of [false, true]) {
       await expect(summary).toContainText(warning);
       await apply.click();
       await expect(dialog).toContainText(warning);
+      await expect(dialog.locator("#confirm-scope")).toContainText(mode === "new" ? "Reviewed" : "Jarvis");
+      await expect(dialog.locator("#confirm-accept")).toHaveClass(/danger/);
       await panel.locator("#confirm-cancel").click();
       await expect(dialog).not.toBeVisible();
+      await panel.locator("#import-document").fill(JSON.stringify({read_only:true, camera_inspection:true,
+        shortcut_creation_mode:"on_request", shortcut_creation:"anyone"}));
+      await expect(apply).toBeDisabled();
+      await panel.locator("#import-preview").click();
+      await expect(summary).toContainText("If you turn off read-only, shared voice requests could send a still");
+      await expect(summary).toContainText("If you turn off read-only, anyone using this assistant could create Request Rules");
+      await expect(summary).not.toContainText("Request Rule creation after import");
+      await apply.click();
+      await expect(dialog.locator("#confirm-scope")).toContainText(mode === "new" ? "Reviewed" : "Jarvis");
+      if (mode === "new") {
+        await expect(dialog).toHaveAccessibleName("Import a read-only assistant?");
+        await expect(dialog).not.toContainText("Jarvis");
+        await expect(dialog).not.toContainText("Pending Scheduled Actions");
+        await expect(dialog).toContainText("shared connection ID");
+        await expect(dialog).toContainText("If you turn off read-only");
+        await expect(dialog.locator("#confirm-accept")).not.toHaveClass(/danger/);
+      } else {
+        await expect(dialog).toHaveAccessibleName("Overwrite Jarvis?");
+        await expect(dialog).toContainText("These permissions apply only when read-only is off.");
+        await expect(dialog.locator("#confirm-accept")).toHaveClass(/danger/);
+      }
+      await panel.locator("#confirm-cancel").click();
+      await expect(dialog).not.toBeVisible();
+      await expect(apply).toBeFocused();
     }
     await panel.evaluate(host => {host._configData.config.camera_inspection = true;});
     for (const enabled of [false, true]) {

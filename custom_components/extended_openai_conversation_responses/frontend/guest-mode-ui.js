@@ -1,3 +1,4 @@
+import {memoryExplanation} from "./memory-explanation.js";
 import {bindMemoryViewSwitch, renderMemoryViewSwitch} from "./memory-view-switch.js";
 import {adoptKeyedElements, reconcileKeyedChildren, delegateCollectionActions, setText} from "./keyed-collection.js";
 import {decodeCollectionId, encodeCollectionId} from "./collection-identifiers.js";
@@ -146,7 +147,7 @@ function currentMemoryMatch(panel) {
 
 function memoryCard(panel, memory, matches) {
   const id = panel._e(encodeCollectionId(memory.memory_id));
-  return `<article class="list-card" data-memory-id="${id}" ${matches ? "" : "hidden"}><div class="card-main clickable edit-memory" tabindex="0" role="button" data-id="${id}"><p class="primary-copy">${panel._e(memory.content)}</p><p class="meta">${panel._e(memory.category)} · ${panel._e(memory.source)} · Updated ${panel._e(panel._formatDate(memory.updated_at))}</p></div><div class="actions"><button type="button" class="secondary memory-edit-button" data-id="${id}">Edit</button>${panel._data?.is_admin && panel._scopeId === "__anonymous__" ? `<button type="button" class="secondary reassign-memory" data-id="${id}">Assign to user</button>` : ""}<button type="button" class="danger delete-memory" data-id="${id}">Delete</button></div></article>`;
+  return `<article class="list-card" data-memory-id="${id}" ${matches ? "" : "hidden"}><div class="card-main"><div class="clickable edit-memory" tabindex="0" role="button" data-id="${id}"><p class="primary-copy">${panel._e(memory.content)}</p><p class="meta">${panel._e(memory.category)} · ${panel._e(memory.source)} · Updated ${panel._e(panel._formatDate(memory.updated_at))}</p></div>${memoryExplanation(panel, memory)}</div><div class="actions"><button type="button" class="secondary memory-edit-button" data-id="${id}">Edit</button>${panel._data?.is_admin && panel._scopeId === "__anonymous__" ? `<button type="button" class="secondary reassign-memory" data-id="${id}">Assign to user</button>` : ""}<button type="button" class="danger delete-memory" data-id="${id}">Delete</button></div></article>`;
 }
 
 function currentSearch(panel, identity, sequence, query) {

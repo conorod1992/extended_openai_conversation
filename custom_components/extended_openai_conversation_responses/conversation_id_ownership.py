@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from weakref import ref
 
 from homeassistant.components.conversation.chat_log import (
@@ -25,6 +26,7 @@ from .conversation_ids import (
     create_conversation_id,
 )
 from .ha_typing_compat import UNDEFINED
+from .memory_explanation import MemoryUse
 from .scope import ResolvedDataScope
 
 _CONVERSATION_ID_OWNERS = f"{DOMAIN}.conversation_id_owners"
@@ -277,6 +279,7 @@ class _CleanupRegistration:
     owner: tuple[str, str]
     ha_default: bool
     reset_history: bool = False
+    memory_use: MemoryUse | None = None
 
 
 def register_conversation_id_cleanup(
@@ -297,6 +300,8 @@ def register_conversation_id_cleanup(
     )
     previous = registrations.get(conversation_id)
     if previous is not None and previous.session is session and previous.owner == owner:
+        if not ha_default:
+            previous.memory_use = None
         previous.ha_default = ha_default
         return
     registration = _CleanupRegistration(session, owner, ha_default)
@@ -311,6 +316,50 @@ def register_conversation_id_cleanup(
             release_conversation_id_claim(hass, conversation_id, owner)
 
     register(release_claim)
+
+
+def record_default_memory_use(
+    hass: HomeAssistant,
+    session: ChatSession,
+    agent_id: str,
+    scope_id: str,
+    use: MemoryUse | None,
+) -> None:
+    """Keep a single observation only on the exact native session registration."""
+    registration = hass.data.get(_CLEANUP_REGISTRATIONS, {}).get(
+        session.conversation_id
+    )
+    if (
+        registration is not None
+        and registration.session is session
+        and registration.owner == (agent_id, scope_id)
+        and registration.ha_default
+        and not registration.reset_history
+    ):
+        registration.memory_use = use
+
+
+def latest_default_memory_use(
+    hass: HomeAssistant, entry_id: str, agent_id: str, scope_id: str
+) -> tuple[MemoryUse, datetime, str] | None:
+    """Inspect only still-owned HA sessions without reading their content."""
+    latest = None
+    for chat_id, registration in hass.data.get(_CLEANUP_REGISTRATIONS, {}).items():
+        use = registration.memory_use
+        if (
+            use is None
+            or use.entry_id != entry_id
+            or use.scope_id != scope_id
+            or registration.owner != (agent_id, scope_id)
+            or not registration.ha_default
+            or registration.reset_history
+            or not has_live_conversation_owner(hass, agent_id, chat_id, scope_id)
+        ):
+            continue
+        expires = registration.session.last_updated + CONVERSATION_TIMEOUT
+        if expires > dt_util.utcnow() and (latest is None or latest[0].at < use.at):
+            latest = use, expires, f"conversation:{chat_id}"
+    return latest
 
 
 def mark_default_history_for_restore(
@@ -329,6 +378,7 @@ def mark_default_history_for_restore(
             and chat_id not in retained_ids
         ):
             registration.reset_history = True
+            registration.memory_use = None
 
 
 def take_default_history_reset(

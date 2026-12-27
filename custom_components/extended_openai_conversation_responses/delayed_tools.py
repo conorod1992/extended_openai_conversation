@@ -74,6 +74,7 @@ from .persistence_hardening import (
     _async_repair_private_store_mode,
     _async_settle_transactional_save,
 )
+from .read_only import READ_ONLY_DENIAL, read_only_enabled
 from .record_timestamps import parse_datetime
 from .request_origin import (
     bind_request_satellite,
@@ -244,6 +245,19 @@ def delayed_tool_manager(hass: HomeAssistant) -> DelayedToolManager | None:
     return manager if isinstance(manager, DelayedToolManager) else None
 
 
+def require_empty_queue_for_read_only(
+    hass: HomeAssistant, entry_id: str, subentry_id: str
+) -> None:
+    """Protect existing commitments. The save holds the assistant's exclusive lease."""
+    manager = delayed_tool_manager(hass)
+    if manager is None or not manager.available:
+        raise HomeAssistantError(
+            "Cannot check Scheduled Actions. Wait until the queue is available "
+            "before turning on Read-only assistant."
+        )
+    manager.require_no_pending_actions(entry_id, subentry_id)
+
+
 class _DelayedQueueLimitError(HomeAssistantError):
     """A saved queue cannot safely be admitted to the scheduler."""
 
@@ -307,6 +321,9 @@ def _scheduled_access_check(
             current = subentry.data
         else:
             current = current_configuration_data(agent)
+
+        if read_only_enabled(current) or read_only_enabled(configuration):
+            raise HomeAssistantError(READ_ONLY_DENIAL)
 
         # Admission requires the same snapshot. During a running workflow,
         # allow unrelated edits but revalidate the exact Function and its group.
@@ -967,6 +984,8 @@ class DelayedToolManager:
         native_plan: PreparedNativePlan | None = None,
     ) -> DelayedToolCall:
         """Persist a delayed call before exposing it as scheduled."""
+        if read_only_enabled(current_configuration_data(entity)):
+            raise HomeAssistantError(READ_ONLY_DENIAL)
         if self._quarantined:
             raise HomeAssistantError(
                 "Delayed Function Tool scheduler is disabled because the "
@@ -1237,6 +1256,21 @@ class DelayedToolManager:
     def available(self) -> bool:
         """Whether management can inspect an authoritative queue generation."""
         return self._setup_complete and not self._quarantined
+
+    def require_no_pending_actions(self, entry_id: str, subentry_id: str) -> None:
+        """Check all callers' jobs without reading or disclosing their arguments."""
+        owner = ScheduledActionOwner(entry_id, subentry_id, administrator=True)
+        if any(
+            record.status == _PENDING
+            and owner.allows(record)
+            and record.call_id not in self._cleanup
+            for record in self._records.values()
+        ):
+            raise HomeAssistantError(
+                "This assistant has pending actions. Review Scheduled Actions, "
+                "then wait for them to finish or cancel them before turning on "
+                "Read-only assistant."
+            )
 
     async def async_list_scheduled_actions(
         self,
@@ -2043,6 +2077,8 @@ class DelayedToolManager:
                 return not await self._async_discard(
                     call_id, "conversation agent is unavailable"
                 )
+            if read_only_enabled(subentry.data):
+                return not await self._async_discard(call_id, "assistant is read-only")
 
             try:
                 current_tools = configured_function_tools_from_data(subentry.data)

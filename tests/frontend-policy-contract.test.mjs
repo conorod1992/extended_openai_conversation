@@ -3,6 +3,7 @@ import {readdirSync, readFileSync} from "node:fs";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 
+import {SETTINGS_INDEX as SETTINGS_CONTRACT} from "../frontend/contracts/management-settings.mjs";
 import {NAVIGATION} from "../custom_components/extended_openai_conversation_responses/frontend/frontend-navigation.js";
 import {SETTINGS_INDEX} from "../custom_components/extended_openai_conversation_responses/frontend/management-settings-index.js";
 import {searchProjectedSettings} from "../custom_components/extended_openai_conversation_responses/frontend/management-navigation-search.js";
@@ -36,6 +37,7 @@ function navigationRoutes() {
 // coverage. New navigation must be represented there before this can pass.
 assert.deepEqual(navigationRoutes(), Object.keys(routeInventory.routes).sort());
 
+assert.deepEqual(SETTINGS_INDEX, SETTINGS_CONTRACT, "Generated search entries must match every setting in order");
 const indexedRoutes = new Set(Object.keys(routeInventory.routes));
 const seenEntries = new Set();
 const seenConfigKeys = new Set();

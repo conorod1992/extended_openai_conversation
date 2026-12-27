@@ -102,6 +102,8 @@ After restarting Home Assistant:
 
 Once basic operation works, enable optional features one at a time.
 
+For a question-only conversation assistant, first check whether Home Assistant handles voice commands before EOAI. See [Read-only assistant](docs/features/read-only-assistant.md) for the controls and limits. To try scripts with explicit targets, start with the [five preview examples](docs/functions/recipes.md).
+
 For a fuller walkthrough, see [First setup](https://conorod1992.github.io/extended_openai_conversation/getting-started/setup/).
 
 ## Where configuration lives

@@ -173,7 +173,13 @@ const DATA_FEATURES = new Set([
   "usage-maintenance/request-debug",
 ]);
 // Publish these editors only after HA has registered their native controls.
-const selectorFeature = pending => Promise.all([pending, ensureNativePicker("ha-selector")]).then(([module]) => module);
+class SelectorLoadError extends Error {}
+const selectorFeature = pending => Promise.all([
+  pending,
+  ensureNativePicker("ha-selector").catch(() => {
+    throw new SelectorLoadError("Home Assistant selection controls are unavailable");
+  }),
+]).then(([module]) => module);
 const featureLoaders = {
   "agent-config": () => import("./agent-config-editor.js"),
   "agent-config-sections-primary": () => import("./agent-config-sections-primary.js"),
@@ -461,7 +467,10 @@ export function loadSectionAlongsideAsset(
       : sectionResult.status === "rejected"
         ? sectionResult.reason
         : null;
-    if (!failure) {
+    if (assetResult.status === "fulfilled" && panel._eocFrontendFailure?.view === view) {
+      panel._eocFrontendFailure = null;
+    }
+    if (assetResult.status === "fulfilled" && sectionResult.status === "fulfilled") {
       // A route-owned feature can become available after the data renderer ran.
       // If the settled data already rendered with its feature loaded, another
       // full render would only rebuild the same route markup.
@@ -471,8 +480,13 @@ export function loadSectionAlongsideAsset(
       return sectionResult.value;
     }
     panel._busy = false;
-    if (assetResult.status === "rejected") panel._eocFrontendFailureView = view;
     panel._error = `Unable to load this frontend section: ${failure?.message || String(failure)}`;
+    if (assetResult.status === "rejected") {
+      panel._eocFrontendFailure = {
+        view, message: panel._error,
+        title: failure instanceof SelectorLoadError ? failure.message : null,
+      };
+    }
     panel._render();
     return undefined;
   });

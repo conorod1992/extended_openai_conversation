@@ -54,6 +54,7 @@ from .prompt import (
     async_prepare_exposed_entity_context,
     render_effective_prompt,
 )
+from .read_only import read_only_enabled
 from .request import (
     assemble_integration_function_tools,
     build_provider_request_snapshot,
@@ -287,7 +288,13 @@ async def async_preview_effective_request(
             scheduled_action_owner_available=bool(user_id),
         )
         shortcut = None
-        if (
+        read_only = read_only_enabled(options)
+        if read_only:
+            notes.append(
+                "Read-only assistant. Only built-in lookups are available. "
+                "Actions, external tools, cameras and web search are blocked."
+            )
+        elif (
             creation_mode(options) != "disabled"
             or options.get(CONF_CAMERA_INSPECTION) is True
         ):
@@ -295,7 +302,7 @@ async def async_preview_effective_request(
                 "Camera and Request Rule creation tools reflect a fresh request by the signed-in user. "
                 "Shared voice devices, Guest Mode and Request Rules can change availability."
             )
-        if creation_mode(options) != "disabled":
+        if not read_only and creation_mode(options) != "disabled":
             reason = shortcut_unavailable_reason(
                 hass,
                 options,
@@ -443,7 +450,7 @@ async def async_preview_effective_request(
                 ),
             )
         )
-        if options.get(CONF_CAMERA_INSPECTION) is True:
+        if not read_only and options.get(CONF_CAMERA_INSPECTION) is True:
             if not context or not cached_ha_user(hass, user_id):
                 notes.append(
                     "Camera inspection requires a known viewer in this preview."

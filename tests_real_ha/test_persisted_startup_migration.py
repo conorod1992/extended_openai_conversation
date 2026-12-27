@@ -279,3 +279,65 @@ async def test_inherited_model_startup_migration_preserves_saved_rule(
         assert "Use my saved reasoning setting" not in str(exported)
     else:
         assert checks == notices == []
+
+
+async def test_cold_template_validation_does_not_change_live_ownership(hass, monkeypatch):
+    """Cold diagnostics, repairs and migration must agree on valid templates."""
+    import asyncio
+    import threading
+
+    from custom_components.extended_openai_conversation_responses import (
+        agent_config,
+        function_configuration_repair as repair,
+        management_function_repair as health,
+    )
+    from custom_components.extended_openai_conversation_responses.model_lifecycle import (
+        async_inherited_openai_model_notice,
+    )
+
+    tool = {
+        "spec": {
+            "name": "read_temperature",
+            "description": "Get a sample reading",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "template", "value_template": "{{ 10 + 3 }}"},
+    }
+    options = {
+        CONF_API_MODE: API_MODE_CHAT_COMPLETIONS,
+        CONF_REASONING_EFFORT: "medium",
+        CONF_FUNCTION_TOOLS: [tool],
+    }
+    # An unowned validator may be unable to hydrate templates. Its result
+    # must never be treated as this instance's live status.
+    await asyncio.to_thread(repair.isolated_function_tools, options)
+    await asyncio.to_thread(health.management_function_tool_health, options)
+    assert health.peek_function_tool_health(options) is None
+    assert repair.isolated_function_tools(options) == ([tool], [], None)
+    assert health.management_function_tool_health(options)["usable_count"] == 1
+
+    entry = _make_entry(include_ai_task=False, conversation_options=options)
+    subentry = _conversation_subentry(entry)
+    main_thread = threading.get_ident()
+    observed = []
+    validate = agent_config._validate_configured_tools
+
+    def track(raw):
+        tools = validate(raw)
+        for item in tools:
+            if item["spec"]["name"] == "read_temperature":
+                template = item["function"]["value_template"]
+                observed.append((threading.get_ident(), template.hass))
+        return tools
+
+    monkeypatch.setattr(agent_config, "_validate_configured_tools", track)
+    assert await async_inherited_openai_model_notice(hass, entry, subentry) is None
+    assert observed and all(t != main_thread and owner is hass for t, owner in observed)
+    assert CONF_CHAT_MODEL not in subentry.data
+    observed.clear()
+    await _setup_entry(hass, entry)
+    assert any(t != main_thread for t, _ in observed)
+    assert all(owner is hass for _, owner in observed)
+    assert _conversation_subentry(entry).data[CONF_CHAT_MODEL] == "gpt-5.2"
+    runtime = agent_config.configured_function_tools_from_data(options)
+    assert runtime[0]["function"]["value_template"].hass is hass

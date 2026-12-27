@@ -49,6 +49,7 @@ nav:
       - Web Search: features/web-search.md
       - AI Task: features/ai-task.md
       - Home Assistant access: features/home-assistant-access.md
+      - Read-only assistant: features/read-only-assistant.md
       - Exposed entity attributes: features/exposed-entity-attributes.md
       - Guest Mode: features/guest-mode.md
       - Local handling: features/local-handling.md
@@ -73,6 +74,7 @@ nav:
       - Backup & Restore: features/backup-restore.md
   - Function Tools:
       - Overview: functions/index.md
+      - Five tools to try in preview: functions/recipes.md
       - Function types and examples: functions/function-types.md
       - Native Function Tools: functions/native-details.md
       - Scrape Function Tool: functions/scrape.md

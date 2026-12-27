@@ -287,25 +287,27 @@ test.describe("nightly native", () => {
     expect(admitted.received).toBeGreaterThan(0);
     await page.close();
     const state = async () => (await request.get(process.env.REAL_HA_TRANSFER_STATE)).json();
-    expect(await state()).toMatchObject({imports:1, files_present:true});
+    const pending = await state();
+    expect(pending).toMatchObject({imports:1, files_present:true, owned_files_on_disk:1, received:admitted.received});
     const replacement = await context.newPage();
     try {
       const fresh = await openColdHaRoute(context, replacement, "usage-maintenance/backup-restore");
-      const blocked = await fresh.evaluate(async host => {
-        const agent = host._selectedAgent();
-        try {
-          await host.hass.callWS({type:"extended_openai_conversation_responses/management/backup_transfer", action:"import_start", ...agent, data:{filename:"quota-probe.zip",size:4096}});
-          return "unexpected admission";
-        } catch (error) { return error.message; }
-      });
-      expect(blocked).toMatch(/active|transfer|limit|session/i);
-      expect(blocked).not.toBe("unexpected admission");
+      const chooseArchive = async () => {
+        const opening = replacement.waitForEvent("filechooser");
+        await fresh.locator("#restore-backup-transfer").click();
+        await (await opening).setFiles(archive);
+      };
+      await chooseArchive();
+      await expect(fresh.locator("#toast")).toContainText("Too many full backup transfers are already pending");
+      await expect(fresh.locator("#restore-dialog")).toHaveJSProperty("open", false);
+      await expect(fresh.locator("#restore-transfer-apply")).toBeDisabled();
+      expect(await state()).toEqual(pending);
       // Let the real backend timer reclaim the abandoned upload without a clock jump.
       await expect.poll(async () => {
         const current = await state();
         return {imports:current.imports, files:current.owned_files_on_disk};
       }, {timeout:15000}).toEqual({imports:0, files:0});
-      await fresh.locator("#backup-file-transfer").setInputFiles(archive);
+      await chooseArchive();
       await expect(fresh.locator("#restore-dialog")).toHaveJSProperty("open", true);
       await expect(fresh.locator("#restore-transfer-apply")).toBeEnabled();
       await fresh.locator("#restore-transfer-cancel").click();

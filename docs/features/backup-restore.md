@@ -2,6 +2,8 @@
 
 Open **Extended OpenAI → Usage & Maintenance → Backup & Restore** to create or restore a private backup for one conversation agent.
 
+An import or restore cannot turn off [Read-only assistant](read-only-assistant.md) for an existing protected destination. Older backups may lack this setting. Review the saved tools, local actions and rules before deliberately turning the switch off. To enable it through a restore, first finish or cancel any pending Scheduled Actions.
+
 A **Full Backup (private)** includes the selected agent’s saved configuration, Request Rules, memory, Knowledge, retained conversations, Guest Mode schedule, usage history and provider credentials. Use **Custom (private)** to choose sections. Each selected section replaces the corresponding saved data on the destination. Private exports are unencrypted. Keep them private, especially when Configuration is selected.
 
 Private ZIP backups are limited to 160 MiB compressed and 320 MiB uncompressed. Legacy plain JSON imports are limited to 128 MiB of file data and 128 MiB of decoded source text. Imports also limit decoded document size, nesting, and individual values. If a Full Backup exceeds a limit, export smaller groups of sections with Custom.

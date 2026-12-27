@@ -37,7 +37,6 @@ from .const import (
     DEFAULT_API_MODE,
     DEFAULT_CHAT_MODEL,
     DEFAULT_FUNCTION_GROUPS,
-    DEFAULT_WEB_SEARCH,
 )
 from .context_usage_hardening import RequestTokenMeasurements, _capture_provider_usage
 from .debug import DebugProviderAttempt
@@ -83,6 +82,7 @@ from .provider_output_budget import (
     provider_record,
 )
 from .provider_setup import setup_observation
+from .read_only import read_only_enabled
 from .request import (
     async_capacity_ha_snapshot,
     auxiliary_output_token_limit,
@@ -90,6 +90,7 @@ from .request import (
     conversation_tools_required,
     request_model_capabilities,
     validate_runtime_readiness,
+    web_search_enabled,
 )
 from .request_rules import REQUEST_RULES_UNAVAILABLE, async_get_request_rules
 from .skill_availability import skill_loader_status
@@ -245,6 +246,16 @@ async def async_test_agent(
     is_conversation = (
         getattr(subentry, "subentry_type", "conversation") == "conversation"
     )
+    read_only = read_only_enabled(subentry.data)
+    if read_only:
+        checks.append(
+            _check(
+                "Read-only assistant",
+                "Passed",
+                "Actions and external tools are blocked for requests that reach this assistant. "
+                "Home Assistant can act first.",
+            )
+        )
     selected_skills = subentry.data.get(CONF_SKILLS)
     skills_valid = selected_skills is None or (
         isinstance(selected_skills, (list, tuple))
@@ -303,6 +314,7 @@ async def async_test_agent(
             )
     metadata: Mapping[str, Any] = {}
     api_mode = None
+    web_search = web_search_enabled(subentry.data)
     try:
         if can_validate_route:
             metadata = request_model_capabilities(
@@ -319,12 +331,12 @@ async def async_test_agent(
                     model,
                     function_tools_required,
                     effort,
-                    bool(subentry.data.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH)),
+                    web_search,
                 )
     except (HomeAssistantError, TypeError, ValueError) as err:
         checks.append(
             _check(
-                "Web Search" if subentry.data.get(CONF_WEB_SEARCH) else "API mode",
+                "Web Search" if web_search else "API mode",
                 "Failed",
                 str(err),
             )
@@ -464,6 +476,8 @@ async def async_test_agent(
         )
     elif not selected_skills:
         checks.append(_check("Skills", "Passed", "Disabled"))
+    elif read_only:
+        checks.append(_check("Skills", "Skipped", "Inactive while read-only"))
     elif function_configuration_error is not None:
         checks.append(
             _check("Skills", "Failed", "Function Tool configuration is invalid")
@@ -541,7 +555,6 @@ async def async_test_agent(
     if api_mode is None or function_configuration_error is not None:
         return AgentTestResult(_overall(checks), checks)
 
-    web_search = subentry.data.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH)
     with model_capability_snapshot(model, metadata):
         web_search_compatible = (
             api_mode == API_MODE_RESPONSES
@@ -563,7 +576,15 @@ async def async_test_agent(
             )
         )
     elif not web_search:
-        checks.append(_check("Web Search", "Passed", "Disabled"))
+        checks.append(
+            _check(
+                "Web Search",
+                "Passed",
+                "Inactive while read-only"
+                if subentry.data.get(CONF_WEB_SEARCH)
+                else "Disabled",
+            )
+        )
 
     if not function_tools_required:
         checks.append(

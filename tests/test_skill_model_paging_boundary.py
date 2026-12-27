@@ -22,18 +22,6 @@ from tests.test_model_tool_result_boundary import wire_result as wire_result
 from tests.test_skill_discovery_load_size import _write, skill_loader as skill_loader
 
 
-@pytest.fixture(autouse=True)
-def isolated_runtime_templates():
-    from custom_components.extended_openai_conversation_responses.agent_config import (
-        _cached_configured_tools,
-    )
-
-    # Each fixture represents a separate HA process/template environment.
-    _cached_configured_tools.cache_clear()
-    yield
-    _cached_configured_tools.cache_clear()
-
-
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("filename", ["SKILL.md", "support.txt"])

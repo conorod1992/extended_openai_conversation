@@ -21,7 +21,7 @@ function freshState() {
         speech_processing_enabled: false, speech_strip_markdown: true, speech_skip_struck: true, speech_strip_urls: true,
         web_search_context: "medium",
         max_function_calls_per_conversation: 8, function_tool_error_recovery: true,
-        camera_inspection: false, repeat_last_response: true, shortcut_creation_mode: "disabled", shortcut_creation: "off", shortcut_creators: [],
+        camera_inspection: false, read_only: false, repeat_last_response: true, shortcut_creation_mode: "disabled", shortcut_creation: "off", shortcut_creators: [],
         shortcut_creation_in_guest_mode: false,
         continue_conversation: "never",
         usage_request_retention_days: 30, usage_run_retention_days: 30,
@@ -281,6 +281,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
       for (const field of ["usage_request_retention_days", "usage_run_retention_days"]) if (field in updates) updates[field] = Number(updates[field]);
       state.configuration = {...state.configuration, title: message.title ?? state.configuration.title, revision: `${state.configuration.revision}x`, config: {...state.configuration.config, ...updates}};
       state.agent.title = state.configuration.title; state.agent.model = state.configuration.config.chat_model;
+      state.agent.read_only = state.configuration.config.read_only;
       state.agent.temporary_memory = state.configuration.config.temporary_memory; counts(); save();
       return {valid: true, errors: {}, ...clone(state.configuration), agent: {
         ...clone(state.agent),

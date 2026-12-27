@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 globalThis.HTMLElement = class { attachShadow() { this.shadowRoot = {}; } hasAttribute() { return false; } };
 globalThis.customElements = {get() {return true;}};
@@ -153,6 +154,9 @@ test("Debug distinguishes capture loss, presentation limits, and unavailable dia
   trace.management_projection.diagnostics_incomplete = true;
   await host._viewRun("run-id");
   assert.equal(status.textContent, "No provider requests · Management view truncated · Some diagnostics unavailable");
+  const guide = readFileSync(new URL("../docs/features/request-debugging.md", import.meta.url), "utf8");
+  assert.ok(guide.includes("**Management view truncated**"));
+  assert.ok(guide.includes("**Capture incomplete**"));
 });
 
 test("A camera preview requires current debug access and export opt-in resets per run", async () => {

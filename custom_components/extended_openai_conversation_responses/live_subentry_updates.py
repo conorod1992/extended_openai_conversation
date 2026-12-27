@@ -31,12 +31,14 @@ from .const import (
     CONF_MAX_TOKENS,
     CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
     CONF_PROVIDER_TIMEOUT,
+    CONF_READ_ONLY,
     CONF_REPEAT_LAST_RESPONSE,
     CONF_SATELLITE_PROVIDER_TIMEOUT,
     CONF_TEMPERATURE,
     CONF_TOP_P,
     USAGE_RETENTION_FIELDS,
 )
+from .read_only import read_only_enabled, require_read_only_preserved
 from .shortcut_policy import SHORTCUT_CONFIG_FIELDS
 
 # These values are read from subentry.data at each provider request boundary.
@@ -66,6 +68,7 @@ _TYPE_SENSITIVE_FIELDS = _LIVE_REQUEST_FIELDS.union(
         CONF_GUEST_WEB_SEARCH,
         CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
         CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
+        CONF_READ_ONLY,
         CONF_REPEAT_LAST_RESPONSE,
     },
 )
@@ -210,7 +213,16 @@ async def async_saved_configuration(
         )
         return live, subentry.data, subentry.title
 
-    if shortcut_configuration_key(subentry.data) == shortcut_configuration_key(data):
+    if updated_fields is None or CONF_READ_ONLY not in updated_fields:
+        require_read_only_preserved(subentry.data, data)
+    mode_changed = read_only_enabled(subentry.data) != read_only_enabled(data)
+    if mode_changed and read_only_enabled(data):
+        from .delayed_tools import require_empty_queue_for_read_only
+
+        require_empty_queue_for_read_only(hass, entry.entry_id, subentry.subentry_id)
+    if not mode_changed and shortcut_configuration_key(
+        subentry.data
+    ) == shortcut_configuration_key(data):
         saved, cancellation = await write(), None
     else:
         saved, cancellation = await _observe_verified_write(

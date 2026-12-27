@@ -17,7 +17,6 @@ from .const import (
     CONF_KNOWLEDGE_ENABLED,
     CONF_MEMORY_RETRIEVAL_MODE,
     CONF_PROMPT,
-    CONF_WEB_SEARCH,
     DEFAULT_API_MODE,
     DEFAULT_API_PROVIDER,
     DEFAULT_CHAT_MODEL,
@@ -31,6 +30,7 @@ from .management_function_repair import management_function_tool_health
 from .memory import PersistentMemory, get_loaded_memory, get_memory_mode
 from .model_lifecycle import configured_lifecycle, confirmed_retirement_failure
 from .provider_errors import provider_authentication_rejected
+from .request import web_search_enabled
 
 
 def _exposed_entity_count(hass: HomeAssistant) -> int:
@@ -180,7 +180,7 @@ def build_setup_health_facts(
             failed=bool(statuses.get("knowledge", {}).get("error_type")),
         ),
         "web_search": {
-            "enabled": bool(options.get(CONF_WEB_SEARCH, False)),
+            "enabled": web_search_enabled(options),
             "effective_api_mode": guidance.get("effective_api_mode"),
             **dict(guidance.get("web_search", {})),
         },

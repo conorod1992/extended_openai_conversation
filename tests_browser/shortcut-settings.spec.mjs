@@ -104,7 +104,7 @@ for (const persisted of [false, true]) {
     await panel.locator("#confirm-accept").press("Enter");
     await expect(panel.locator("#toast")).toContainText(/unconfirmed.*Jarvis.*Refresh settings.*without resending/i);
     await expect(camera).toBeChecked();
-    await save.press("Enter");
+    await panel.getByRole("button", {name:"Refresh settings", exact:true}).press("Enter");
     await expect(panel.locator("#toast")).toContainText("Configuration refreshed");
     await expect(camera).toBeChecked();
     expect(await page.evaluate(() => window.permissionSaves)).toBe(1);
@@ -145,7 +145,10 @@ for (const width of [320, 1280]) {
     const save = panel.locator("#save-config");
     await save.press("Enter");
     const dialog = panel.locator("#confirm-dialog");
-    await expect(dialog).toHaveAccessibleDescription(/Assist camera.*OpenAI.*shared satellites.*Guest Mode.*Jarvis/);
+    await expect(dialog).toHaveAccessibleDescription(
+      /^Assistant: Jarvis.*Assist camera.*OpenAI.*off during Guest Mode.*shared satellites.*create Request Rules.*allowed during Guest Mode/
+    );
+    await expect(dialog.locator("#confirm-scope")).toBeInViewport({ratio:1});
     expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     await panel.locator("#confirm-cancel").press("Enter");
     await expect(save).toBeFocused();
@@ -314,10 +317,16 @@ test("Unverified Request Rule permissions prompt a restart check without replayi
   await expect(toast).toContainText(/unconfirmed.*Jarvis.*Refresh settings.*current.*without resending.*after Home Assistant restarts/i);
   await expect(toast).toBeInViewport({ratio:1});
   expect(await toast.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-  await save.press("Enter");
+  await panel.getByRole("button", {name:"Refresh settings", exact:true}).press("Enter");
   await expect(toast).toContainText("Configuration refreshed");
   await expect(audience).toHaveValue("anyone");
   expect(await panel.evaluate(host => !!host._configDirty)).toBe(true);
+  await expect(panel.locator("#dirty-state")).toHaveText("Unsaved changes");
+  await expect(save).toHaveAccessibleName("Save changes");
+  await panel.getByRole("button", {name:"Discard changes", exact:true}).press("Enter");
+  await expect(panel.getByLabel("Creation mode", {exact:true})).toHaveValue("disabled");
+  await expect(audience).toBeHidden();
+  await expect(save).toBeHidden();
   expect(await page.evaluate(() => window.permissionSaves)).toBe(1);
   await expectHarnessClean(page, errors);
 });

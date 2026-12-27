@@ -143,7 +143,6 @@ def test_function_tool_metadata_uses_cached_tools_without_runtime_copy(
     monkeypatch,
 ) -> None:
     config = {"functions": yaml.safe_dump([_native_tool()], sort_keys=False)}
-    agent_config._cached_configured_tools.cache_clear()
     monkeypatch.setattr(
         agent_config,
         "copy_runtime_function_config",

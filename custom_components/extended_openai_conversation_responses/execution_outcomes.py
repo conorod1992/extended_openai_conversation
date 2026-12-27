@@ -54,6 +54,7 @@ class EffectReceipt:
     signature: str
     outcome: ReceiptOutcome = "uncertain"
     recovery_alias: str = ""
+    lookup: bool = False  # Presentation only. Never changes dispatch or replay policy.
 
 
 @dataclass
@@ -317,9 +318,13 @@ def execution_started(
             # An opaque value has no reliable textual identity. After a failed
             # continuation, require acknowledgment rather than guessing equality.
             signature = "*"
-        # Only previous failed continuations participate. Live repeated actions
-        # are distinct occurrences and never enter the recovery ledger here.
-        check_effect_replay(attempt.entity, signature)
+        # A local rule handoff can match its own command during this turn.
+        # Ordinary live repetitions never enter the recovery ledger here.
+        check_effect_replay(
+            attempt.entity,
+            signature,
+            service=prepared if kind == "ha_service" else None,
+        )
         if check_alias:
             check_effect_replay(attempt.entity, check_alias)
         receipt = EffectReceipt(

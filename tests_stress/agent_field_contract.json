@@ -660,6 +660,16 @@
         "reason": "Tested by test_provider_reply_limits.py and maximal_agent_fixture.py."
       }
     },
+    "CONF_READ_ONLY": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "standard",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "The maximal fixture enables the restriction. test_read_only_assistant.py verifies queue, rule, transfer and provider behavior in Home Assistant."
+      }
+    },
     "CONF_REASONING_EFFORT": {
       "save_reload": "config_subentry",
       "persistence": "ha_config_entries",

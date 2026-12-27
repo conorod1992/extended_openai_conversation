@@ -4,6 +4,8 @@ Extended OpenAI uses several separate access checks. The simplest way to think a
 
 An entity being visible to Assist does not by itself mean that every user may control it.
 
+To keep actions out of an entire conversation assistant, see [Read-only assistant](read-only-assistant.md). Review Home Assistant’s own local handling and sentence triggers before relying on that setting.
+
 ## 1. Assist exposure: which entities are available
 
 Home Assistant's Assist exposure controls which normal entities are available to conversation agents. Extended OpenAI uses that exposure boundary for entity discovery and normal Home Assistant tool access.
@@ -72,6 +74,8 @@ Prompt instructions such as "do not control the alarm" can guide a model, but th
 Passing a permission check does not guarantee that a Function Tool or Request Rule is safe. EOAI checks supported actions and the targets it can identify. An allowed script can trigger an automation that controls other devices. Templates can read Home Assistant state, and a custom tool can send data to an external service using its configured credentials. EOAI does not inspect every downstream effect or apply the caller’s entity permissions to everything that code can do.
 
 Treat prompts, templates, tools and rules as trusted configuration. Before enabling them, review what they can read, change or send, including any scripts and automations they invoke. On a shared assistant, consider what someone without a signed-in account could trigger.
+
+A named script action can run without an explicit entity selector. Its service name alone does not establish a checked target. The [energy example](../functions/recipes.md#estimate-energy) supplies an explicit target and asks you to verify that it identifies the same script. Check this again after renaming or replacing scripts.
 
 Access is checked at specific points. Changing permissions, exposure or Guest Mode may block a later step, but it does not reliably stop an existing request or recall work already submitted to Home Assistant or another service.
 

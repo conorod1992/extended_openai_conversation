@@ -17,6 +17,8 @@ from .debug import record_current_provider_failure, record_current_run_failure
 from .exceptions import (
     EffectOutcomeUnknown,
     EffectReplayBlocked,
+    ReadOnlyDenied,
+    RepeatedRuleCommand,
     TokenLengthExceededError,
 )
 from .model_lifecycle import record_entity_retirement_failure
@@ -30,6 +32,7 @@ from .provider_errors import (
     request_reauthentication,
 )
 from .public_errors import SanitizedTemplateError, sanitize_template_error
+from .request_context import current_rule_handoff
 
 _LOGGER = logging.getLogger(__name__)
 _USE_INPUT_CONVERSATION_ID = object()
@@ -94,7 +97,9 @@ def _conversation_error_result(
             log_handled_failure(active_logger, f"Conversation failed {context}", err)
         message = (
             str(err)
-            if isinstance(err, (EffectOutcomeUnknown, EffectReplayBlocked))
+            if isinstance(
+                err, (EffectOutcomeUnknown, EffectReplayBlocked, ReadOnlyDenied)
+            )
             else f"Something went wrong: {err}"
         )
 
@@ -102,6 +107,17 @@ def _conversation_error_result(
         # A caller may hear only the beginning of a long diagnostic. Put the
         # result before the provider failure or its remediation.
         message = f"{action_receipt} {message}"
+    if handoff := current_rule_handoff(entity):
+        # A completed sequence may have skipped some steps or used
+        # continue_on_error. Only a returned service can confirm acceptance.
+        local = (
+            "Home Assistant accepted the command in the local rule."
+            if handoff.power_key
+            else "The local rule ran before the AI request."
+        )
+        if not action_receipt and not isinstance(err, RepeatedRuleCommand):
+            local += " Check the result before repeating the command."
+        message = f"{local} {message}"
 
     response = intent.IntentResponse(language=user_input.language)
     response.async_set_error(intent.IntentResponseErrorCode.UNKNOWN, message)

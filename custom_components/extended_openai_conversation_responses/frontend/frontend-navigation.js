@@ -1,7 +1,7 @@
 export const NAVIGATION = [
   {id: "overview", label: "Overview", path: "/extended-openai/overview", sections: []},
   {id: "assistant", label: "Assistant", path: "/extended-openai/assistant/basics", sections: [
-    {id: "basics", label: "General", description: "Name the assistant and set its maximum response length."},
+    {id: "basics", label: "General", description: "Name the assistant, choose its access and set its maximum response length."},
     {id: "model-responses", label: "Model & provider", description: "Choose the model, provider, and response settings."},
     {id: "conversation", label: "Conversation", description: "Control how recent conversations are carried into later requests."},
     {id: "prompt-context", label: "Prompt & context", description: "Manage instructions and live Home Assistant context."},

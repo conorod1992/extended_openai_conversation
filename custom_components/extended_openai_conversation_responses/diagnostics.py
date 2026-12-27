@@ -62,6 +62,7 @@ from .model_catalog_manager import DATA_MANAGER
 from .model_lifecycle import async_inherited_openai_model_notice
 from .operational_errors import failure_diagnostic
 from .persistence_hardening import StorageRepairRequired
+from .read_only import read_only_enabled
 from .request import build_provider_request_snapshot, conversation_tools_required
 from .request_rules import request_rule_counts
 from .restore_recovery import _active_agent
@@ -142,6 +143,7 @@ async def async_get_config_entry_diagnostics(
         }
         client = getattr(entry, "runtime_data", None)
         model = diagnostics["selected_model"]
+        diagnostics["read_only"] = read_only_enabled(subentry.data)
         camera = diagnostics["camera_inspection"] = {
             "enabled": subentry.data.get(CONF_CAMERA_INSPECTION) is True,
             "model_supported": isinstance(model, str) and model in CAMERA_MODELS,

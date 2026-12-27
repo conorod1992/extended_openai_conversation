@@ -71,6 +71,7 @@ from .persistence_hardening import (
     _async_repair_private_store_mode,
     _async_settle_transactional_save,
 )
+from .read_only import READ_ONLY_DENIAL, read_only_enabled
 from .request_rule_patterns import (
     MAX_AGENT_PATTERN_STATES,
     RESERVED_CAPTURE_NAMES,
@@ -257,6 +258,7 @@ class RuleEvaluation:
     successful: bool = True
     provider_input: str | None = None
     terminal: bool = False
+    accepted_power_key: str | None = field(default=None, repr=False)
 
 
 class _MatchCursor:
@@ -3927,14 +3929,19 @@ async def _async_evaluate_matched_rule(
             successful=False,
             terminal=True,
         )
+    continue_to_ai = action.get("continue_to_ai") is True
     provider_input = (
-        rule_provider_input(match, original_text)
-        if action.get("continue_to_ai")
-        else None
+        rule_provider_input(match, original_text) if continue_to_ai else None
     )
     if rule["action_type"] == "local_action":
         policy = guest_policy or GuestCapabilityPolicy.unrestricted()
         executable_actions = action["actions"]
+        if read_only_enabled(request_options):
+            # Consume the match here. A local command (even one with a handoff)
+            # must neither perform a partial action nor be retried by the model.
+            return RuleEvaluation(
+                match, True, READ_ONLY_DENIAL, successful=False, terminal=True
+            )
         if policy.guest_active:
             try:
                 allowed = _guest_script_allowed(
@@ -4036,6 +4043,25 @@ async def _async_evaluate_matched_rule(
                     # Native continue_on_error must never continue past denial.
                     raise _NativeActionDenied(GUEST_MODE_UNAVAILABLE) from err
 
+            # Only guard a single direct command forwarded unchanged. Sequences,
+            # templated AI instructions and later turns can repeat work intentionally.
+            accepted_power_key: str | None = None
+
+            def accepted(signature: str | None) -> None:
+                nonlocal accepted_power_key
+                accepted_power_key = signature
+
+            watch_command = (
+                continue_to_ai
+                and provider_input is None
+                and rule.get("match_type") == "equals"
+                and not match.fuzzy
+                and len(executable_actions) == 1
+                and (
+                    "action" in executable_actions[0]
+                    or "service" in executable_actions[0]
+                )
+            )
             script = Script(
                 cast(
                     HomeAssistant,
@@ -4047,6 +4073,7 @@ async def _async_evaluate_matched_rule(
                             {(DOMAIN, _GUARD_SERVICE), (DOMAIN, SERVICE_CALL_FUNCTION)}
                         ),
                         authorize_prepared if live_guest_policy is not None else None,
+                        accepted_power_command=accepted if watch_command else None,
                     ),
                 )
                 if live_guest_policy is not None
@@ -4142,8 +4169,13 @@ async def _async_evaluate_matched_rule(
                 resolve_slot_values(action["failure_response"], match.slots),
                 successful=False,
             )
-        if action["continue_to_ai"] and not stopped:
-            return RuleEvaluation(match, False, provider_input=provider_input)
+        if continue_to_ai and not stopped:
+            return RuleEvaluation(
+                match,
+                False,
+                provider_input=provider_input,
+                accepted_power_key=accepted_power_key,
+            )
         try:
             response = resolve_slot_values(action["success_response"], match.slots)
         except (ValueError, KeyError, TypeError) as err:

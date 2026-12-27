@@ -435,6 +435,10 @@ jobs:
             tests_real_ha/test_satellite_repeat.py \
             tests_real_ha/test_management_typed_yaml.py \
             tests_real_ha/test_memory_intent_provider_wire.py \
+            tests_real_ha/test_memory_explanation.py \
+            tests_real_ha/test_read_only_assistant.py \
+            tests_real_ha/test_community_recipes.py \
+            tests_real_ha/test_request_rule_handoff_receipts.py \
             tests_real_ha/test_model_catalog.py \
             tests_real_ha/test_native_action_plan.py \
             tests_real_ha/test_native_yaml_management_acceptance.py \
@@ -580,6 +584,8 @@ jobs:
             custom_components/extended_openai_conversation_responses/ha_actions.py \
             custom_components/extended_openai_conversation_responses/ha_chat_session_compat.py \
             custom_components/extended_openai_conversation_responses/ha_llm_tools.py \
+            custom_components/extended_openai_conversation_responses/ha_mcp_compat.py \
+            custom_components/extended_openai_conversation_responses/memory_explanation.py \
             custom_components/extended_openai_conversation_responses/ha_permissions.py \
             custom_components/extended_openai_conversation_responses/ha_service_compat.py \
             custom_components/extended_openai_conversation_responses/ha_tool_result_compat.py \
@@ -634,6 +640,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/provider_transport_logging.py \
             custom_components/extended_openai_conversation_responses/public_errors.py \
             custom_components/extended_openai_conversation_responses/quiet_hours.py \
+            custom_components/extended_openai_conversation_responses/read_only.py \
             custom_components/extended_openai_conversation_responses/record_timestamps.py \
             custom_components/extended_openai_conversation_responses/recorder_budget.py \
             custom_components/extended_openai_conversation_responses/statistics_report.py \

@@ -13,7 +13,7 @@ import {captureAuthentication, updateAuthenticationPresentation} from "./authent
 import {stopLiveStatus, pauseLiveStatus, resumeLiveStatus, watchTimedFeatureStatus} from "./management-live-status.js";
 import {bindConfigurationClarity, enhanceConfigurationClarity} from "./management-draft-navigation.js";
 import {formatManagementTimestamp, prepareMemoryBrowser, ensureTemporaryScope, storeRuntimeGuidance} from "./management-data-state.js";
-import {enhanceConfirmationScope} from "./management-confirmation-scope.js";
+import {enhanceConfirmationScope, prepareConfirmationDetails} from "./management-confirmation-scope.js";
 import {settleSecondaryRead, trackSecondaryRead, publishSecondaryResult} from "./management-secondary-reads.js";
 import {configurationDestinations} from "./management-config-destinations.js";
 import {
@@ -774,6 +774,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         || !Array.isArray(configData?.config?.function_groups)) return;
     const agent = this._selectedAgent();
     if (agent && Object.hasOwn(options, "previousTitle") && agent.title === previousTitle && typeof configData.title === "string") agent.title = configData.title;
+    if (agent && typeof configData.config.read_only === "boolean") agent.read_only = configData.config.read_only;
     const existing = agent?.configuration_issue;
     if (!agent || (existing && existing.field !== "functions")) return;
     const repair = configData.function_repair;
@@ -2369,7 +2370,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       const specialized = getRouteFeature(view);
       return (getConfigurationEditor()?.renderConfiguration(this, {
         voiceIdentity,
-        renderExposedAttributes: view === "assistant/prompt-context" ? () => `<div class="exposed-attribute-settings" data-exposed-feature style="min-height:96px;padding:16px 0 4px;border-top:1px solid var(--divider-color)"><h3>Additional entity attributes</h3><p class="help">Loading Assist-exposed entity choices…</p></div>` : specialized?.renderExposedAttributeSettings,
+        renderExposedAttributes: view === "assistant/prompt-context" ? () => `<div class="exposed-attribute-settings" data-exposed-feature style="min-height:96px;padding:16px 0 4px;border-top:1px solid var(--divider-color)"><h2>Additional entity attributes</h2><p class="help">Loading Assist-exposed entity choices…</p></div>` : specialized?.renderExposedAttributeSettings,
       }) || this._loading());
     }
     if (view === "capabilities/request-rules") return getRouteFeature("capabilities/request-rules")?.renderRequestRules(this) || this._loading();
@@ -2625,7 +2626,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       ${view === "data-memory/memories" && owned.has("memory-dialog") ? `<dialog id="memory-dialog" class="editor-dialog" aria-labelledby="memory-dialog-title"><form id="memory-form"><div class="dialog-header"><h2 id="memory-dialog-title">Add memory</h2><button type="button" class="icon close-editor" aria-label="Close">×</button></div><div class="dialog-body"><label>Memory<textarea id="memory-content" required spellcheck="true" placeholder="What should the agent remember?"></textarea></label><div id="memory-metadata"></div><p id="memory-meta" class="meta"></p><div id="memory-error" class="inline-error" role="alert"></div></div><div class="dialog-actions"><button type="button" id="memory-delete" class="danger" hidden>Delete</button><button type="button" class="secondary close-editor">Cancel</button><button type="submit" id="memory-save">Save</button></div></form></dialog>` : ""}
       ${view === "data-memory/conversations" && owned.has("session-dialog") ? `<dialog id="session-dialog" class="editor-dialog wide" aria-labelledby="session-title"><div class="dialog-header"><h2 id="session-title">Conversation</h2><button type="button" class="icon close-session" aria-label="Close">×</button></div><div id="session-body" class="dialog-body session-body"></div><div class="dialog-actions"><button type="button" class="secondary close-session">Close</button></div></dialog>` : ""}
       ${view === "data-memory/memories" && this._memoryKind !== "temporary" && owned.has("reassign-dialog") ? `<dialog id="reassign-dialog" class="editor-dialog" aria-labelledby="reassign-title"><div class="dialog-header"><h2 id="reassign-title">Assign unowned memory</h2></div><div class="dialog-body"><p class="help">Choose the user or household that should be able to use this older memory.</p><label>Assign to<select id="reassign-scope"></select></label></div><div class="dialog-actions"><button type="button" class="secondary" id="reassign-cancel">Cancel</button><button type="button" id="reassign-save">Assign memory</button></div></dialog>` : ""}
-      <dialog id="confirm-dialog" class="editor-dialog confirm-dialog" aria-labelledby="confirm-title"><div class="dialog-header"><h2 id="confirm-title">Confirm</h2></div><div class="dialog-body"><p id="confirm-message"></p></div><div class="dialog-actions"><button type="button" class="secondary" id="confirm-cancel">Cancel</button><button type="button" class="danger" id="confirm-accept">Confirm</button></div></dialog>
+      <dialog id="confirm-dialog" class="editor-dialog confirm-dialog" aria-labelledby="confirm-title"><div class="dialog-header"><h2 id="confirm-title">Confirm</h2></div><div class="dialog-body" role="region" aria-label="Confirmation details"><p id="confirm-message"></p></div><div class="dialog-actions"><button type="button" class="secondary" id="confirm-cancel" autofocus>Cancel</button><button type="button" class="danger" id="confirm-accept">Confirm</button></div></dialog>
       ${this._viewKey() === "capabilities/request-rules" ? (getRouteFeature("capabilities/request-rules")?.requestRulesDialog(this) || "") : ""}${routeAssetKind(this._viewKey()) === "agent-config" ? getConfigurationEditor()?.configurationDialogs(this) || "" : this._viewKey() === "capabilities/functions" ? getConfigurationTools()?.configurationDialogs(this) || "" : ""}${this._viewKey() === "usage-maintenance/backup-restore" ? getRouteFeature("usage-maintenance/backup-restore")?.renderRestoreTransferDialog(this) || "" : ""}`;
     const usageDialog = this._viewKey() === "usage-maintenance/usage"
       ? getRouteFeature("usage-maintenance/usage")?.requestDetailsDialog() || "" : "";
@@ -2690,7 +2691,11 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       q("#list-search")?.addEventListener("input", (event) => { this._query = event.target.value; this._updateVisibleList(); });
     }
     const view = this._viewKey();
-    q("#reload-frontend")?.addEventListener("click", () => window.location.reload());
+    q("#reload-frontend")?.addEventListener("click", async () => {
+      const current = captureAuthentication(this);
+      if (await this._confirmUnsavedNavigation(null) && current()
+          && this.isConnected && this._viewKey() === view) window.location.reload();
+    });
     q("#retry-assistant-access")?.addEventListener("click", () => this._refreshAssistantAccess());
     q("#retry-route")?.addEventListener("click", () => {
       const retry = this._agentCatalogRetry;
@@ -3371,7 +3376,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     await this._loadSection(true);
   }
 
-  _confirm(title, message, confirmLabel = "Confirm", agent = this._selectedAgent?.()) {
+  _confirm(title, message, confirmLabel = "Confirm", agent = this._selectedAgent?.(), {danger = true} = {}) {
     const subject = this._eocDecisionConfirmSubject || "";
     this._eocDecisionConfirmSubject = "";
     const root = this.shadowRoot;
@@ -3380,9 +3385,12 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (!dialog) return Promise.resolve(false);
     root.querySelector("#confirm-title").textContent = title;
     root.querySelector("#confirm-message").textContent = message;
-    root.querySelector("#confirm-accept").textContent = confirmLabel;
+    const accept = root.querySelector("#confirm-accept");
+    accept.textContent = confirmLabel;
+    accept.classList.toggle("danger", danger);
     enhanceConfirmationScope(this, subject, agent);
     dialog.showModal();
+    prepareConfirmationDetails(dialog);
     return new Promise((resolve) => { this._confirmResolver = resolve; });
   }
 
@@ -3454,7 +3462,19 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   _metric(title, value, detail = "") { const display = typeof value === "number" && Number.isFinite(value) ? formatUsageNumber(value) : String(value); return `<article class="metric"><span>${this._e(title)}</span><strong>${this._e(display)}</strong>${detail ? `<small>${this._e(String(detail))}</small>` : ""}</article>`; }
   _toggle(id, label, checked) { return `<label class="toggle"><span>${this._e(label)}</span><input id="${id}" type="checkbox" role="switch" ${checked ? "checked" : ""}></label>`; }
   _loading() { return `<div class="loading" role="status"><span class="spinner"></span>Loading…</div>`; }
-  _routeError(message) { return `<section class="route-error-state" role="alert"><div><strong>Unable to load this section</strong><p>${this._e(message)}</p></div><button type="button" class="secondary" id="retry-route">Retry</button>${this._eocFrontendFailureView === this._viewKey() ? '<button type="button" class="secondary" id="reload-frontend">Reload panel</button>' : ""}</section>`; }
+  _routeError(message) {
+    const failure = this._eocFrontendFailure;
+    const asset = failure && failure.view === this._viewKey() && failure.message === message;
+    const title = asset ? failure.title || "Unable to load this frontend section" : "Unable to load this section";
+    const help = asset ? "Check your connection and retry. If the problem continues, reload the panel. Reloading can discard unsaved changes." : message;
+    return `<section class="route-error-state" role="alert">
+      <div><strong>${this._e(title)}</strong><p>${this._e(help)}</p></div>
+      <div class="actions">
+        <button type="button" class="secondary" id="retry-route">Retry</button>
+        ${asset ? `<button type="button" class="secondary" id="reload-frontend">Reload panel</button>` : ""}
+      </div>
+    </section>`;
+  }
   _empty(message) { return `<div class="empty">${this._e(message)}</div>`; }
   _label(value) { return value[0].toUpperCase() + value.slice(1); }
   _titleCase(value) { return String(value || "").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }

@@ -14,7 +14,7 @@ from custom_components.extended_openai_conversation_responses import (
     prompt_cache as performance,
 )
 from custom_components.extended_openai_conversation_responses.agent_config import (
-    _cached_configured_tools,
+    _configured_tools_cache,
     configured_function_tools_from_data,
 )
 from custom_components.extended_openai_conversation_responses.const import CONF_PROMPT
@@ -63,14 +63,14 @@ def test_static_template_fast_path_preserves_text() -> None:
 
 
 def test_configured_tool_validation_is_cached_by_revision(hass) -> None:
-    _cached_configured_tools.cache_clear()
+    _configured_tools_cache().cache_clear()
 
     first = configured_function_tools_from_data({})
     second = configured_function_tools_from_data({})
 
     assert first == second
     assert first is not second
-    info = _cached_configured_tools.cache_info()
+    info = _configured_tools_cache().cache_info()
     assert info.misses == 1
     assert info.hits == 1
 

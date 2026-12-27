@@ -12,7 +12,7 @@ from weakref import ReferenceType, WeakSet, ref
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN
+from .const import CONF_READ_ONLY, DOMAIN
 from .operation_settlement import (
     async_observe_owned_operation,
     async_settle_owned_operation,
@@ -370,7 +370,9 @@ async def management_command_lease(
         or (
             saving_settings
             and isinstance(config, dict)
-            and bool(config.keys() & SHORTCUT_CONFIG_FIELDS)
+            and (
+                CONF_READ_ONLY in config or bool(config.keys() & SHORTCUT_CONFIG_FIELDS)
+            )
         )
     )
     async with gate.exclusive() if needs_exclusive else gate.shared():

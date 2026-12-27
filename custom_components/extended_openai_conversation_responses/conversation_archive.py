@@ -2714,6 +2714,15 @@ class ConversationArchive:
             raise RuntimeError("conversation archive has not been initialized")
 
 
+def live_session_is_private(
+    hass: HomeAssistant, entry_id: str, subentry_id: str, key: str
+) -> bool:
+    """Consult current privacy state without initializing or reading the Archive."""
+    manager = hass.data.get(_ARCHIVE_MANAGERS, {}).get((entry_id, subentry_id))
+    session = manager.active_session(key) if manager is not None else None
+    return session is not None and session.is_private
+
+
 async def async_get_archive(
     hass: HomeAssistant, entry_id: str, subentry_id: str
 ) -> ConversationArchive:

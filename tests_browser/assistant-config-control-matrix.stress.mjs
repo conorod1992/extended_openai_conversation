@@ -114,6 +114,16 @@ test("nightly assistant configuration control matrix edits, saves, and reloads e
       .map(field => ({...field, expected: expectedValue(field)}));
     const savesBefore = await page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save").length);
     await panel.locator("#save-config").click();
+    if (route === "assistant/basics") {
+      expect(edits.get("read_only")?.value).toBe(true);
+      expect(edits.get("camera_inspection")?.value).toBe(true);
+      const dialog = panel.locator("#confirm-dialog");
+      await expect(dialog).toContainText("Turn on read-only?");
+      await expect(dialog).toContainText("These permissions apply only when read-only is off.");
+      await expect(dialog).toContainText("one still from an Assist camera");
+      expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save").length)).toBe(savesBefore);
+      await dialog.getByRole("button", {name:"Save and turn on read-only"}).click();
+    }
     if (route === "usage-maintenance/retention") {
       // Disabled retention is a destructive write. Exercise its confirmation,
       // rather than waiting for a save that the user has not yet authorized.

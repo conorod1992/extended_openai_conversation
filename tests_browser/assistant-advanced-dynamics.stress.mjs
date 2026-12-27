@@ -79,7 +79,8 @@ test("nightly model capability transitions and dedicated reset stay coherent", a
     host._render();
   });
 
-  await expect(panel.locator('#config-api_mode option[value="chat_completions"]')).toBeDisabled();
+  await expect(panel.locator('#config-max_tokens')).toHaveValue("1200");
+  await expect(panel.getByText("Selected model maximum output: 4,096 tokens.")).toBeVisible();
 
   await panel.evaluate(async (host) => {
     await host._navigate("assistant", "model-responses");
@@ -126,6 +127,7 @@ test("nightly model capability transitions and dedicated reset stay coherent", a
     host._eocMainMarkup = null;
     host._render();
   });
+  await expect(panel.locator('#config-api_mode option[value="chat_completions"]')).toBeDisabled();
   await expect(panel.locator("#reset-model-parameters")).toBeVisible();
   await expect(panel.locator("#config-temperature")).toBeVisible();
   await expect(panel.locator("#config-temperature")).toBeDisabled();

@@ -50,7 +50,7 @@ test("slow genuine HA WebSocket save never reports success before the backend re
   await panel.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect.poll(() => page.evaluate(() => window.__managementSocketFault.delayed)).toBe(1);
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
-  await expect(panel.getByText("Unsaved changes", {exact: true})).toHaveCount(0, {timeout: 15_000});
+  await expect(panel.locator("#dirty-state")).toHaveCount(0, {timeout: 15_000});
   const fresh = await context.newPage();
   try {
     const reopened = await openAssistant(fresh, context);
@@ -86,11 +86,15 @@ test("genuine HA WebSocket drop during a save leaves the backend authoritative",
   await page.addInitScript(() => {
     window.__dropManagementSave = false;
     window.__droppedManagementSave = 0;
+    window.__configurationWriteAttempts = 0;
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function(payload) {
       let message;
       try { message = JSON.parse(payload); } catch { /* protocol frame */ }
-      if (window.__dropManagementSave && message?.type === "extended_openai_conversation_responses/management" && message?.section === "configuration" && message?.action === "save") {
+      const writing = message?.type === "extended_openai_conversation_responses/management"
+        && message.section === "configuration" && ["save", "update"].includes(message.action);
+      if (writing) window.__configurationWriteAttempts++;
+      if (window.__dropManagementSave && writing) {
         window.__dropManagementSave = false;
         window.__droppedManagementSave++;
         this.close();
@@ -106,13 +110,18 @@ test("genuine HA WebSocket drop during a save leaves the backend authoritative",
   await page.evaluate(() => { window.__dropManagementSave = true; });
   await panel.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect.poll(() => page.evaluate(() => window.__droppedManagementSave)).toBe(1);
-  await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
+  const recovery = panel.getByRole("group", {name: "Check saved settings", exact: true});
+  await expect(recovery.getByRole("button", {name: "Refresh settings", exact: true})).toBeVisible();
+  await expect(recovery.getByRole("button", {name: "Discard changes", exact: true})).toBeVisible();
+  await expect(recovery).toContainText("without resending changes");
+  await expect(panel.getByRole("button", {name: "Save changes", exact: true})).toHaveCount(0);
   await expect(title).toHaveValue(draft);
   const fresh = await context.newPage();
   try {
     const reopened = await openAssistant(fresh, context);
     await expect(reopened.title).toHaveValue(before);
   } finally { await fresh.close(); }
+  expect(await page.evaluate(() => window.__configurationWriteAttempts)).toBe(1);
   await page.goto(`${baseUrl}/extended-openai`, {waitUntil: "domcontentloaded"});
   await expect(page.locator("extended-openai-management-panel")).toHaveCount(1);
 });

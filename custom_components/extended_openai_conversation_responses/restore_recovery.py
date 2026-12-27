@@ -1667,6 +1667,7 @@ async def _async_restore_backup_recoverably(
     only the backup lock; both full and selective restores share its journal and
     rollback implementation without nesting maintenance-gate ownership.
     """
+    from .read_only import require_read_only_restore
     from .transfer import (
         async_inspect_legacy_management_backup,
         async_materialize_restore,
@@ -1747,6 +1748,7 @@ async def _async_restore_backup_recoverably(
                 from .restore_references import CONFIRM_DESTINATION_REFERENCES
 
                 raise backup.BackupError(CONFIRM_DESTINATION_REFERENCES)
+        require_read_only_restore(hass, entry, subentry, prepared.config)
         if prepared.journaled_sections is not None:
             rollback = replace(rollback, journaled_sections=prepared.journaled_sections)
         verified_live = (

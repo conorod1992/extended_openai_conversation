@@ -386,6 +386,7 @@ export async function confirmDialogClose(panel, dialog) {
 
 async function closeEditor(panel, dialog) {
   if (!dialog?.open) return true;
+  if (dialog.id === "ha-llm-tools-dialog" && dialog.ariaBusy === "true") return false;
   if (!dialogDirty(panel, dialog)) {
     panel._eocReceivingEditor?.dismiss?.(dialog);
     clearDialogBaseline(panel, dialog);

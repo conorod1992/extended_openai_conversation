@@ -24,7 +24,6 @@ from tests.functions.behaviour_generators import (  # noqa: E402
     schema_cases,
     script_cases,
 )
-from tests_real_ha.test_browser_backend_acceptance import _run_playwright  # noqa: E402
 from tests_real_ha.test_browser_process_restart_acceptance import (  # noqa: E402
     _AUTH_FILE,
     _CHILD_ENV,
@@ -41,14 +40,6 @@ from tests_real_ha.test_browser_process_restart_acceptance import (  # noqa: E40
     _wait_for_stored_values,
     _write_onboarding_store,
 )
-from tests_real_ha.test_provider_wire_e2e import (  # noqa: E402
-    _chat_sse_text,
-    _chat_sse_tool_call,
-    _responses_sse_text,
-    _responses_sse_tool_call,
-)
-from tests_stress.conftest import record  # noqa: E402
-from tests_stress.test_shared_runtime_request_lifetimes import _endpoint  # noqa: E402
 
 TEXTS = [
     "Cafe\u0301 café\u00a0🙂",
@@ -149,6 +140,8 @@ async def test_utf8_rest_limits_count_bytes_separately_from_schema_characters(
         MAX_REMOTE_RESPONSE_BYTES,
     )
     from homeassistant.exceptions import HomeAssistantError
+    from tests_stress.conftest import record
+    from tests_stress.test_shared_runtime_request_lifetimes import _endpoint
 
     del socket_enabled
     text = "🙂" * (MAX_REMOTE_RESPONSE_BYTES // 4 + int(oversized))
@@ -194,6 +187,18 @@ async def test_utf8_rest_limits_count_bytes_separately_from_schema_characters(
 async def test_generated_programmes_survive_native_edit_and_process_restart(
     tmp_path, socket_enabled, stress_seed, stress_trace, mode
 ):
+    # The same file starts a separate, real HA process below. Keep fixtures
+    # which the Core test plugin configures inside the pytest parent only.
+    from tests_real_ha.test_browser_backend_acceptance import _run_playwright
+    from tests_real_ha.test_provider_wire_e2e import (
+        _chat_sse_text,
+        _chat_sse_tool_call,
+        _responses_sse_text,
+        _responses_sse_tool_call,
+    )
+    from tests_stress.conftest import record
+    from tests_stress.test_shared_runtime_request_lifetimes import _endpoint
+
     del socket_enabled
     cases = programmes(stress_seed)
     wire = []
