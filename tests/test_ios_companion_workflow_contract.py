@@ -100,6 +100,8 @@ def test_ios_companion_uses_official_xcuitest_harness_and_fails_closed():
     )
     assert '"cold_relaunch": True' in record
     assert '"saved_assistant_verified": True' in record
+    assert '"assistant_switch": True' in record
+    assert '"sibling_unchanged": True' in record
 
 
 def test_ios_e2e_patcher_extends_the_upstream_onboarding_test():
@@ -127,6 +129,19 @@ def test_ios_e2e_patcher_extends_the_upstream_onboarding_test():
     assert "tapEOAIElement(extendedOpenAI, until: navigate" in patcher
     assert "tapEOAIElement(navigate, until: general" in patcher
     assert "tapEOAIElement(general, until: eoaiName" in patcher
+    assert 'let picker = webElement(labelContaining: "editing assistant")' in patcher
+    assert 'for name in ["Visiting assistant", title]' in patcher
+    assert "let option = webView.buttons" in patcher
+    assert 'NSPredicate(format: "label BEGINSWITH[c] %@", name)' in patcher
+    assert '"Assistant name", name' in patcher
+    assert (
+        patcher.index("tapEOAIElement(picker, until: option")
+        < patcher.index("tapEOAIElement(option, until: field")
+        < patcher.index(
+            'visitOtherAssistant(returningTo: "Companion acceptance assistant")'
+        )
+        < patcher.index("nameField.tap()")
+    )
     assert 'NSPredicate(format: "label BEGINSWITH[c] %@", "Assistant name")' in patcher
     assert 'tapWebElement(labelContaining: "assistant"' not in patcher
     assert '"Agent name"' not in patcher
@@ -144,6 +159,9 @@ def test_ios_e2e_patcher_extends_the_upstream_onboarding_test():
         patcher.index("app.launch()")
         < patcher.rindex("openEOAIGeneral()")
         < patcher.index('verifyEOAITitle("after relaunch")')
+        < patcher.index(
+            'visitOtherAssistant(returningTo: "Companion app iOS saved title")'
+        )
     )
     assert 'let request = app.buttons[.notificationPermissionRequestPrimary]' in patcher
     assert 'if request.exists {\n            grantNotificationPermission()' in patcher

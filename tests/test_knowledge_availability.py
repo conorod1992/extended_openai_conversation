@@ -262,6 +262,7 @@ async def test_unified_management_preserves_knowledge_availability() -> None:
 
 
 @pytest.mark.parametrize("initialized", [True, False])
+@pytest.mark.usefixtures("hass")
 async def test_management_set_enabled_updates_only_knowledge_config(
     initialized,
 ) -> None:
@@ -330,6 +331,7 @@ async def test_enabled_field_requires_boolean() -> None:
         await library.async_create("Bad", "", "Content", enabled="yes")  # type: ignore[arg-type]
 
 
+@pytest.mark.usefixtures("hass")
 async def test_enabling_knowledge_after_adding_available_source_returns_current_status() -> (
     None
 ):

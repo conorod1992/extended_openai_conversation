@@ -38,7 +38,7 @@ from tests_real_ha.test_browser_process_restart_acceptance import (  # noqa: E40
     _stop_child,
     _wait_for_process_marker,
     _wait_for_stored_values,
-    _write_onboarding_store,
+    _write_browser_configuration,
 )
 
 TEXTS = [
@@ -252,11 +252,7 @@ async def test_generated_programmes_survive_native_edit_and_process_restart(
     destination.parent.mkdir(parents=True)
     shutil.copytree(ROOT / "custom_components" / DOMAIN, destination)
     port = _free_port()
-    (config / "configuration.yaml").write_text(
-        f"homeassistant:\n  name: Generated native editor acceptance\nhttp:\n  server_host: 127.0.0.1\n  server_port: {port}\nfrontend:\nwebsocket_api:\napi:\n",
-        encoding="utf-8",
-    )
-    _write_onboarding_store(config)
+    _write_browser_configuration(config, port, "Generated native editor acceptance")
     sync = tmp_path / "sync"
     sync.mkdir()
     (sync / "programmes.json").write_text(
@@ -494,7 +490,7 @@ async def child_main():
         and entity.config_subentry_id == subentry.subentry_id
     )
     publish()
-    await _ensure_browser_auth(hass, sync, f"http://127.0.0.1:{runtime['port']}")
+    await _ensure_browser_auth(hass, sync, runtime["port"])
     await _wait_for_stored_values(
         config / ".storage" / "auth",
         json.loads((sync / _AUTH_FILE).read_text())["refresh_token"],

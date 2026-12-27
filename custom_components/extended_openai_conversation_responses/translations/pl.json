@@ -134,7 +134,7 @@
                     "base_url": "Bazowy URL serwera"
                 },
                 "data_description": {
-                    "base_url": "Uwzględnij ścieżkę API, np. `http://server.local:11434/v1`. Pomiń `/chat/completions`, `/responses` i `/models`. Nie umieszczaj kluczy w adresie."
+                    "base_url": "Uwzględnij ścieżkę API, np. `{example_url}`. Pomiń `/chat/completions`, `/responses` i `/models`. Nie umieszczaj kluczy w adresie."
                 }
             },
             "compatible_credentials": {

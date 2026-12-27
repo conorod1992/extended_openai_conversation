@@ -64,6 +64,8 @@ def test_companion_evidence_fails_closed_and_names_native_boundaries():
     assert '"deep_link_reentry": True' in record
     assert '"cold_relaunch": True' in record
     assert '"saved_assistant_verified": True' in record
+    assert '"assistant_switch": True' in record
+    assert '"sibling_unchanged": True' in record
     assert (
         'verify_saved_assistant(Path(os.environ["RUNNER_TEMP"]), "Companion app saved title")'
         in record
@@ -124,6 +126,15 @@ def test_companion_flow_uses_real_release_app_and_native_navigation_boundary():
     resume = actions.index({"pressKey": "Home"})
     cold = actions.index({"launchApp": {"stopApp": True, "clearState": False}})
     assert review < save < resume < cold < links[1]
+    switches = [
+        i for i, action in enumerate(actions) if i > links[0] and "runFlow" in action
+    ]
+    before, after = switches
+    assert links[0] < before < edit < save < links[1] < after
+    assert [actions[i]["runFlow"] for i in switches] == [
+        {"file": "companion-app-switch.yaml", "env": {"RETURN_TITLE": title}}
+        for title in ("Companion acceptance assistant", "Companion app saved title")
+    ]
     assert actions[resume + 1] == {"launchApp": {"stopApp": False}}
     for phase in (actions[resume:cold], actions[links[1] :]):
         assert any(
@@ -131,3 +142,20 @@ def test_companion_flow_uses_real_release_app_and_native_navigation_boundary():
             == {"text": "Companion app saved title", "below": "Assistant name"}
             for action in phase
         )
+
+
+def test_native_switch_requires_the_selected_assistants_editable_field():
+    flow = (ROOT / "tests_mobile/companion-app-switch.yaml").read_text(encoding="utf-8")
+    app, actions = yaml.safe_load_all(flow)
+    assert app == {"appId": "io.homeassistant.companion.android"}
+    assert len(actions) == 8
+    for step, title in ((0, "Visiting assistant"), (4, "${RETURN_TITLE}")):
+        picker, available, select, field = actions[step : step + 4]
+        assert picker == {"tapOn": "(?is)^Editing assistant.*"}
+        option = f"(?s)^{title}.*"
+        assert available["extendedWaitUntil"]["visible"] == option
+        assert select == {"tapOn": option}
+        assert field["extendedWaitUntil"]["visible"] == {
+            "text": title,
+            "below": "Assistant name",
+        }

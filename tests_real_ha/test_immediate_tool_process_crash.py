@@ -15,9 +15,14 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 import yaml
 
-from tests_real_ha.process_harness import isolated_ha_configuration, child_process_env
+from tests_real_ha.process_harness import (
+    child_process_env,
+    isolated_ha_configuration,
+    run_python_child,
+)
 
 DOMAIN = "extended_openai_conversation_responses"
 _CHILD_PHASE = "IMMEDIATE_TOOL_CRASH_PHASE"
@@ -363,6 +368,47 @@ def test_immediate_tool_side_effect_is_not_replayed_after_process_crash(
         {"marker": _FIRST_MARKER},
         {"marker": _RECOVERY_MARKER},
     ]
+
+
+@pytest.mark.parametrize("mode", ["chat_completions", "responses"])
+def test_acknowledged_assistant_access_survives_process_loss(
+    socket_enabled, unused_tcp_port, tmp_path, mode
+):
+    """Each cold start must enforce the last acknowledged access setting."""
+    root = tmp_path / "ha"
+    source = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
+    shutil.copytree(
+        source,
+        root / "custom_components" / DOMAIN,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (root / "configuration.yaml").write_text(
+        isolated_ha_configuration("Assistant access", unused_tcp_port, recorder=True)
+        + "history:\nenergy:\n",
+        encoding="utf-8",
+    )
+    identities = set()
+    for phase in ("restrict", "allow", "confirm"):
+        child = run_python_child(
+            Path(__file__).with_name("read_only_process_child.py"),
+            cwd=root,
+            extra_env={"ACCESS_PHASE": phase, "ACCESS_API": mode},
+            timeout=65,
+        )
+        assert child.returncode == (0 if phase == "confirm" else 47), (
+            f"{phase} returned {child.returncode}\n{child.stdout[-1250:]}\n{child.stderr[-4100:]}"
+        )
+        data = json.loads(
+            (root / ".storage/core.config_entries").read_text(encoding="utf-8")
+        )
+        (entry,) = (e for e in data["data"]["entries"] if e["domain"] == DOMAIN)
+        (agent,) = (
+            s for s in entry["subentries"] if s["subentry_type"] == "conversation"
+        )
+        identities.add((entry["entry_id"], agent["subentry_id"]))
+        assert agent["data"]["read_only"] is (phase == "restrict")
+        assert agent["data"]["api_mode"] == mode
+    assert len(identities) == 1
 
 
 if __name__ == "__main__" and os.environ.get(_CHILD_PHASE):

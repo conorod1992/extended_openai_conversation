@@ -229,3 +229,68 @@ async def test_prepared_eviction_preserves_newer_turns(hass, kind, strategy):
         summarized = entity._async_summarize_history.await_args.args[0]
         assert old in summarized
         assert not any(item in summarized for item in recent)
+
+
+@pytest.mark.parametrize(
+    ("limit", "trace_turn", "drop"),
+    [
+        (16, 2, 0),
+        (15, 2, 1),
+        (12, 2, 1),
+        (11, 2, 2),
+        (8, 2, 2),
+        (7, 2, None),
+        (11, 1, None),
+    ],
+)
+async def test_chat_reasoning_budget_keeps_whole_exchanges_and_trace_owner(
+    hass, monkeypatch, limit, trace_turn, drop
+):
+    """Prune the oldest turns only, without shifting a trace to an equal user message."""
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses import entity
+    from custom_components.extended_openai_conversation_responses.provider_content import (
+        ChatReasoningReplay,
+    )
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError,
+    )
+    from tests.test_function_tool_error_recovery import _call
+
+    agent = _entity(hass, [])
+    prefix = conversation.SystemContent(content="Keep this prefix.")
+    turns = []
+    for index in range(3):
+        call = _call(f"lookup-{index}", "lookup")
+        turns.append(
+            [
+                conversation.UserContent(content="Same question"),
+                conversation.AssistantContent(
+                    agent_id=agent.entity_id,
+                    native=ChatReasoningReplay("model-route", "abc"),
+                    tool_calls=[call],
+                ),
+                _result(agent, call, str(index)),
+            ]
+        )
+    # Each retained replay and the incoming replay costs 4 characters with
+    # its separator. Some HA versions expose a cursor into the active turn.
+    history = [prefix, *(item for turn in turns for item in turn)]
+    start = 1 + 3 * trace_turn
+    log = SimpleNamespace(content=history.copy(), turn_start=start)
+    original_list = log.content
+    monkeypatch.setattr(entity, "MAX_OUTPUT_CHARACTERS", limit)
+    if drop is None:
+        with pytest.raises(ProviderStreamError) as error:
+            entity._admit_chat_reasoning(log, "xyz")
+        assert error.value.type == "output_limit_exceeded"
+        assert log.turn_start == start
+        expected = history
+    else:
+        entity._admit_chat_reasoning(log, "xyz")
+        expected = [prefix, *history[1 + 3 * drop :]]
+        assert log.turn_start == start - 3 * drop
+    assert log.content is original_list
+    assert log.content[log.turn_start] is history[start]
+    assert all(a is b for a, b in zip(log.content, expected, strict=True))

@@ -8,6 +8,7 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from pytest_homeassistant_custom_component.common import MockUser
 
 from custom_components.extended_openai_conversation_responses import (
     backup,
@@ -28,6 +29,12 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.ha_llm_tools import (
     new_reference_tool,
 )
+from custom_components.extended_openai_conversation_responses.legacy_agent_alias import (
+    register_legacy_agent,
+)
+from custom_components.extended_openai_conversation_responses.local_intents import (
+    conflicting_assist_pipelines,
+)
 from custom_components.extended_openai_conversation_responses.live_subentry_updates import (
     update_live_subentry,
 )
@@ -43,10 +50,18 @@ from custom_components.extended_openai_conversation_responses.simple_request_rul
     async_create_simple_request_rule,
 )
 from homeassistant.components import conversation
+from homeassistant.components.assist_pipeline import (
+    async_get_pipeline,
+    async_update_pipeline,
+)
+from homeassistant.components.assist_pipeline.pipeline import KEY_ASSIST_PIPELINE
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
+from homeassistant.setup import async_setup_component
+from tests_real_ha.entity_service_probe import register_entity_service_probe
+from tests_real_ha.test_acceptance_lifecycle import _registry_entries
 from tests_real_ha.test_delayed_tool_due_reauthorization import (
     _ENTITY_ID as DELAYED_LIGHT,
     _execute_now,
@@ -58,6 +73,7 @@ from tests_real_ha.test_live_config_mutation_semantics import (
     _rule,
     _tool,
 )
+from tests_real_ha.test_populated_feature_assist_journey import _OWNER, _assist_intent
 from tests_real_ha.test_provider_wire_e2e import (
     _ENTITY_ID,
     _agent,
@@ -763,3 +779,123 @@ async def test_already_running_approval_is_settled_before_read_only_save(
         t["spec"]["name"] == "execute_services" for t in agent._get_function_tools()
     )
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("copy_restricted", [True, False])
+async def test_named_pipelines_isolate_read_only_from_an_action_sibling(
+    hass, monkeypatch, mode, copy_restricted
+):
+    """Exercise both Assist paths even when the legacy alias points elsewhere."""
+    user = MockUser(id=_OWNER, name="Pipeline test owner", is_owner=True)
+    user.add_to_hass(hass)
+    hass.config.language = "en"
+    initial = await _agent(hass, mode)
+    entry, original = initial.entry, initial.subentry.subentry_id
+    created = await _manage(initial, user, "duplicate")
+    copied = created["subentry_id"]
+    await _reloaded(hass, entry.entry_id)
+    entities = {
+        r.config_subentry_id: r.entity_id
+        for r in _registry_entries(hass, entry)
+        if r.domain == "conversation"
+    }
+    assert set(entities) == {original, copied}
+    restricted, writer = (copied, original) if copy_restricted else (original, copied)
+    assert (
+        await _toggle(
+            conversation.async_get_agent(hass, entities[restricted]), user, True
+        )
+    )["valid"]
+    await _reloaded(hass, entry.entry_id)
+    assert await async_setup_component(hass, "assist_pipeline", {})
+    store = hass.data[KEY_ASSIST_PIPELINE].pipeline_store
+    settings = async_get_pipeline(hass, pipeline_id=entities[restricted]).to_json()
+    settings.pop("id")
+    pipes = {}
+    for i, sub in enumerate((restricted, writer)):
+        pipes[sub] = await store.async_create_item(
+            {
+                **settings,
+                "name": "Questions" if i == 0 else "Actions",
+                "conversation_engine": entities[sub],
+                "prefer_local_intents": False,
+            }
+        )
+        assert (
+            async_get_pipeline(hass, pipes[sub].id).conversation_engine == entities[sub]
+        )
+    phrase = "turn off the calibration lamp"
+
+    def setup():
+        hass.states.async_set(_ENTITY_ID, "on", {"friendly_name": "Calibration lamp"})
+
+    calls = []
+
+    async def turn_off(call):
+        calls.append((list(call.data["entity_id"]), call.context.user_id))
+        hass.states.async_set(_ENTITY_ID, "off", {"friendly_name": "Calibration lamp"})
+
+    register_entity_service_probe(hass, "light", "turn_off", turn_off)
+    setup()
+    async_expose_entity(hass, conversation.DOMAIN, _ENTITY_ID, True)
+    request, reply = (
+        (_chat_sse_tool_call, _chat_sse_text)
+        if mode == "chat_completions"
+        else (_responses_sse_tool_call, _responses_sse_text)
+    )
+
+    async def turn(selected, other, *, local=False):
+        a, b = [
+            conversation.async_get_agent(hass, entities[k]) for k in (selected, other)
+        ]
+        assert a.subentry.subentry_id == selected and b.subentry.subentry_id == other
+        assert bool(a.subentry.data.get("read_only")) == (selected == restricted)
+        register_legacy_agent(hass, entry, b)
+        assert conversation.async_get_agent(hass, entry.entry_id) is b
+        setup()
+        before = len(calls)
+        payload = (
+            []
+            if local
+            else [
+                request(),
+                reply(
+                    "Action received."
+                    if selected == writer
+                    else "This is a read-only assistant."
+                ),
+            ]
+        )
+        wire = _install_wire(monkeypatch, a, payload)
+        end = await _assist_intent(hass, pipes[selected].id, None, phrase)
+        assert end["processed_locally"] is local
+        if local:
+            assert wire.requests == []
+        else:
+            assert wire.requests
+            assert (
+                "execute_services"
+                in _offered(wire.requests[0]["body"].get("tools", []))
+            ) == (selected == writer)
+        if local or selected == writer:
+            assert calls[before:] == [([_ENTITY_ID], _OWNER)]
+            assert hass.states.get(_ENTITY_ID).state == "off"
+        else:
+            assert len(calls) == before and hass.states.get(_ENTITY_ID).state == "on"
+
+    await turn(restricted, writer)
+    await turn(writer, restricted)
+    await async_update_pipeline(hass, pipes[restricted], prefer_local_intents=True)
+    assert conflicting_assist_pipelines(hass, entry.entry_id, restricted) == [
+        {"id": pipes[restricted].id, "name": "Questions"}
+    ]
+    assert not conflicting_assist_pipelines(hass, entry.entry_id, writer)
+    await turn(restricted, writer, local=True)
+    current = async_get_pipeline(hass, pipes[restricted].id)
+    await async_update_pipeline(hass, current, prefer_local_intents=False)
+    assert not conflicting_assist_pipelines(hass, entry.entry_id, restricted)
+    await _reloaded(hass, entry.entry_id)
+    await turn(restricted, writer)
+    await turn(writer, restricted)
+    assert calls == [([_ENTITY_ID], _OWNER)] * 3

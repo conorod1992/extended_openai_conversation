@@ -38,6 +38,7 @@ def test_unknown_settings_are_rejected() -> None:
         _validate_settings({"arbitrary_config_entry_data": True})
 
 
+@pytest.mark.usefixtures("hass")
 def test_retention_and_mapping_settings_are_strictly_validated() -> None:
     assert (
         _validate_settings(

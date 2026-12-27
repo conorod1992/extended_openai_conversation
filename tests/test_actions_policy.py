@@ -84,6 +84,13 @@ def test_documentation_and_mobile_evidence_dependencies_select_their_owners():
         component + "manifest.json",
     ):
         assert select([path], "develop")["docs"], path
+    plan = select(["ci/browser_http.py"], "develop")
+    assert plan["android-companion-app"] and plan["ha-browser-compatibility"]
+    for path in (
+        "tests_real_ha/test_browser_process_restart_acceptance.py",
+        "tests_real_ha/process_harness.py",
+    ):
+        assert select([path], "develop")["ha-browser-compatibility"], path
     plan = select(["ci/companion_evidence.py"], "develop")
     assert plan["android-companion-app"] and not plan["docs"]
     assert not select(["scripts/docs-theme/main.html"], "develop")[

@@ -6,6 +6,7 @@ from functools import wraps
 from inspect import signature
 from pathlib import Path
 import sys
+from threading import get_ident
 from unittest.mock import DEFAULT, AsyncMock, MagicMock
 
 # Add config directory to path for custom_components imports
@@ -123,14 +124,23 @@ def hass(tmp_path: Path, monkeypatch) -> Iterator[MagicMock]:
     hass.async_add_import_executor_job = asyncio.to_thread
     hass.loop.create_future = lambda: asyncio.get_running_loop().create_future()
 
-    # Set hass in thread-local storage for cv.template validation
+    # Provide Core only to the fixture's thread. A direct write to the schema
+    # validator's thread-local storage leaks into later tests without hass.
     from custom_components.extended_openai_conversation_responses import agent_config
 
-    cv._hass.hass = hass
-    monkeypatch.setattr(agent_config, "async_get_hass_or_none", lambda: hass)
-    # Current HA obtains schema context from the event loop before the legacy
-    # thread-local fallback. Unit schemas must use this test's own HA double.
-    monkeypatch.setattr(cv, "_async_get_hass_or_none", lambda: hass, raising=False)
+    owner = get_ident()
+
+    def on_owner_thread(lookup):
+        # A real worker may have its own validation context. Do not lend it
+        # the loop's Home Assistant instance or the loop's tool cache.
+        return lambda: hass if get_ident() == owner else lookup()
+
+    for module in (agent_config, cv):
+        monkeypatch.setattr(
+            module,
+            "async_get_hass_or_none",
+            on_owner_thread(module.async_get_hass_or_none),
+        )
 
     yield hass
 

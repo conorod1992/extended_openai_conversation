@@ -478,3 +478,63 @@ async def test_component_bootstrap_defers_saved_restoration_until_entry_outcome(
         assert hass.states.get(media).attributes["volume_level"] == 0.8
         assert "quiet_hours_manager" not in hass.data[DOMAIN]
         assert (await previous._store.async_load())["active"] is None
+
+
+@pytest.mark.parametrize("kind", ["volume", "switch"])
+async def test_unneeded_prepared_control_is_retired_on_disk_without_dispatch(
+    hass, monkeypatch, real_store_io, kind
+):
+    """Retry a rejected command after the policy now matches the untouched device."""
+    await hass.config.async_set_time_zone("UTC")
+    now = datetime(2026, 11, 1, 22, 30, tzinfo=UTC)
+    monkeypatch.setattr(runtime.dt_util, "now", lambda: now)
+    _, media, wake = _install_satellite_entities(hass, volume=0.4)
+    entity = media if kind == "volume" else wake
+    before = hass.states.get(entity)
+    calls = []
+    _install_control_services(hass, calls)
+    store_path = Path(hass.config.path(".storage", runtime._STORAGE_KEY))
+    manager = QuietHoursManager(hass)
+    manager._initialized = True
+    manager._config = runtime.QuietHoursConfig(
+        enabled=True,
+        max_volume=0.2 if kind == "volume" else 0.6,
+        wake_sound="off" if kind == "switch" else "unchanged",
+    )
+
+    async def reject_before_service(*_args, **_kwargs):
+        raise runtime._ControlDispatchRejected("Device temporarily unavailable")
+
+    try:
+        with monkeypatch.context() as blocked:
+            blocked.setattr(manager, f"_async_set_{kind}", reject_before_service)
+            await manager.async_reconcile(now=now)
+        saved = json.loads(store_path.read_text(encoding="utf-8"))["data"]
+        assert saved["active"]["controls"][entity]["application_state"] == "prepared"
+        assert not calls
+        await manager.async_update_config(
+            {
+                **manager.config.as_dict(),
+                "max_volume": 0.6,
+                "wake_sound": "on" if kind == "switch" else "unchanged",
+            }
+        )
+        for reload in (False, True):
+            if reload:
+                # Read the saved generation with a fresh manager.
+                manager._cancel_scheduled_callbacks()
+                manager = QuietHoursManager(hass)
+                await manager.async_setup()
+            await manager.async_reconcile(now=now)
+            active = json.loads(store_path.read_text(encoding="utf-8"))["data"][
+                "active"
+            ]
+            assert entity in active["observed_controls"]
+            assert entity not in active["controls"]
+            assert entity not in active.get("pending_controls", {})
+            assert entity not in manager.active["controls"]
+        await manager.async_set_enabled(False)
+        assert not calls
+        assert hass.states.get(entity) is before
+    finally:
+        await manager.async_shutdown()

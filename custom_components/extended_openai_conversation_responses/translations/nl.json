@@ -134,7 +134,7 @@
                     "base_url": "Basis-URL van server"
                 },
                 "data_description": {
-                    "base_url": "Neem het API-pad op, bijvoorbeeld `http://server.local:11434/v1`. Laat `/chat/completions`, `/responses` en `/models` weg. Zet geen sleutels in de URL."
+                    "base_url": "Neem het API-pad op, bijvoorbeeld `{example_url}`. Laat `/chat/completions`, `/responses` en `/models` weg. Zet geen sleutels in de URL."
                 }
             },
             "compatible_credentials": {

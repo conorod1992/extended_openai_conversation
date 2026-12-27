@@ -134,7 +134,7 @@
                     "base_url": "URL de base du serveur"
                 },
                 "data_description": {
-                    "base_url": "Incluez le chemin de l’API, par exemple `http://server.local:11434/v1`. Omettez `/chat/completions`, `/responses` et `/models`. Ne mettez aucune clé dans l’URL."
+                    "base_url": "Incluez le chemin de l’API, par exemple `{example_url}`. Omettez `/chat/completions`, `/responses` et `/models`. Ne mettez aucune clé dans l’URL."
                 }
             },
             "compatible_credentials": {

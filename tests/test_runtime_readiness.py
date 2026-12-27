@@ -118,6 +118,7 @@ async def test_request_preview_rejects_azure_tool_count_for_signed_in_caller(has
         ({}, "https://compatible.example/v1", None),
     ],
 )
+@pytest.mark.usefixtures("hass")
 def test_tool_limit_uses_the_effective_endpoint(
     monkeypatch, entry_data, client_url, expected
 ):
@@ -131,6 +132,7 @@ def test_tool_limit_uses_the_effective_endpoint(
     )
 
 
+@pytest.mark.usefixtures("hass")
 def test_official_sdk_query_preserves_the_cap_without_enabling_hosted_tools():
     client = SimpleNamespace(
         base_url="https://api.openai.com/v1",
@@ -284,6 +286,7 @@ async def test_preview_and_dispatch_share_loader_capacity(
     assert ("load_function_groups" in sent_names) is loader_admitted
 
 
+@pytest.mark.usefixtures("hass")
 def test_readiness_counts_only_advertised_persistent_memory_tools():
     from custom_components.extended_openai_conversation_responses.memory import (
         memory_tools,

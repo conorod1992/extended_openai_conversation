@@ -54,6 +54,10 @@ def test_cutoff_avoids_incomplete_instructions(text, expected):
     ("text", "expected"),
     [
         ("The lamp is ~~on~~ off.", "The lamp is off."),
+        ("Turn ~~on~~off.", "Turn off."),
+        ("Set ~~50~~30%.", "Set 30%."),
+        ("Use ~~8~~\t9.", "Use 9."),
+        ("Keep ~~approx~~~ today.", "Keep approx~ today."),
         ("~~Open~~ Close the door.", "Close the door."),
         ("Use ~~the old code~~ **the new code**.", "Use the new code."),
         ("The lamp is `~~on~~` off.", "The lamp is ~~on~~ off."),

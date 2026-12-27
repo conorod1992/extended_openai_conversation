@@ -336,6 +336,8 @@ async def test_manual_model_no_billing_and_clean_draft(hass, server, models):
 
 async def test_setup_endpoint_and_fresh_key_before_listing(hass, server):
     send, result = await _start(hass)
+    example = {"example_url": "http://server.local:11434/v1"}
+    assert result["description_placeholders"] == example
     for endpoint in (
         "server/v1",
         "https://api.openai.com/v1",
@@ -349,6 +351,7 @@ async def test_setup_endpoint_and_fresh_key_before_listing(hass, server):
     ):
         result = await send(base_url=endpoint)
         assert result["errors"] == {"base_url": "setup_base_url"}, endpoint
+        assert result["description_placeholders"] == example
     assert not server.requests
     result = await send(base_url=BASE + "?tenant=private-tenant")
     assert result["description_placeholders"] == {"origin": "https://voice.invalid"}

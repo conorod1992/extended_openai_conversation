@@ -134,7 +134,7 @@
                     "base_url": "서버 기본 URL"
                 },
                 "data_description": {
-                    "base_url": "API 경로를 포함하세요(예: `http://server.local:11434/v1`). `/chat/completions`, `/responses` 및 `/models`는 제외하세요. URL에 키를 넣지 마세요."
+                    "base_url": "API 경로를 포함하세요(예: `{example_url}`). `/chat/completions`, `/responses` 및 `/models`는 제외하세요. URL에 키를 넣지 마세요."
                 }
             },
             "compatible_credentials": {

@@ -4,6 +4,7 @@
     "paths": [
       ".github/workflows/android-companion-app.yml",
       "ci/companion_app_server.py",
+      "ci/browser_http.py",
       "ci/companion_evidence.py",
       "tests_mobile/**",
       "ci/run_android_companion.sh",
@@ -149,6 +150,9 @@
       "tests_browser/real-ha-shell-helpers.mjs",
       "tests_browser/real-ha-cross-browser-handoff.spec.mjs",
       "tests_real_ha/test_browser_cross_engine_handoff_acceptance.py",
+      "tests_real_ha/test_browser_process_restart_acceptance.py",
+      "tests_real_ha/process_harness.py",
+      "ci/browser_http.py",
       "playwright.real-ha-cross-browser.config.mjs",
       "tests_real_ha/test_browser_compatibility_acceptance.py",
       "tests_real_ha/test_browser_backend_acceptance.py",

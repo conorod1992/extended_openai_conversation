@@ -505,6 +505,7 @@ def test_agent_config_function_groups_none_is_empty() -> None:
     assert agent_config._validate_function_groups(None, []) == []
 
 
+@pytest.mark.usefixtures("hass")
 def test_agent_config_reasoning_default_is_removed_when_model_has_no_recommendation(
     monkeypatch,
 ) -> None:
@@ -756,6 +757,7 @@ def test_management_normalized_projection_reuses_cached_snapshot(monkeypatch) ->
     assert "snapshot_copy_ms" in diagnostics
 
 
+@pytest.mark.usefixtures("hass")
 def test_management_seed_projection_preserves_existing_repair_state(monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import (
         management_function_repair as repair,

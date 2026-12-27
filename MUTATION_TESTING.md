@@ -1,96 +1,33 @@
 # Targeted mutation testing
 
-This repository uses Mutmut for deliberately small, manual mutation-testing campaigns around security- and correctness-sensitive decision boundaries.
+Run these focused checks when changing tool permissions, action limits, Request Rules or Function Groups. The weekly workflow also checks whether the tests detect four deliberate failures. Each campaign uses an isolated checkout with synthetic data.
 
 ## Campaigns
 
-The manual workflow provides five selectable campaigns:
+The five campaigns cover these parts of EOAI. Use **all** in Actions to run them together with the separate contract checks.
 
-### `function-tools`
+| Campaign | Mutations selected | What the tests check |
+| --- | --- | --- |
+| `function-tools` | All generated mutations in `function_call_budget.py`, `function_tool_resolution.py`, `function_tool_recovery.py` and `function_tool_policy.py` | Execution limits, live settings, read-only access, identity of generated tools and recovery after malformed arguments. Each test has a ten-second timeout. Mutmut 3.10.0 includes methods on the decorated `FunctionCallBudget` class that 3.7.0 omitted. |
+| `guest-security` | `resolve_guest_policy()` in `guest_mode.py` | Missing or inactive Guest Mode, current and legacy policies and the device list available to the request. The [Guest Mode tests](tests/test_guest_mode.py) also check separate read and control permissions and tool membership. The mutation selector covers only the resolver. |
+| `ha-permissions` | `filter_entities_for_active_user()`, `async_require_control_permission()` and `require_user_control_permission()` in `ha_permissions.py` | Which entities an authenticated user can see and whether that user may control every resolved target. Advanced tools and indirect target resolution have separate tests. |
+| `request-rules` | `RequestRules.match()`, `RequestRules._sort_and_compile()` and `_deterministic_match()` in `request_rules.py` | Selection in saved order, eligible rules, matching settings, phrase boundaries, sentence results and retired fuzzy settings. This selection excludes the sentence grammar engine, action dispatch and the panel. |
+| `function-groups` | `_available_group_sets()`, `assemble_function_tools()` and `load_function_groups()` in `function_groups.py` | Which tools are offered now or on demand, how a session handles partial or invalid requests, and which groups fit in a provider request. Includes the [group tests](tests/test_function_groups_mutation.py) and [round admission tests](tests/test_function_group_round_admission.py). |
 
-The existing default campaign. It mutates critical Function Tool execution logic in:
-
-- `function_call_budget.py`
-- `function_tool_resolution.py`
-- `function_tool_recovery.py`
-- `function_tool_policy.py`
-
-It runs the existing focused Function Tool mutation-contract test set.
-
-The runner keeps the original unfiltered selection within this four-module allowlist. Mutmut 3.7.0 generates no mutants for the decorated `FunctionCallBudget` class, so the runner checks that the campaign generates mutants rather than incorrectly requiring mutants from every configured file. This does not claim mutation coverage of that decorated class.
-
-This campaign applies a 10-second pytest timeout per test. The runner requires complete results from every mutation worker.
-
-### `guest-security`
-
-This campaign runs `tests/test_guest_mode_mutation.py` and mutates the small module-level `resolve_guest_policy()` routing boundary in `guest_mode.py`.
-
-The focused tests also assert the resolved `GuestCapabilityPolicy` membership behaviour directly: unrestricted versus explicit entity/tool sets, independent read/control entity boundaries, exact configured-tool membership, and fail-closed empty capability sets. Those dataclass methods remain valuable normal regression tests, but Mutmut 3.7.0 does not reliably mutate methods on decorated classes such as `@dataclass`, so the mutation target is deliberately the supported module-level policy resolver rather than pretending those methods are being mutated.
-
-`resolve_guest_policy()` is the security-relevant decision point that determines whether Guest Mode is inactive, uses the current exclusion-policy resolver, or falls back to the legacy resolver. The wider Guest Mode implementation remains outside this targeted campaign.
-
-### `ha-permissions`
-
-This campaign mutates the basic Home Assistant permission boundaries in `ha_permissions.py` and runs `tests/test_ha_permissions_mutation.py`.
-
-The current mutation targets are deliberately limited to:
-
-- filtering model-visible entities for an authenticated user's Home Assistant READ permissions; and
-- requiring Home Assistant CONTROL permission for already-resolved entity targets.
-
-This is intentionally **not** a claim that every advanced Function Tool, Home Assistant LLM Tool, custom function, indirect target-resolution path, or other execution mechanism is universally constrained by these two routes. Those paths need their own explicit security contracts before mutation tests should make stronger assertions about them.
-
-### `request-rules`
-
-The `request-rules` campaign selects exactly these functions in `custom_components/extended_openai_conversation_responses/request_rules.py`:
-
-- `RequestRules.match`: deterministic selection and sentence results;
-- `RequestRules._sort_and_compile`: enabled-rule participation, effective matching settings, and strict ranking;
-- `_deterministic_match`: whole-phrase boundaries for equals, starts-with, ends-with, and contains.
-
-`tests/test_request_rule_matching_contracts.py` uses the public manager methods with an in-memory store. It exercises real validation, compilation and matching. Deterministic precedence follows global rule order, regardless of match type. Retired fuzzy settings are normalized away; fuzzy-only phrases do not match. Tests also cover disabled and absent rules, nonmatching candidates, phrase variants, inherited/custom normalization settings, and sentence captures without tolerant text transformations.
-
-The compilation helper also contains storage diagnostics and pattern activation bounds. Those branches are not the objective of this campaign. Do not assert exact diagnostics, persistence bookkeeping, cache layout, or compiled-state counts just to kill their mutants. The sentence grammar engine, normalization implementation, async scheduling, routing overrides, actions, providers, Function Tools, Guest Mode, permissions and UI are deliberately not Request Rules mutation targets. Calling some of them during test setup does not expand that claim.
-
-### `function-groups`
-
-This campaign mutates three deterministic Function Groups boundaries in `custom_components/extended_openai_conversation_responses/function_groups.py` and runs `tests/test_function_groups_mutation.py`:
-
-- `_available_group_sets()` — which configured groups are actually viable under current Function Tool/runtime availability;
-- `assemble_function_tools()` — which ungrouped, always-available, loaded on-demand and loader schemas are exposed; and
-- `load_function_groups()` — which requested groups may change the per-session loaded set and how valid/unknown/already-available requests are classified.
-
-The focused tests cover ungrouped and always-available tools, on-demand withholding/loading, disabled groups, unavailable individual members, stale loaded-state cleanup when a group loses all available members, group-loader and Function Tool capability switches, runtime availability predicates, malformed load requests, mixed valid/unknown requests, already-loaded/idempotent requests, multiple-group requests, and the case where an unavailable configured tool appears before later viable tools.
-
-This campaign deliberately does **not** certify management CRUD, provider/tool execution, expiry timing, exact diagnostic/count metadata, exact error-message wording, malformed stored-group repair semantics, or broader Function Tool/security behaviour. Those areas require their own explicit contracts rather than assertions added solely to kill mutants.
-
-Mutation testing complements normal unit/property tests and real-Home-Assistant acceptance tests; it is not a replacement for either. No production behaviour is changed by these campaigns.
-
-## Scope principles
-
-Mutation testing here is selective rather than repository-wide. A campaign should target a small decision boundary only when its expected behaviour is clear enough to support reliable assertions.
-
-Mutation testing complements the normal unit/property tests and real-Home-Assistant acceptance tests; it is not a replacement for either. The real-HA suite should continue to validate runtime integration separately rather than being used as the mutation runner.
-
-Additional campaigns should only be added when another small, stable decision boundary has a clear behavioural contract worth protecting.
+The [campaign definitions](pyproject.toml) list the exact source files, selectors and tests. Mutmut changes the selected code in a disposable copy. It runs the tests that reach each change. The normal unit, property and real Home Assistant suites cover the wider integration.
 
 ## Run locally
 
 Mutmut requires an operating system with `fork` support. On Windows, run it through WSL.
 
-With the normal test environment installed:
+Use the same Home Assistant release and test fixtures as the [weekly workflow](.github/workflows/mutation.yml). Install the pinned runner in that environment. Mutmut 3.7.0 could pass the baseline and then fail during statistics collection on pytest 9.2. The [Mutmut changelog](https://github.com/boxed/mutmut/blob/main/HISTORY.rst) describes the fix in 3.8.1. The repository checks the CLI and selectors with 3.10.0.
 
 ```bash
-pip install mutmut==3.7.0
+python -m pip install mutmut==3.10.0
+python -m pip check
 ```
 
-The checked-in `pyproject.toml` retains the `function-tools` campaign as the default local Mutmut configuration. Run it with:
-
-```bash
-rm -rf mutants
-mutmut run
-mutmut results
-```
+The default configuration in `pyproject.toml` selects Function Tools. Start each campaign from a disposable checkout. A full run clears the generated `mutants/` directory and temporarily changes `pyproject.toml`. Use a separate checkout for each concurrent run.
 
 All five campaigns use the same runner locally and in Actions:
 
@@ -104,7 +41,7 @@ python scripts/run_mutation_campaign.py function-groups
 
 Run from the repository root. The runner temporarily replaces only `[tool.mutmut]` with the selected campaign's source module(s) and focused tests, then restores the original file even on failure. It clears generated `mutants/` state before each mutation run so switching campaigns cannot reuse stale results. The checked-in default remains the Function Tool configuration; there is no union of campaign modules or tests.
 
-Use `--baseline-only` for pytest without mutation, or `--target 'MUTMUT_GLOB_OR_NAME'` to override default selectors within the selected module scope. Targets are passed as one literal CLI argument without shell expansion. Mutmut 3.7.0 selectors are checked against actual generated results. The runner prints selected counts and every survivor diff, rejects selectors that match nothing and incomplete results, and does not impose a mutation-score gate. Unselected `not checked` entries are not campaign survivors.
+Use `--baseline-only` for pytest without mutation, or `--target 'MUTMUT_GLOB_OR_NAME'` to override default selectors within the selected module scope. Targets are passed as one literal CLI argument without shell expansion. Mutmut 3.10.0 selectors are checked against actual generated results. The runner prints selected counts and every survivor diff, rejects selectors that match nothing and incomplete results, and does not impose a mutation-score gate. Unselected `not checked` entries are not campaign survivors.
 
 On Windows without WSL, use the existing manual Actions workflow for actual Mutmut execution:
 
@@ -120,28 +57,15 @@ The `mutants/` directory is Mutmut's generated working state and can be removed 
 
 ## CI
 
-The `Targeted mutation testing` workflow is not part of normal pull-request CI and does not run a stable/dev Home Assistant matrix. It remains available through `workflow_dispatch`, and all five established campaigns also run nightly from the default branch.
+The **Targeted mutation testing** workflow runs weekly on the default branch. For a manual run, open **Actions → Targeted mutation testing → Run workflow** and select a branch.
 
-Run it from **Actions → Targeted mutation testing → Run workflow**, then choose one of:
+- Choose **all** for all five campaigns and the separate contract checks. Leave **Optional Mutmut target override** empty for the usual coverage.
+- Choose **function-tools**, **guest-security**, **ha-permissions**, **request-rules** or **function-groups** to run a single campaign. You can enter a target from that campaign to investigate one function. A target that matches nothing fails the run.
+- Choose **contract-sensitivity** to check authorisation, request validation, failure reporting and Quiet Hours restoration using deliberate faults. This option ignores the target field.
 
-- `function-tools`
-- `guest-security`
-- `ha-permissions`
-- `request-rules`
-- `function-groups`
+Each job installs the current stable Home Assistant release, matching test fixtures and Mutmut 3.10.0. It verifies the installed versions and dependencies before testing. The five mutation jobs run their selected baseline tests, then report each result and show each surviving change. The Function Groups selection includes provider capacity and delayed requests. Use the job artifacts to inspect the results.
 
-Concurrency is grouped by branch/ref and campaign, so different campaigns can run independently.
-
-The workflow:
-
-1. installs Home Assistant, the repository test dependencies, and Mutmut 3.7.0;
-2. temporarily configures Mutmut for the selected campaign;
-3. runs that campaign's unmutated focused baseline tests;
-4. clears stale Mutmut state;
-5. runs only the selected mutation target(s); and
-6. prints mutation results and surviving diffs.
-
-An optional Mutmut target can override the campaign's default mutation target when investigating one function or method more narrowly.
+Different manual campaign choices can run concurrently. Starting the same choice again on the same ref can cancel the earlier manual run. These checks are independent of normal pull request CI and Full Validation.
 
 ## Reviewing survivors
 

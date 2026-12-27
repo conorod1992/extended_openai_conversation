@@ -2,13 +2,12 @@
 
 Run **Full Validation** in **full** mode and **Live OpenAI release models** on
 the current `develop` SHA. After both succeed, dispatch **Release** from that
-same `develop` commit with the intended `X.Y.Z` version. Full Validation runs
-all non-live acceptance workflows, complete historical upgrades, supported SDKs,
-heavy Enhanced campaigns, native mobile journeys, and both architectures, then
-certifies that cohort. The Enhanced evidence records the shorter Full Validation
-soak profile and the timing and cleanup results from both partitions. Release
-verifies that evidence before preparing a child
-commit that changes only the manifest and frontend version values. If the
+same `develop` commit with the intended `X.Y.Z` version. Full Validation selects its
+[release checks](full-validation.md) from changes since the latest release.
+It runs the heavy Enhanced release profile and both official Container
+architectures. Android depends on the selected scope. iOS and long-lifetime
+soaks run separately. Release verifies the selected evidence before preparing
+a child commit that changes only the manifest and frontend version values. If the
 requested version is already tracked, Release tests the certified commit itself.
 It runs Firefox/WebKit, upgrade, packaged-install, and cold-restart checks on
 the final candidate and tags that commit. The bump lives on the release tag.
@@ -47,24 +46,26 @@ recorded child runs.
 
 The gate also downloads and rechecks the enhanced final certificate, including
 source-bound case ledgers, reviewed mandatory cases and semantic minimums. Green
-job names alone are insufficient. Required upgrade lanes are `latest`, `6.8.2`,
-`6.7.0`, `6.5.0`, `6.3.1` and `6.2.0`, using the existing released-payload migration
-journeys. Each successful lane must publish exact-candidate evidence and the
+job names alone are insufficient. The latest published release is always required. When
+`ci/upgrade_policy.py` selects historical coverage, the run also needs
+`6.8.3`, `6.8.2`, `6.7.0`, `6.5.0`, `6.3.1` and `6.2.0`. Each successful lane must publish exact-candidate evidence and the
 actual released source version/commit. The existing 6.2.0 specialised Function
 Tool omission remains documented in the workflow; its config-flow/Assist/browser
 migration journeys remain mandatory.
 
-Supported SDK lanes are `2.21.0`, `2.45.0`, `3.10.0`, `3.26.0` and `3.60.0`; these match the manifest's
-reviewed floor and ceiling. Each needs a successful job and an envelope recording
-that actual installed SDK on the candidate SHA. `ha-dev-sdk-early-warning` remains
-advisory beyond that ceiling and cannot replace a supported lane. Each SDK lane selects a supported HA release whose Core constraints admit
-that SDK; all SDK installs enforce those constraints. The advisory lane can
-report "not run" when HA's exact SDK pin excludes its newer 3.x range. Its envelope
-records `status: skipped` and the pin conflict, never a wire-test pass. Other dependency
-or test failures still fail the advisory job. Supported lanes remain mandatory. These are offline
-protocol tests; no live OpenAI calls are required. Workflow policy unit tests require
-review when migration epochs, supported SDK lanes or manifest bounds change.
-Expired/missing artifacts fail closed and require a fresh exact-source run.
+The SDK checks always cover `2.21.0` and `3.60.0`. When `ci/release_scope.py`
+selects intermediate versions, they also cover `2.45.0`, `3.10.0` and `3.26.0`.
+Each selected version needs a successful job and an envelope identifying
+the installed SDK and candidate commit. The tests use a compatible HA
+release or pinned Core revision and enforce its dependency constraints.
+They exercise the protocol offline.
+
+The separate `ha-dev-sdk-early-warning` check is advisory. If HA pins an
+incompatible SDK, its envelope records a skip and the pin conflict. A
+skip provides no wire-test evidence. Other installation and test failures
+fail the job. Review the workflow policy tests when changing SDK bounds,
+tested versions or migration epochs. Missing or expired evidence requires
+a new run on the exact candidate.
 
 Official Home Assistant Container certification is architecture-bound. The amd64
 lane runs daily and the native ARM64 lane runs weekly; a manual dispatch runs

@@ -411,6 +411,8 @@ jobs:
                       "background_resume": True,
                       "cold_relaunch": True,
                       "saved_assistant_verified": True,
+                      "assistant_switch": True,
+                      "sibling_unchanged": True,
                       "native_companion_webview": True,
                   },
                   indent=2,

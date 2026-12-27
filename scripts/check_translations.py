@@ -17,6 +17,12 @@ PLACEHOLDER = re.compile(r"\{[a-zA-Z_]\w*\}")
 # components must contain the resolved text, even in English.
 COMMON = re.compile(r"\[%key:common::config_flow::(?:error|data)::\w+%\]")
 MARKUP = re.compile(r"\[.*?\]\(([^)]+)\)")
+# Hassfest rejects literal URLs even when the source and all locales agree.
+# Include local addresses as well, since server setup often uses one.
+INLINE_URL = re.compile(
+    r"(?:\b(?:https?|ftps?|scp|mqtts?|socket|socks5)://|\bwww\.)[\w\[]",
+    re.IGNORECASE,
+)
 LITERAL = re.compile(
     r"\x60[^\x60]+\x60|(?a:\b(?:AZURE_OPENAI_AD_TOKEN|OPENAI_API_VERSION|OPENAI_BASE_URL|gpt-[\w.-]+)\b)"
 )
@@ -79,11 +85,23 @@ def differences(
     return errors
 
 
+def _inline_urls(strings: dict[str, str]) -> list[str]:
+    """Keep links in placeholders except in HA's preview feature descriptions."""
+    return [
+        f"inline URL {key}"
+        for key, text in sorted(strings.items())
+        if INLINE_URL.search(text)
+        and not re.fullmatch(r"preview_features\.[^.]+\.description", key)
+    ]
+
+
 def audit(component: Path = COMPONENT) -> dict[str, list[str]]:
     """Include new languages automatically and report an accidentally deleted locale."""
     locales = {path.stem: path for path in (component / "translations").glob("*.json")}
     source = entries(component / "strings.json")
     results = {lang: ["missing locale"] for lang in sorted(LANGUAGES - locales.keys())}
+    if problems := _inline_urls(source):
+        results["strings.json"] = problems
     for lang, path in sorted(locales.items()):
         try:
             translated = entries(path)
@@ -91,6 +109,7 @@ def audit(component: Path = COMPONENT) -> dict[str, list[str]]:
             results[lang] = [str(err)]
             continue
         results[lang] = differences(source, translated, english=lang == "en")
+        results[lang].extend(_inline_urls(translated))
     return results
 
 

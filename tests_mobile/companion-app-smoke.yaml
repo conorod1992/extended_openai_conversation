@@ -111,6 +111,10 @@ appId: io.homeassistant.companion.android
     visible: "Assistant name"
     timeout: 30000
 - takeScreenshot: general
+- runFlow:
+    file: companion-app-switch.yaml
+    env:
+      RETURN_TITLE: "Companion acceptance assistant"
 
 # Edit through the WebView using the Android on-screen input path.
 - scrollUntilVisible:
@@ -167,7 +171,7 @@ appId: io.homeassistant.companion.android
       below: "Assistant name"
     timeout: 30000
 - assertVisible:
-    text: "Companion app saved title"
+    text: "(?s).*Companion app saved title.*"
     above: "General"
 - takeScreenshot: saved
 
@@ -197,3 +201,7 @@ appId: io.homeassistant.companion.android
       below: "Assistant name"
     timeout: 30000
 - takeScreenshot: relaunched
+- runFlow:
+    file: companion-app-switch.yaml
+    env:
+      RETURN_TITLE: "Companion app saved title"

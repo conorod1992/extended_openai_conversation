@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import suppress
+from copy import deepcopy
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -12,10 +14,24 @@ import shutil
 import signal
 import sys
 import threading
+from types import MappingProxyType
+
+if __package__:
+    from .browser_http import require_local_listener, write_local_http_config
+else:  # Both Companion workflows start this file as a standalone script.
+    from browser_http import require_local_listener, write_local_http_config
 
 DOMAIN = "extended_openai_conversation_responses"
 USERNAME = "eoai-companion"
 PASSWORD = "eoai-companion-password"
+SIBLING_TITLE = "Visiting assistant"
+PORT = 8123
+
+
+def settings_digest(data: dict) -> str:
+    """Compare the second assistant's synthetic settings without logging them."""
+    encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return sha256(encoded.encode()).hexdigest()
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -78,7 +94,6 @@ def write_configuration(config_dir: Path, *, classic_dashboard: bool = False) ->
     config = (
         "homeassistant:\n"
         "  name: EOAI Companion Acceptance\n"
-        "http:\n"
         "frontend:\n"
         "api:\n"
         "websocket_api:\n"
@@ -133,11 +148,14 @@ async def main(
     from homeassistant.auth.providers.homeassistant import async_get_provider
     from homeassistant.components.onboarding import STORAGE_KEY, STORAGE_VERSION
     from homeassistant.components.onboarding.const import STEPS
-    from homeassistant.config_entries import SOURCE_USER
+    from homeassistant.config_entries import SOURCE_USER, ConfigSubentry
     from homeassistant.const import CONF_API_KEY, CONF_NAME
     from homeassistant.data_entry_flow import FlowResultType
 
     integration = config_dir / "custom_components" / DOMAIN
+    if any(config_dir.iterdir()):
+        raise RuntimeError("Use a new empty directory for Companion acceptance")
+    write_local_http_config(config_dir, PORT)
     integration.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(component, integration)
     write_configuration(config_dir, classic_dashboard=classic_dashboard)
@@ -170,6 +188,7 @@ async def main(
         runner.RuntimeConfig(config_dir=str(config_dir), skip_pip=False)
     )
     assert hass is not None
+    await require_local_listener(hass, PORT)
 
     provider = async_get_provider(hass)
     await provider.async_initialize()
@@ -187,6 +206,7 @@ async def main(
     # be forced through config-entry dependency setup prematurely.
     await hass.async_start()
     await hass.async_block_till_done()
+    await require_local_listener(hass, PORT)
 
     const = __import__(
         f"custom_components.{DOMAIN}.const",
@@ -218,6 +238,18 @@ async def main(
         entry, subentry, title="Companion acceptance assistant"
     )
     await hass.async_block_till_done()
+    sibling = ConfigSubentry(
+        title=SIBLING_TITLE,
+        subentry_type="conversation",
+        data=MappingProxyType({**deepcopy(dict(subentry.data)), "read_only": True}),
+        unique_id=None,
+    )
+    if not hass.config_entries.async_add_subentry(entry, sibling):
+        raise RuntimeError("Could not add the second Companion assistant")
+    await hass.async_block_till_done()
+    assert entry.state.value == "loaded"
+    sibling = entry.subentries[sibling.subentry_id]
+    assert sibling.data["read_only"] is True
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -230,9 +262,11 @@ async def main(
             {
                 "username": USERNAME,
                 "password": PASSWORD,
-                "url": "http://10.0.2.2:8123",
+                "url": f"http://10.0.2.2:{PORT}",
                 "entry_id": entry.entry_id,
                 "subentry_id": subentry.subentry_id,
+                "sibling_id": sibling.subentry_id,
+                "sibling_digest": settings_digest(dict(sibling.data)),
             },
             indent=2,
         ),

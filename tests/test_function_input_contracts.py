@@ -25,6 +25,7 @@ def test_creator_selection_requires_a_list_of_user_ids(users):
     assert exc.value.field == "shortcut_creators"
 
 
+@pytest.mark.usefixtures("hass")
 def test_creator_selection_preserves_first_occurrence_and_defaults_to_empty():
     a, b = "a" * 32, "b" * 32
     assert normalize_agent_config({"shortcut_creators": [b, a, b]})[
@@ -78,6 +79,7 @@ def test_malformed_reference_does_not_hide_a_second_delay_reference(reference):
     assert not _references_legacy_delay({"$ref": reference})
 
 
+@pytest.mark.usefixtures("hass")
 def test_missing_legacy_creator_list_grants_no_selected_accounts():
     """A selected policy in an older complete document must not invent owners."""
     from custom_components.extended_openai_conversation_responses.agent_config import (

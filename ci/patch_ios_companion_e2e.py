@@ -68,12 +68,33 @@ HELPERS = r'''
         add(screen)
     }
 
+    private func visitOtherAssistant(returningTo title: String) {
+        let webView = app.webViews.firstMatch
+        let picker = webElement(labelContaining: "editing assistant")
+        for name in ["Visiting assistant", title] {
+            let option = webView.buttons
+                .matching(NSPredicate(format: "label BEGINSWITH[c] %@", name))
+                .firstMatch
+            // Both names appear in the picker. Require the exact new value
+            // in the editable field before accepting either switch.
+            let field = webView.textFields
+                .matching(NSPredicate(
+                    format: "label BEGINSWITH[c] %@ AND value == %@",
+                    "Assistant name", name
+                ))
+                .firstMatch
+            tapEOAIElement(picker, until: option, "EOAI assistant picker")
+            tapEOAIElement(option, until: field, "EOAI assistant switch", requireHittable: false)
+        }
+    }
+
     private func openExtendedOpenAIAndEditAgent() {
         openEOAIGeneral()
         captureEOAI("EOAI General")
         dismissLateNotificationPrompts()
         let nameField = eoaiName
         XCTAssertEqual(nameField.value as? String, "Companion acceptance assistant")
+        visitOtherAssistant(returningTo: "Companion acceptance assistant")
 
         // The system permission alert can arrive after the in-app request
         // sheet disappears. Its dismissal steals focus from the web field.
@@ -190,6 +211,7 @@ HELPERS = r'''
         openEOAIGeneral()
         verifyEOAITitle("after relaunch")
         captureEOAI("EOAI relaunched")
+        visitOtherAssistant(returningTo: "Companion app iOS saved title")
     }
 
 '''

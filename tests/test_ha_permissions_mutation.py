@@ -51,6 +51,16 @@ def test_entity_filter_preserves_existing_exposure_without_authenticated_user() 
     assert result is entities
 
 
+@pytest.mark.asyncio
+async def test_explicit_voice_context_needs_no_user_lookup() -> None:
+    """A deliberately bound system call has no user to look up."""
+    with ha_permissions.bind_active_ha_context(None):
+        context = await ha_permissions.async_require_control_permission(
+            SimpleNamespace(), ["light.kitchen"]
+        )
+    assert context is None
+
+
 def test_entity_filter_intersects_authenticated_user_read_permissions(monkeypatch) -> None:
     """A basic authenticated route exposes only entities allowed by HA READ policy."""
     user_id = "user-1"

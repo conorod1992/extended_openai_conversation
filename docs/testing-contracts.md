@@ -80,8 +80,9 @@ replaying an existing recovery journal retains its original recovery contract.
 
 The journeys combine corrected pre-dispatch arguments with a one-execution budget, an executed action followed by a lost continuation and equivalent replay, text-only production plus diagnostic requests, and historical image/PDF follow-ups. The attachment journey uses Core's AI Task entity interface with a retained ChatSession: the public AI Task action creates a new session and does not itself expose a conversation ID parameter. Text-only capability expectations come from the fixture, not EOAI's catalogue.
 
-The nightly mutation workflow adds `contract-sensitivity`: four reviewed mutations omit authorization, skip request validation, misreport a failed result, and discard an unavailable control's restoration baseline. Each selected genuine HA test must pass unmodified and fail by assertion after mutation. Collection, import, fixture, timeout and skipped outcomes cannot count as kills. The runner uses an isolated archive of the exact Git commit, restores the shadow source after each case, and publishes SHA, baseline/mutation JUnit and logs. A survivor or stale/ambiguous mutation anchor fails the campaign. This is a small guarantee check; it does not claim exhaustive mutation coverage.
+The weekly [mutation workflow](https://github.com/conorod1992/extended_openai_conversation/actions/workflows/mutation.yml) includes `contract-sensitivity`. Four deliberate changes omit authorisation, skip request validation, report success after a failure or discard an unavailable control's restoration settings. The selected Home Assistant tests must pass unchanged and fail by assertion after each corresponding change. A skipped test, timeout, import, collection or fixture error cannot satisfy the check. The runner uses a separate archive of the exact Git commit, restores the temporary source after each case and uploads the commit ID, JUnit results and logs. A change that escapes detection or cannot be applied unambiguously fails this campaign.
 
+The [five targeted Mutmut campaigns](https://github.com/conorod1992/extended_openai_conversation/blob/develop/MUTATION_TESTING.md) also run weekly. They require a result for each selected mutation and show surviving changes for review. Their results are separate from the four mandatory failures above.
 
 ## Remediation invariants and transitions
 
@@ -264,7 +265,10 @@ Enhanced summaries and `certification-final.json` report their campaign and
 intensity scope. `passed` means the selected scope passed. Only a successful run
 selecting all campaigns at both normal and heavy intensities sets
 `full_programme_passed`; a campaign-only green run cannot certify the full
-programme. Scheduled long-lifetime heavy execution remains in its dedicated lane.
+programme. The weekly schedule runs both long-lifetime processes at normal
+intensity. Heavy intensity is available on manual dispatch.
+[Full Validation](development/full-validation.md) uses the heavy release
+selection and runs programme certification only in full mode.
 
 Management authentication regressions cover a retained panel receiving a different
 HA user, including mutation of the same `hass.user` object and A/B/A transitions.

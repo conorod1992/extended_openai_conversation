@@ -134,7 +134,7 @@
                     "base_url": "Βασικό URL διακομιστή"
                 },
                 "data_description": {
-                    "base_url": "Συμπεριλάβετε τη διαδρομή API, π.χ. `http://server.local:11434/v1`. Παραλείψτε `/chat/completions`, `/responses` και `/models`. Μην βάζετε κλειδιά στο URL."
+                    "base_url": "Συμπεριλάβετε τη διαδρομή API, π.χ. `{example_url}`. Παραλείψτε `/chat/completions`, `/responses` και `/models`. Μην βάζετε κλειδιά στο URL."
                 }
             },
             "compatible_credentials": {

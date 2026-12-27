@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tomllib
 
+MUTMUT_VERSION = "3.10.0"
+
 
 def campaign_config(config, campaign):
     """Keep the checked-in Function Tool configuration as the local default."""
@@ -97,8 +99,10 @@ def main():
         )
         if args.baseline_only:
             return
-        if version("mutmut") != "3.7.0":
-            raise SystemExit("This campaign's selectors require mutmut==3.7.0")
+        if version("mutmut") != MUTMUT_VERSION:
+            raise SystemExit(
+                f"This campaign's selectors require mutmut=={MUTMUT_VERSION}"
+            )
         root = Path.cwd().resolve()
         generated = root / "mutants"
         if generated.is_symlink() or generated.resolve() != generated:

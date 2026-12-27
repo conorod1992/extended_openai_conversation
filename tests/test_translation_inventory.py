@@ -29,6 +29,11 @@ def test_visible_decisions_and_checks_in_every_language(language):
             and value not in {"Azure OpenAI", "Top P"}
         ]
     config = "config.step."
+    help_text = text[config + "compatible_endpoint.data_description.base_url"]
+    assert "`{example_url}`" in help_text
+    assert all(
+        path in help_text for path in ("/chat/completions", "/responses", "/models")
+    )
     provider = text["selector.setup_provider.options.compatible"]
     assert provider in text[config + "user.description"]
     assert (
@@ -93,6 +98,34 @@ def test_report_missing_stale_and_unresolved_source_strings(tmp_path):
     ]
     assert result["de"] == ["missing locale"]
     assert result["new"] == ["duplicate key title"]
+
+
+@pytest.mark.parametrize(
+    "address", ["http://server.local:11434/v1", "HTTPS://example.org", "www.example.com"]
+)
+def test_identical_inline_urls_in_source_and_translations_are_reported(tmp_path, address):
+    """A matching value can still break the Home Assistant translations check."""
+    directory = tmp_path / "translations"
+    directory.mkdir()
+    files = [tmp_path / "strings.json", directory / "en.json", directory / "de.json"]
+    for path in files:
+        path.write_text(json.dumps({"config": {"title": f"See `{address}`"}}))
+    result = audit(tmp_path)
+    for name in ("strings.json", "en", "de"):
+        assert result[name] == ["inline URL config.title"]
+
+    for path in files:
+        path.write_text(
+            json.dumps(
+                {
+                    "config": {"title": "See `{example_url}`"},
+                    "preview_features": {"opt_in": {"description": address}},
+                }
+            )
+        )
+    result = audit(tmp_path)
+    assert "strings.json" not in result
+    assert result["en"] == result["de"] == []
 
 
 @pytest.mark.parametrize("bad", [None, 0, False, [], {}, " ", ""])

@@ -542,6 +542,7 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="compatible_endpoint",
             last_step=False,
             errors=errors,
+            description_placeholders={"example_url": "http://server.local:11434/v1"},
             data_schema=self.add_suggested_values_to_schema(
                 schema_for_ha(vol.Schema({vol.Required(CONF_BASE_URL): str})),
                 user_input or {},

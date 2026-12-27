@@ -1,0 +1,24 @@
+appId: io.homeassistant.companion.android
+---
+# Verify the editable field after each switch. The picker itself contains both
+# names, even if a tap fails to change which assistant is being edited.
+- tapOn: "(?is)^Editing assistant.*"
+- extendedWaitUntil:
+    visible: "(?s)^Visiting assistant.*"
+    timeout: 15000
+- tapOn: "(?s)^Visiting assistant.*"
+- extendedWaitUntil:
+    visible:
+      text: "Visiting assistant"
+      below: "Assistant name"
+    timeout: 30000
+- tapOn: "(?is)^Editing assistant.*"
+- extendedWaitUntil:
+    visible: "(?s)^${RETURN_TITLE}.*"
+    timeout: 15000
+- tapOn: "(?s)^${RETURN_TITLE}.*"
+- extendedWaitUntil:
+    visible:
+      text: "${RETURN_TITLE}"
+      below: "Assistant name"
+    timeout: 30000

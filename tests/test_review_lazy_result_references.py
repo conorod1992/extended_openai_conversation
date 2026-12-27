@@ -99,6 +99,7 @@ async def test_legacy_action_alias_stops_eligible_match_without_execution(
     assert not configured.match("good night").rule.get(rules.MATCH_REPAIR)
 
 
+@pytest.mark.usefixtures("hass")
 async def test_function_rename_preserves_legacy_alias_execution_block():
     legacy = local_rule()
     legacy["action"]["actions"] = [

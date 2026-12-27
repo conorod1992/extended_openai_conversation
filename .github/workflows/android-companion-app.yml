@@ -137,6 +137,8 @@ jobs:
                       "background_resume": True,
                       "cold_relaunch": True,
                       "saved_assistant_verified": True,
+                      "assistant_switch": True,
+                      "sibling_unchanged": True,
                       "deep_link_reentry": True,
                   },
                   indent=2,

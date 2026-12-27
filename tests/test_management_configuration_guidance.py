@@ -125,6 +125,7 @@ def test_disabled_web_search_keeps_actual_auto_route():
     {"chat_model": None},
     {"chat_model": "gpt-5-mini", "reasoning_effort": 17},
 ])
+@pytest.mark.usefixtures("hass")
 def test_model_repair_editor_exposes_malformed_types(damaged):
     repaired = agent_config_model_repair_snapshot(damaged)
     assert {key: repaired[key] for key in damaged} == damaged

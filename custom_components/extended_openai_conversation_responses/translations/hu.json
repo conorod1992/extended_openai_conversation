@@ -134,7 +134,7 @@
                     "base_url": "Kiszolgáló alap-URL-je"
                 },
                 "data_description": {
-                    "base_url": "Adja meg az API elérési útját is, például `http://server.local:11434/v1`. A `/chat/completions`, `/responses` és `/models` részt hagyja ki. Ne tegyen kulcsot az URL-be."
+                    "base_url": "Adja meg az API elérési útját is, például `{example_url}`. A `/chat/completions`, `/responses` és `/models` részt hagyja ki. Ne tegyen kulcsot az URL-be."
                 }
             },
             "compatible_credentials": {
