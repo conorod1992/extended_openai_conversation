@@ -1,6 +1,30 @@
 import {expect, test} from "vitest";
 
-import {parallelImports} from "../parallel-imports";
+import {managementCoreChunk, parallelImports} from "../parallel-imports";
+
+test("only static dependencies of the current panel belong to its shared chunk", () => {
+  const panel = "/integration/frontend/management-panel.js";
+  const importers = new Map([
+    ["shell", [panel]], ["common", ["editor", "shell"]],
+    ["cycle", ["cycle-child"]], ["cycle-child", ["cycle", "common"]],
+    ["editor", []], ["editor-a", ["editor", "editor-b"]], ["editor-b", ["editor-a"]],
+    ["different", ["/elsewhere/management-panel.js"]],
+  ]);
+  const graph = {
+    getModuleInfo(id: string) {
+      const parents = importers.get(id);
+      return parents && {importers:parents, dynamicImporters:[panel]} || null;
+    },
+  };
+  for (const id of ["common", "shell", "cycle", "cycle-child"]) {
+    expect(managementCoreChunk(id, graph)).toBe("management-core");
+  }
+  for (const id of [panel, "editor", "editor-a", "editor-b", "missing", "different"]) {
+    expect(managementCoreChunk(id, graph)).toBeNull();
+  }
+  importers.set("shell", []);
+  expect(managementCoreChunk("common", graph)).toBeNull();
+});
 
 const chunk = (id: string, imports: string[] = []) => ({
   fileName: id, isEntry: false, isDynamicEntry: false, imports,

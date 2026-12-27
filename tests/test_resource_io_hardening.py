@@ -180,8 +180,8 @@ async def test_add_automation_owns_id_and_preserves_existing_yaml(
     automation_path.write_text(original, encoding="utf-8")
     monkeypatch.setattr(native_module, "AUTOMATION_CONFIG_PATH", str(automation_path))
     monkeypatch.setattr(
-        native_module.automation.config,
-        "_async_validate_config_item",
+        native_module,
+        "_async_validate_automation",
         AsyncMock(return_value=None),
     )
 
@@ -251,8 +251,8 @@ async def test_add_automation_rolls_back_when_reload_fails(
     automation_path.write_text(original, encoding="utf-8")
     monkeypatch.setattr(native_module, "AUTOMATION_CONFIG_PATH", str(automation_path))
     monkeypatch.setattr(
-        native_module.automation.config,
-        "_async_validate_config_item",
+        native_module,
+        "_async_validate_automation",
         AsyncMock(return_value=None),
     )
     hass.services.async_call = AsyncMock(
@@ -285,8 +285,8 @@ async def test_concurrent_add_automation_calls_do_not_lose_updates(
     )
     monkeypatch.setattr(native_module, "AUTOMATION_CONFIG_PATH", str(automation_path))
     monkeypatch.setattr(
-        native_module.automation.config,
-        "_async_validate_config_item",
+        native_module,
+        "_async_validate_automation",
         AsyncMock(return_value=None),
     )
 

@@ -6,6 +6,7 @@ export const CONFIGURATION_CONTROLS = "[data-config],[data-memory-config],#voice
 export const isOptionalSamplingKey = (key) => key === "temperature" || key === "top_p";
 export const isTimeoutKey = (key) => /^(archive_session|conversation)_timeout_minutes$/.test(key);
 export const validTimeout = (value) => Number.isInteger(value) && value >= 1 && value <= 1440;
+const lastTimeouts = new WeakMap();
 export const skillNamesFromText = (value) => String(value || "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
 
 export function recordReasoningChoice(panel) {
@@ -27,6 +28,59 @@ export function configKeyForControl(control) {
   return null;
 }
 
+// A native number input can discard a comma *before* input fires. Keep the
+// complete text and ask mobile keyboards for the right set of characters.
+export function numericInput(key, max) {
+  if (isOptionalSamplingKey(key)) return 'inputmode="decimal" dir="ltr"';
+  const reply = key === "provider_timeout" || key === "satellite_provider_timeout";
+  const minimum = reply ? 5 : isTimeoutKey(key) || key === "max_tokens" || key === "context_threshold" ? 1 : 0;
+  const maximum = reply ? 3600 : isTimeoutKey(key) ? 1440 : max;
+  return `inputmode="numeric" dir="ltr" aria-keyshortcuts="ArrowUp ArrowDown" data-min="${minimum}"${maximum != null ? ` data-max="${maximum}"` : ""}`;
+}
+
+function digits(text) {
+  // Arabic-Indic, Eastern Arabic-Indic and full-width decimal digits.
+  return text.replace(/[٠-٩۰-۹０-９]/g, digit => String(digit.charCodeAt(0) & 15));
+}
+
+function significantDigits(text) {
+  return text.split(/[eE]/, 1)[0].replace(/[+.-]/g, "").match(/[1-9](?:\d*[1-9])?/)?.[0];
+}
+
+function numericValue(key, value) {
+  if (typeof value !== "string") return value;
+  if (value === "true" || value === "false") return value === "true";
+  if (value === "" && isOptionalSamplingKey(key)) return null;
+  const text = digits(value.trim());
+  if (!isOptionalSamplingKey(key)) {
+    const number = Number(text);
+    return Number.isSafeInteger(number) && /^[+-]?\d+(?:\.0+)?$/.test(text) ? number : value;
+  }
+  const decimal = text.replace(/[,٫]/, ".");
+  if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(decimal)) return value;
+  const number = Number(decimal);
+  // Accept .5 and 0,50. Never round a nonzero input to zero or an invalid
+  // value into range. Invalid text remains editable and survives navigation.
+  return Number.isFinite(number) && significantDigits(decimal) === significantDigits(String(number)) ? number : value;
+}
+
+export function numericError(key, value) {
+  if (isOptionalSamplingKey(key)) {
+    const max = key === "temperature" ? 2 : 1;
+    if (value !== null && !(typeof value === "number" && value >= 0 && value <= max)) {
+      return `Enter 0 to ${max}, such as 0.5 or 0,5. Leave blank for the provider default.`;
+    }
+  } else if (isTimeoutKey(key)) {
+    if (!validTimeout(value)) return "Use 1 to 1440 minutes.";
+  } else if (key === "provider_timeout" || key === "satellite_provider_timeout") {
+    if (!Number.isInteger(value) || value < 5 || value > 3600) return "Enter a whole number from 5 to 3600 seconds.";
+  } else if (["max_tokens", "max_function_calls_per_conversation", "memory_auto_retrieve_limit", "context_threshold"].includes(key)
+      && !Number.isSafeInteger(numericValue(key, value))) {
+    return "Enter a whole number without commas or spaces.";
+  }
+  return "";
+}
+
 export function configurationControlValue(control) {
   const key = control.dataset?.config || control.dataset?.memoryConfig;
   const {value} = control;
@@ -40,13 +94,7 @@ export function configurationControlValue(control) {
   if (control.dataset?.type === "boolean" || control.type === "checkbox") return Boolean(control.checked);
   if (control.dataset?.type === "number") {
     if (control.validity?.badInput) return value;
-    if (typeof value === "string" && !value.trim()) return isOptionalSamplingKey(key) && value === "" ? null : value;
-    if (value === "true" || value === "false") return value === "true";
-    const number = Number(value);
-    // Keep malformed recovery text for validation. JSON converts NaN and
-    // Infinity to null, and empty recovery text does not specify zero.
-    if (isOptionalSamplingKey(key)) return Number.isFinite(number) && String(number) === value ? number : value;
-    return Number.isSafeInteger(number) && /^[+-]?\d+(?:\.0+)?$/.test(value) ? number : value;
+    return numericValue(key, value);
   }
   if (key === "reasoning_effort" && value === "") return null;
   if (key === "skills") return skillNamesFromText(value);
@@ -63,9 +111,14 @@ export function applyConfigurationControl(panel, control, preserveText = true) {
   const key = configKeyForControl(control);
   if (control.selectedOptions?.[0]?.hasAttribute("data-invalid-saved-value")) return {key, changed:false};
   let value = configurationControlValue(control);
-  // A partial timeout edit belongs to the input, while the draft retains
-  // the last valid value for saving when its parent setting is disabled.
-  if (isTimeoutKey(key) && !validTimeout(value)) return {key, changed:false};
+  if (isTimeoutKey(key)) {
+    if (control.disabled || (value === "" && panel._draft[key] == null)) return {key, changed:false};
+    // Keep an incomplete edit visible and blocking even after leaving its page.
+    // The fallback belongs only to this draft and never travels in a request.
+    if (!validTimeout(value) && validTimeout(panel._draft[key])) {
+      lastTimeouts.set(panel._draft, {...lastTimeouts.get(panel._draft), [key]:panel._draft[key]});
+    }
+  }
   if (key === "local_intent_exclusions") {
     const values = new Set(panel._draft[key] || []);
     if (control.checked) values.add(control.value);
@@ -103,11 +156,25 @@ export function applyConfigurationControl(panel, control, preserveText = true) {
     && (voiceMappingDraftDirty(panel) || Boolean(panel._eocDirtyConfigKeys?.has(key))))};
 }
 
+export function restoreDisabledTimeout(panel, parent) {
+  const draft = panel._draft;
+  const key = parent === "archive_enabled" && !draft.archive_enabled ? "archive_session_timeout_minutes"
+    : parent === "conversation_continuity" && draft.conversation_continuity === "ha_default" ? "conversation_timeout_minutes" : null;
+  if (!key || validTimeout(draft[key])) return null;
+  const previous = lastTimeouts.get(draft)?.[key] ?? configurationDraftBaseline(panel)?.config?.[key];
+  if (!validTimeout(previous)) return null;
+  draft[key] = previous;
+  const input = panel.shadowRoot.getElementById("config-" + key);
+  if (input) input.value = String(previous);
+  return key;
+}
+
 // A noncommitting read is a preview snapshot, preserving draft/model ownership.
 export function readConfigurationDraft(panel, commit = true) {
   const root = panel.shadowRoot;
   const baseline = configurationDraftBaseline(panel) || panel._result;
   const state = {_draft:clone(panel._draft || panel._result?.config || {}), _draftTitle:panel._draftTitle, _configData:panel._configData};
+  if (lastTimeouts.has(panel._draft)) lastTimeouts.set(state._draft, lastTimeouts.get(panel._draft));
   if (root.querySelector("#local-intent-list")) state._draft.local_intent_exclusions = [];
   if (root.querySelector("#regex-rules")) {
     state._draft.speech_regex_replacements = [...root.querySelectorAll(".rule-row")].map((_, index) =>

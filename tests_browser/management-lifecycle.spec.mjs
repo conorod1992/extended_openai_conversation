@@ -40,6 +40,8 @@ test(`saved sampling booleans remain visible until explicitly repaired (${suppor
   await expect(topP).toBeEnabled();
   await expect(panel.locator('[data-error="temperature"]')).toContainText("Saved boolean");
   await temperature.fill("0.25");
+  await expect(panel.locator('[data-error="temperature"]')).toBeEmpty();
+  await expect(temperature).not.toHaveAttribute("aria-invalid", "true");
   await panel.locator("#save-config").click();
   await expect.poll(() => page.evaluate(() => window.samplingSubmissions.length)).toBe(1);
   expect(await page.evaluate(() => browserHarness.panel._draft.top_p)).toBe(false);
@@ -51,15 +53,15 @@ test(`saved sampling booleans remain visible until explicitly repaired (${suppor
   await expect(topP).toBeEnabled();
   await expect(topP).toHaveValue("typo");
   await panel.locator("#save-config").click();
-  await expect.poll(() => page.evaluate(() => window.samplingSubmissions.length)).toBe(2);
-  expect(await page.evaluate(() => window.samplingSubmissions[1].config)).toEqual({temperature:0.25, top_p:"typo"});
   await expect(topP).toHaveValue("typo");
-  await expect(panel.locator('[data-error="top_p"]')).toContainText("must be a int or float");
+  await expect(topP).toHaveAttribute("aria-invalid", "true");
+  await expect(topP).toHaveAccessibleDescription(/Enter 0 to 1/);
+  expect(await page.evaluate(() => window.samplingSubmissions)).toHaveLength(1);
 
   await topP.fill("");
   await panel.locator("#save-config").click();
-  await expect.poll(() => page.evaluate(() => window.samplingSubmissions.length)).toBe(3);
-  expect(await page.evaluate(() => window.samplingSubmissions[2].config)).toEqual({temperature:0.25, top_p:null});
+  await expect.poll(() => page.evaluate(() => window.samplingSubmissions.length)).toBe(2);
+  expect(await page.evaluate(() => window.samplingSubmissions[1].config)).toEqual({temperature:0.25, top_p:null});
   await expect(panel.locator("#save-config")).toHaveCount(0);
   expect(await page.evaluate(() => browserHarness.getState().configuration.config.top_p)).toBeNull();
   if (supported) {

@@ -150,15 +150,16 @@ const lazyJourneys = [
 
 for (const route of ["overview", "guide"]) {
   for (const bundled of [false, true]) {
-    test(`cold ${route} keeps features unloaded and first visits cache them (${bundled ? "bundle" : "source"})`, async ({page}) => {
+    test(`cold ${route} keeps features unloaded and first visits cache them (${bundled ? "bundle" : "source"})`, async ({page, browserName}) => {
       const errors = trackPageErrors(page);
       const assets = [];
       page.on("request", request => assets.push(new URL(request.url()).pathname.split("/").pop()));
-      await page.coverage.startJSCoverage();
+      // All engines expose requests. Only Chromium can also report script evaluation.
+      if (browserName === "chromium") await page.coverage.startJSCoverage();
       await page.goto(fixtureUrl(route, bundled ? "&bundle=1" : ""));
       const panel = page.locator("extended-openai-management-panel");
       await expect(panel.locator(route === "guide" ? ".guide-search" : ".dashboard-grid")).toBeVisible();
-      const coldCoverage = await page.coverage.stopJSCoverage();
+      const coldCoverage = browserName === "chromium" ? await page.coverage.stopJSCoverage() : null;
       const absent = [
         "agent-config-editor", "agent-config-tools", "agent-config-model-presentation", "management-configuration-feature",
         "management-configuration-guidance", "management-configuration-clarity", "management-guest-feature",
@@ -168,7 +169,7 @@ for (const route of ["overview", "guide"]) {
       for (const name of absent) {
         const matches = file => file === `${name}.js` || file.startsWith(`${name}-`);
         expect(assets.filter(matches), `${name} requested on ${route}`).toEqual([]);
-        expect(coldCoverage.filter(entry => matches(entry.url.split("/").pop())), `${name} evaluated on ${route}`).toEqual([]);
+        if (coldCoverage) expect(coldCoverage.filter(entry => matches(entry.url.split("/").pop())), `${name} evaluated on ${route}`).toEqual([]);
       }
       for (const [destination, section, asset, control] of lazyJourneys) {
         await panel.evaluate((host, [p, s]) => host._navigate(p, s), [destination, section]);

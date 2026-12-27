@@ -24,8 +24,8 @@ from tests.lock_probe import LockProbe
 
 async def _disable_automation_validation(monkeypatch) -> None:
     monkeypatch.setattr(
-        native.automation.config,
-        "_async_validate_config_item",
+        native,
+        "_async_validate_automation",
         AsyncMock(),
     )
 

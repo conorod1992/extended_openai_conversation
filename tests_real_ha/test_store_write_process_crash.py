@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from tests_real_ha.process_harness import child_process_env
+from tests_real_ha.process_harness import isolated_ha_configuration, child_process_env
 from tests_real_ha.test_immediate_tool_process_crash import (
     DOMAIN,
     _assert_source_component,
@@ -125,7 +125,9 @@ def _env(config_dir: Path, phase: str, kind: str) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("kind", ["memory", "knowledge"])
+@pytest.mark.usefixtures("socket_enabled")
 def test_completed_store_write_survives_process_kill(
+    unused_tcp_port: int,
     tmp_path: Path, kind: str, request: pytest.FixtureRequest
 ) -> None:
     source = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
@@ -134,7 +136,7 @@ def test_completed_store_write_survives_process_kill(
     destination.parent.mkdir(parents=True)
     _stage_component(source, destination)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Store Crash Boundary\n", encoding="utf-8"
+        isolated_ha_configuration("Store Crash Boundary", unused_tcp_port), encoding="utf-8"
     )
 
     crash = subprocess.Popen(

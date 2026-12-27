@@ -162,6 +162,7 @@ export function modelParameterGuidance(key, capabilities = {}) {
 
 function noteElement(guidance, key = "") {
   const note = document.createElement("div");
+  note.dir = "auto";
   note.className = `eoc-guidance-note eoc-guidance-${guidance.kind || "dormant"}`;
   note.dataset.eocGuidanceGenerated = key || "true";
   const title = document.createElement("strong");

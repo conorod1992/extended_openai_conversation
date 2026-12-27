@@ -32,15 +32,12 @@ PY
     ;;
 esac
 
-# HA selects gazetteer and Brotli on this lane. The stable test fixture would
-# install another Core build, so the native runner installs Core's own plugin.
-grep -viE '^(pytest-homeassistant-custom-component|gazetteer-matcher|brotli)' \
-  requirements_test.txt > "$RUNNER_TEMP/ha-sdk-test-requirements.txt"
+# Resolve the same test tools as every other development Core lane. Only this
+# lane can substitute the advisory SDK requirement in the EOAI manifest.
 python -m pip install --constraint "$constraints" \
-  "git+https://github.com/home-assistant/core.git@${EXPECTED_HA_CORE_SHA:?}" \
-  -r "$RUNNER_TEMP/ha-sdk-test-requirements.txt" "openai==$sdk" brotli
-python ci/install_ha_dependencies.py --manifest "$manifest"
-python -m pip check
+  "git+https://github.com/home-assistant/core.git@${EXPECTED_HA_CORE_SHA:?}" "openai==$sdk"
+python ci/install_ha_dependencies.py --manifest "$manifest" --dev-test-requirements requirements_test.txt
+python ci/check_ha_dev_environment.py
 python - "$EXPECTED_HA_CORE_SHA" "$sdk" <<'PY'
 from importlib.metadata import distribution, version
 import json

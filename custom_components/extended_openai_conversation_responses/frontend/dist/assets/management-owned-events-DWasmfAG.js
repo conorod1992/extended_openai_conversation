@@ -1,1 +1,0 @@
-var e=new WeakMap;function t(t,n,r,i,a){if(!t)return;let o=e.get(t);o||e.set(t,o=new Map);let s=`${r}:${n}`;o.get(s)?.abort();let c=new AbortController;o.set(s,c),t.addEventListener(n,i,{...a,signal:c.signal})}export{t};

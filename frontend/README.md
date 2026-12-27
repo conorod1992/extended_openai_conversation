@@ -21,6 +21,19 @@ The Vite entry point is the production `management-panel.js` module.
 
 ## Loading and recovering a section
 
+The Vite build uses [Rolldown code splitting](https://rolldown.rs/reference/TypeAlias.CodeSplittingGroup)
+and follows static importers back to `management-panel.js`. Helpers already
+required on every initial load share one compressed module. Keep references
+to infrequent editors behind `import()` so other pages do not download them.
+Check both the entry and its dependencies when reviewing a size change.
+
+Run `python ci/check_frontend_bundle.py` from the repository root after
+building. It verifies the compressed copies, counts the entry's static scripts
+and styles once, and measures that total plus the largest single dynamic
+import and its static dependencies. This last number is a comparison across
+builds. Opening a page can trigger several dynamic imports. Use the
+`ci/frontend_latency` browser runs for actual route downloads and timings.
+
 The bundle uses native ES imports. A failed module preload can survive reload
 in [affected WebKit versions](https://bugs.webkit.org/show_bug.cgi?id=270357).
 `parallel-imports.ts` lets browsers discover a route’s static dependencies

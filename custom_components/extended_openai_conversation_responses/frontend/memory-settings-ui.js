@@ -1,3 +1,4 @@
+import {numericInput} from "./configuration-controls.js";
 import {bindConfigurationInputs} from "./configuration-inputs.js";
 import {friendlySettingLabel, friendlySettingValue, settingSearchAliases} from "./management-setting-metadata.js";
 import {settingBadgesMarkup} from "./management-decision-guidance.js";
@@ -15,8 +16,8 @@ function select(panel, key, label, value, description) {
   return `<div class="setting" data-setting data-field="${key}" data-search="${panel._e(settingSearch(label, description, key))}"><span class="setting-label-row"><label for="config-${key}">${panel._e(friendlySettingLabel(key) || label)}</label>${settingBadgesMarkup(panel, key, value)}</span><select id="config-${key}" data-memory-config="${key}">${choices.map((item) => option(panel, item, value, key)).join("")}</select><small>${panel._e(description)}</small><span class="field-error" data-error="${key}"></span></div>`;
 }
 
-function numberField(panel, key, label, value, description, min = null, max = null) {
-  return `<div class="setting" data-setting data-field="${key}" data-search="${panel._e(settingSearch(label, description, key))}"><span class="setting-label-row"><label for="config-${key}">${panel._e(friendlySettingLabel(key) || label)}</label>${settingBadgesMarkup(panel, key, value)}</span><input id="config-${key}" data-memory-config="${key}" data-type="number" type="number" value="${panel._e(value)}" ${min === null ? "" : `min="${min}"`} ${max === null ? "" : `max="${max}"`}><small>${panel._e(description)}</small><span class="field-error" data-error="${key}"></span></div>`;
+function numberField(panel, key, label, value, description, max) {
+  return `<div class="setting" data-setting data-field="${key}" data-search="${panel._e(settingSearch(label, description, key))}"><span class="setting-label-row"><label for="config-${key}">${panel._e(friendlySettingLabel(key) || label)}</label>${settingBadgesMarkup(panel, key, value)}</span><input id="config-${key}" data-memory-config="${key}" data-type="number" type="text" value="${panel._e(value)}" ${numericInput(key, max)}><small>${panel._e(description)}</small><span class="field-error" data-error="${key}"></span></div>`;
 }
 
 function textField(panel, key, label, value, description, disabled = false) {
@@ -40,7 +41,7 @@ export function renderMemorySettings(panel) {
             ${select(panel, "temporary_memory", "Short-term memory", config.temporary_memory, "Balanced remembers clearly useful temporary details. Eager more readily remembers near-term context. Both expire details automatically.")}
           </div>
           <div class="setting-group"><div class="subheading"><h2>Matching memories</h2><p>Choose which memories are included automatically and how they are matched.</p></div>
-            ${numberField(panel, "memory_auto_retrieve_limit", "Automatically include memories", config.memory_auto_retrieve_limit, "Select up to this many relevant memories when a new conversation starts. Set to 0 to use long-term memory only on demand.", 0, 10)}
+            ${numberField(panel, "memory_auto_retrieve_limit", "Automatically include memories", config.memory_auto_retrieve_limit, "Select up to this many relevant memories when a new conversation starts. Set to 0 to use long-term memory only on demand.", 10)}
             ${select(panel, "memory_retrieval_mode", "How memories are matched", config.memory_retrieval_mode, "Keyword matches words locally; Keyword + meaning also finds memories with similar meaning.")}
             <div class="dependent ${hybrid ? "" : "is-disabled"}" data-memory-hybrid>${textField(panel, "memory_embedding_model", "Embedding model", config.memory_embedding_model || "text-embedding-3-small", "Your provider must support this model for meaning matching.", !hybrid)}</div>
           </div>

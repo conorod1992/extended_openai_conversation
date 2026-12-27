@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from functools import wraps
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
@@ -21,6 +21,7 @@ from homeassistant.helpers import llm
 
 from .action_timing import model_timing_spec, parse_action_timing
 from .const import DOMAIN
+from .effect_summary import spoken_effects
 from .exceptions import (
     EffectReplayBlocked,
     FunctionValidationInfrastructureError,
@@ -40,6 +41,9 @@ from .function_tool_recovery import MalformedToolArguments
 from .ha_tool_result_compat import is_tool_result_content
 from .request_context import current_rule_handoff
 from .schema_errors import SCHEMA_ERRORS
+
+if TYPE_CHECKING:
+    from .execution_outcomes import EffectReceipt
 
 _MAX_AMBIGUOUS_CONVERSATIONS = 32
 _MAX_RETIRED_CONVERSATIONS = 4096
@@ -634,66 +638,19 @@ def turn_action_receipt(
     dispatched = getattr(entity, "_dispatched_tool_inputs", {})
     read_only = getattr(entity, "_read_only_tool_inputs", {})
     ledger = getattr(entity, "_execution_effect_receipts", {})
-    accepted: set[tuple[str, int]] = set()
-    uncertain: set[tuple[str, int]] = set()
-    completed_lookup = uncertain_lookup = False
-    other = False
-    for content in chat_log.content:
-        if id(content) in existing_content_ids or not isinstance(
-            content, conversation.AssistantContent
-        ):
-            continue
-        for call in content.tool_calls or ():
-            key = id(call)
-            if dispatched.get(key) is not call or read_only.get(key) is call:
+
+    def owned_receipts() -> Iterator[EffectReceipt]:
+        for content in chat_log.content:
+            if id(content) in existing_content_ids or not isinstance(
+                content, conversation.AssistantContent
+            ):
                 continue
-            for receipt in ledger.get(key, ()):
-                if receipt.outcome == "rejected":
-                    continue
-                if receipt.kind != "ha_service":
-                    # Completion of a custom tool does not prove its business result.
-                    other = True
-                    continue
-                if receipt.lookup:
-                    if receipt.outcome == "completed":
-                        completed_lookup = True
-                    else:
-                        uncertain_lookup = True
-                    continue
-                group = accepted if receipt.outcome == "completed" else uncertain
-                group.add((receipt.invocation_id, receipt.ordinal))
-    parts = []
-    if accepted:
-        parts.append(
-            "Home Assistant accepted one command."
-            if len(accepted) == 1 and (completed_lookup or uncertain_lookup)
-            else "Home Assistant accepted the command."
-            if len(accepted) == 1
-            else f"Home Assistant accepted {len(accepted)} commands."
-        )
-    # An execution error may already include specific recovery instructions.
-    # Keep that detail and add only separately confirmed commands.
-    if uncertainty_reported:
-        return " ".join(parts)
-    if uncertain:
-        parts.append(
-            "I couldn't confirm whether another command ran."
-            if accepted and len(uncertain) == 1
-            else "The command may have run."
-            if len(uncertain) == 1
-            else f"I couldn't confirm {len(uncertain)} commands."
-        )
-    if other:
-        parts.append(
-            "Another action may have run." if parts else "An action may have run."
-        )
-    if uncertain_lookup:
-        parts.append("I couldn't confirm a lookup.")
-    elif completed_lookup and not parts:
-        parts.append("Home Assistant completed a lookup.")
-    if accepted or uncertain or other:
-        parts.append("Check the result before repeating the request.")
-    return " ".join(parts)
+            for call in content.tool_calls or ():
+                key = id(call)
+                if dispatched.get(key) is call and read_only.get(key) is not call:
+                    yield from ledger.get(key, ())
+
+    return spoken_effects(owned_receipts(), uncertainty_reported=uncertainty_reported)
 
 
 def remember_unacknowledged_calls(

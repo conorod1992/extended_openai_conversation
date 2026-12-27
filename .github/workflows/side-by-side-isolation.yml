@@ -32,6 +32,8 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
       ORIGINAL_RELEASE: "2.0.2"
       ORIGINAL_SHA: "ceb3dc224c1d59e526a565818b618daafeae3855"
+      CURRENT_ORIGINAL_RELEASE: "2.0.3"
+      CURRENT_ORIGINAL_SHA: "9a93bfd5ceb64f04fe9d6112bbf2148ba4fa35fd"
     steps:
       - name: Checkout candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -49,28 +51,42 @@ jobs:
           export EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION="$PLUGIN_VERSION"
           bash ci/reconcile_stable_environment.sh
 
-      - name: Stage immutable original integration
+      - name: Stage both immutable original integrations
         run: |
           set -euo pipefail
-          ORIGINAL_ROOT="$RUNNER_TEMP/original-extended-openai"
-          git init "$ORIGINAL_ROOT"
-          git -C "$ORIGINAL_ROOT" remote add origin \
-            https://github.com/jekalmin/extended_openai_conversation.git
-          git -C "$ORIGINAL_ROOT" fetch --depth=1 origin "$ORIGINAL_SHA"
-          git -C "$ORIGINAL_ROOT" checkout --detach FETCH_HEAD
-          test "$(git -C "$ORIGINAL_ROOT" rev-parse HEAD)" = "$ORIGINAL_SHA"
-          ORIGINAL_COMPONENT_DIR="$ORIGINAL_ROOT/custom_components/extended_openai_conversation"
-          test -f "$ORIGINAL_COMPONENT_DIR/manifest.json"
-          test "$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' \
-            "$ORIGINAL_COMPONENT_DIR/manifest.json")" = "$ORIGINAL_RELEASE"
-          echo "ORIGINAL_COMPONENT_DIR=$ORIGINAL_COMPONENT_DIR" >> "$GITHUB_ENV"
-          echo "Pinned original integration: $ORIGINAL_RELEASE ($ORIGINAL_SHA)" \
-            >> "$GITHUB_STEP_SUMMARY"
+          stage_original() {
+            local release="$1" sha="$2" variable="$3"
+            local root="$RUNNER_TEMP/original-extended-openai-$release"
+            local component="$root/custom_components/extended_openai_conversation"
+            git init "$root"
+            git -C "$root" fetch --no-tags --depth=1 \
+              https://github.com/jekalmin/extended_openai_conversation.git "$sha"
+            git -C "$root" checkout --detach FETCH_HEAD
+            test "$(git -C "$root" rev-parse HEAD)" = "$sha"
+            test "$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' \
+              "$component/manifest.json")" = "$release"
+            echo "$variable=$component" >> "$GITHUB_ENV"
+            echo "Pinned original integration $release ($sha)" >> "$GITHUB_STEP_SUMMARY"
+          }
+          stage_original "$ORIGINAL_RELEASE" "$ORIGINAL_SHA" ORIGINAL_COMPONENT_DIR
+          stage_original "$CURRENT_ORIGINAL_RELEASE" "$CURRENT_ORIGINAL_SHA" CURRENT_ORIGINAL_COMPONENT_DIR
 
-      - name: Run cross-domain and reused-name identity acceptance
+      - name: Check both installation orders alongside Core's OpenAI integration
         run: |
-          # The original release pins an older SDK that remains supported by
-          # the fork. Resolve both delivered manifests together before HA boots.
+          python ci/install_ha_dependencies.py \
+            --manifest "$CURRENT_ORIGINAL_COMPONENT_DIR/manifest.json" \
+            --manifest custom_components/extended_openai_conversation_responses/manifest.json \
+            --integration openai_conversation
+          python -m pip check
+          ORIGINAL_RELEASE="$CURRENT_ORIGINAL_RELEASE" ORIGINAL_SHA="$CURRENT_ORIGINAL_SHA" \
+            ORIGINAL_COMPONENT_DIR="$CURRENT_ORIGINAL_COMPONENT_DIR" \
+            python -m pytest -q tests_real_ha/test_identity_isolation_matrix.py \
+              --junitxml=current-tests.xml
+
+      - name: Check the historical pair and reused names with the older SDK
+        run: |
+          # Run last in this disposable container. The older SDK does not
+          # satisfy the built-in integration, which stays off for this trial.
           python - <<'PY'
           import json
           import os
@@ -99,7 +115,8 @@ jobs:
         env:
           CANDIDATE_SHA: ${{ github.sha }}
         run: >-
-          python3 ci/specialist_evidence.py --workflow side-by-side-isolation.yml --report specialist-tests.xml
+          python3 ci/specialist_evidence.py --workflow side-by-side-isolation.yml
+          --report current-tests.xml --report specialist-tests.xml
 
       - name: Upload specialist execution certificate
         if: success()

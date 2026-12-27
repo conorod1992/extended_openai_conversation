@@ -138,8 +138,8 @@ test("shared Save cancellation preserves real usage details and confirmed disabl
 test("native HA round-trips both reply limits and the crossed-out speech setting", async ({context, page}) => {
   const panel = await openColdHaRoute(context, page, "assistant/basics");
   await panel.getByText("Advanced request settings", {exact:true}).click();
-  await panel.getByRole("spinbutton", {name:"Model reply limit (seconds)"}).fill("305");
-  await panel.getByRole("spinbutton", {name:"Satellite reply limit (seconds)"}).fill("46");
+  await panel.getByRole("textbox", {name:"Model reply limit (seconds)"}).fill("305");
+  await panel.getByRole("textbox", {name:"Satellite reply limit (seconds)"}).fill("46");
   await panel.locator("#save-config").press("Enter");
   await expect(panel.locator("#save-config")).toHaveCount(0);
   const snapshot = () => panel.evaluate(async host => (await host._call("configuration", "get")).config);

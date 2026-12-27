@@ -128,6 +128,12 @@ from 5 to 3600 seconds. A slow local model may need more time. Shorter limits
 can help a voice assistant return control sooner during a provider outage.
 The [AI Task agent](features/ai-task.md) has its own setting.
 
+For whole numbers in the Extended OpenAI panel, type digits without
+thousands separators. For example, enter `1500` for a 1,500-token limit.
+With a whole-number field focused, use the up and down arrow keys to
+adjust it by one. If the panel flags an entry, correct the highlighted
+value before saving. Moving to a different section keeps the draft.
+
 The clock starts when Extended OpenAI begins preparing the model exchange.
 It covers the connection, streamed text, tool time and follow-up model replies.
 Receiving a chunk or calling a tool does not restart the clock. Extended OpenAI
@@ -265,7 +271,11 @@ Choose **Chat model**, **Azure underlying model** and **Provider API format** in
 
 ### Temperature and Top P
 
-Control response variation for models that support these parameters. Avoid changing both unless you understand the interaction between them.
+For models that support these settings, change one at a time under
+**Assistant → Model & provider**. **Response creativity (temperature)**
+accepts 0 to 2. **Response diversity (Top P)** accepts 0 to 1.
+You can enter `0.7`, `0,7` or `٠٫٧` for the same value.
+Leave a field blank to use the provider default. Zero is an explicit value.
 
 ### Reasoning effort
 

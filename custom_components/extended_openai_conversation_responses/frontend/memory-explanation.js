@@ -5,7 +5,7 @@ import {bindOwnedEvent} from "./management-owned-events.js";
 
 export function memoryExplanation(panel, item) {
   return `<details data-memory-why data-updated="${panel._e(item.updated_at || "")}" data-origin="${panel._e(item.source || "")}">
-    <summary>Why did it remember this?</summary><div role="status"></div></details>`;
+    <summary><bdi>Why did it remember this?</bdi></summary><div role="status" dir="auto"></div></details>`;
 }
 
 const origins = new Map([

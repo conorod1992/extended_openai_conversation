@@ -44,8 +44,12 @@ for (const bundled of [false, true]) {
     // the placeholder owned by the active visit available for hydration.
     await expect(panel.getByText("Unable to load exposed entity attributes.", {exact:true})).toHaveCount(0);
     await expect(panel.locator("[data-exposed-feature]")).toHaveCount(1);
+    await page.locator("html").evaluate(html => { html.dir = "rtl"; });
     await page.evaluate(result => window.exposureReads[1](result), metadata);
     await expect(panel.locator(".exposed-picker-wrap")).toBeVisible();
+    await expect(panel.locator(".exposed-picker-wrap")).toHaveCSS("direction", "rtl");
+    await expect(panel.locator(".exposed-picker-wrap small")).toHaveCSS("direction", "ltr");
+    await expect(panel.locator(".exposed-attribute-heading p")).toHaveCSS("direction", "ltr");
     expect(await panel.evaluate(host => host._result.exposed_attribute_catalog.entities[0].entity_id)).toBe("light.current");
   });
 }

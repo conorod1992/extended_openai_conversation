@@ -9,8 +9,8 @@ for (const width of [360, 1280]) {
     const panel = page.locator("extended-openai-management-panel");
     const advanced = panel.getByText("Advanced request settings", {exact: true});
     await advanced.press("Enter");
-    const model = panel.getByRole("spinbutton", {name: "Model reply limit (seconds)"});
-    const satellite = panel.getByRole("spinbutton", {name: "Satellite reply limit (seconds)"});
+    const model = panel.getByRole("textbox", {name: "Model reply limit (seconds)"});
+    const satellite = panel.getByRole("textbox", {name: "Satellite reply limit (seconds)"});
     await expect(model).toHaveValue("180");
     await expect(satellite).toHaveValue("90");
     await expect(model).toHaveAccessibleDescription(/Commands already running can finish/);

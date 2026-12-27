@@ -1,0 +1,59 @@
+{
+  "agent": {
+    "source_entry_id": "fixture-entry",
+    "source_subentry_id": "fixture-assistant",
+    "title": "Example assistant"
+  },
+  "created_at": "2026-07-14T11:00:00+00:00",
+  "format": "extended_openai_conversation_transfer",
+  "integration_version": "7.0.2",
+  "mode": "custom",
+  "sections": {
+    "conversation_archive": {
+      "sessions": [
+        {
+          "agent_subentry_id": "fixture-assistant",
+          "home_assistant_conversation_id": "fictional-conversation",
+          "last_activity_at": "2026-07-14T11:00:00+00:00",
+          "last_message_at": "2026-07-14T11:00:00+00:00",
+          "retention_state": "retained",
+          "scope_id": "user:fixture-owner",
+          "scope_source": "context",
+          "scope_type": "user",
+          "session_id": "00000000000000000000000000000001",
+          "source_device_id": null,
+          "started_at": "2026-07-14T11:00:00+00:00",
+          "title": "Question 1",
+          "turn_count": 2
+        }
+      ],
+      "turns": [
+        {
+          "assistant_text": "Answer 1",
+          "run_id": "run-1",
+          "sequence": 0,
+          "session_id": "00000000000000000000000000000001",
+          "successful": true,
+          "timestamp": "2026-07-14T11:00:00+00:00",
+          "turn_id": "00000000000000000000000000000002",
+          "user_text": "Question 1"
+        },
+        {
+          "assistant_text": "Answer 2",
+          "run_id": "run-2",
+          "sequence": 1,
+          "session_id": "00000000000000000000000000000001",
+          "successful": true,
+          "timestamp": "2026-07-14T11:00:00+00:00",
+          "turn_id": "00000000000000000000000000000003",
+          "user_text": "Question 2"
+        }
+      ]
+    },
+    "request_rules": {
+      "content": "storage_version: 7\ndefaults:\n  word_forms: true\n  wording_alternatives: true\nwording_groups:\n- canonical: turn on\n  alternatives:\n  - switch on\n- canonical: turn off\n  alternatives:\n  - switch off\n- canonical: close\n  alternatives:\n  - shut\n- canonical: tv\n  alternatives:\n  - television\n- canonical: increase\n  alternatives:\n  - raise\n  - turn up\n- canonical: decrease\n  alternatives:\n  - lower\n  - turn down\ngroups: []\nrules:\n- id: good-night\n  name: Good night\n  enabled: true\n  phrases:\n  - good night\n  match_type: equals\n  action_type: local_action\n  action:\n    actions:\n    - action: script.turn_on\n      target:\n        entity_id:\n        - script.goodnight\n      data: {}\n    success_response: Done\n    failure_response: Failed safely\n    canonical_signature: '[{\"action\":\"script.turn_on\",\"data\":{},\"target\":{\"entity_id\":[\"script.goodnight\"]}}]'\n    continue_to_ai: false\n  matching_behavior: defaults\n  matching:\n    word_forms: true\n    wording_alternatives: true\n  order: 0\n  slots: []\n  conditions: []\n  group_id: null\n  ai_input_mode: original\n  ai_input_capture: null\n",
+      "encoding": "yaml-safe-v1"
+    }
+  },
+  "version": 3
+}

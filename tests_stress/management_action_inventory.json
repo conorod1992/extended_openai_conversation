@@ -200,25 +200,30 @@
       "actions": [
         "bench_models",
         "bench_trial",
+        "support_preview",
         "test_agent"
       ],
       "evidence": [
         "tests/test_model_bench.py",
+        "tests/test_support_report.py",
         "tests_real_ha/test_management_backend_acceptance.py"
       ],
       "semantic_classes": {
         "bench_models": "read_only",
         "bench_trial": "validation_or_preview",
+        "support_preview": "read_only",
         "test_agent": "validation_or_preview"
       },
       "authorization_classes": {
         "bench_models": "admin_only",
         "bench_trial": "admin_only",
+        "support_preview": "admin_only",
         "test_agent": "admin_only"
       },
       "behavioral_evidence": {
         "bench_models": "tests/test_model_bench.py::test_bench_synthetic_request",
         "bench_trial": "tests/test_model_bench.py::test_bench_real_sdk_wire",
+        "support_preview": "tests_real_ha/test_management_backend_acceptance.py::test_support_preview_requires_admin_and_explicit_capture_opt_in",
         "test_agent": "tests/test_management_ui.py::test_backup_preview_and_diagnostics_success_routes"
       },
       "durability_evidence": {}

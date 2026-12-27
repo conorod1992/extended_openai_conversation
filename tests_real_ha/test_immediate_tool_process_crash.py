@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, patch
 
 import yaml
 
-from tests_real_ha.process_harness import child_process_env
+from tests_real_ha.process_harness import isolated_ha_configuration, child_process_env
 
 DOMAIN = "extended_openai_conversation_responses"
 _CHILD_PHASE = "IMMEDIATE_TOOL_CRASH_PHASE"
@@ -296,6 +296,8 @@ def _child_env(config_dir: Path, phase: str) -> dict[str, str]:
 
 
 def test_immediate_tool_side_effect_is_not_replayed_after_process_crash(
+    socket_enabled: object,
+    unused_tcp_port: int,
     tmp_path: Path,
 ) -> None:
     """A crash after an immediate side effect must not cause automatic replay."""
@@ -306,7 +308,7 @@ def test_immediate_tool_side_effect_is_not_replayed_after_process_crash(
     destination.parent.mkdir(parents=True)
     _stage_component(source, destination)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Immediate Tool Crash Boundary\n",
+        isolated_ha_configuration("Immediate Tool Crash Boundary", unused_tcp_port),
         encoding="utf-8",
     )
 

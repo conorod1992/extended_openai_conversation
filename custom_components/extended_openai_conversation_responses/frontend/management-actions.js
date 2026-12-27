@@ -8,7 +8,7 @@ import {SETTING_LOOKUP} from "./management-setting-lookup.js";
 import {focusManagementSetting} from "./frontend-navigation.js";
 import {captureVoiceMappingDraft, knownVoiceMappingDeviceKey, voiceMappingDraftDirty, voiceMappingDraftError} from "./voice-mapping-draft.js";
 import {broadensPersonalVoiceAccess, unavailableVoiceUser} from "./voice-identity-policy.js";
-import {configKeyForControl, configurationControlValue, isOptionalSamplingKey, isTimeoutKey, validTimeout} from "./configuration-controls.js";
+import {configKeyForControl, configurationControlValue, isTimeoutKey, numericError} from "./configuration-controls.js";
 import {pendingRetentionFields} from "./management-state-safety.js";
 import {resumeSecondaryReads} from "./management-secondary-reads.js";
 import {updateAgentPicker} from "./management-renderer.js";
@@ -180,6 +180,11 @@ export function refreshConfigurationErrors(panel) {
       node.id ||= `config-${key}-description-${index}`;
       descriptions.add(node.id);
       if (node.matches(".field-error") && node.textContent) {
+        if (control.dataset.type === "number" && !node.hasAttribute("data-eoc-configuration-error")
+            && !numericError(key, panel._draft?.[key])) {
+          node.textContent = "";
+          return;
+        }
         control.setAttribute("aria-invalid", "true");
         control.dataset.eocServerError = "";
       }
@@ -273,29 +278,32 @@ async function saveConfiguration(panel, button) {
     return;
   }
   const shared = Boolean(button?.closest?.("#eoc-shared-configuration-bar"));
+  // Check edited values even after leaving their route. Untouched legacy
+  // values stay in the server's repair path until the user edits them.
+  const invalid = {};
+  for (const key of panel._eocDirtyConfigKeys || []) {
+    const message = numericError(key, panel._draft[key]);
+    if (message) invalid[key] = message;
+  }
   for (const control of panel.shadowRoot?.querySelectorAll?.('input[data-type=number]') || []) {
     if (control.disabled) continue;
-    const {value} = control;
-    const key = configKeyForControl(control), timeout = isTimeoutKey(key);
     if (control.validity?.badInput) {
       control.reportValidity();
       return;
     }
-    if (key === "provider_timeout" || key === "satellite_provider_timeout") {
-      const seconds = configurationControlValue(control);
-      if (!Number.isInteger(seconds) || seconds < 5 || seconds > 3600) {
-        showErrors(panel, {[key]: "Enter a whole number from 5 to 3600 seconds."});
-        focusManagementSetting(control);
-        return;
-      }
+    const key = configKeyForControl(control);
+    if (isTimeoutKey(key) && (control.value || panel._draft[key] != null)) {
+      const message = numericError(key, configurationControlValue(control));
+      if (message) invalid[key] = message;
     }
-    if (timeout
-      ? (value || panel._draft[key] != null) && !validTimeout(configurationControlValue(control))
-      : !value && !isOptionalSamplingKey(key) && panel._eocDirtyConfigKeys?.has(key)) {
-      showErrors(panel, {[key]: value ? "Use 1 to 1440 minutes." : "Enter a number."});
-      focusManagementSetting(control);
-      return;
-    }
+  }
+  const fields = Object.keys(invalid);
+  if (fields.length) {
+    showErrors(panel, invalid);
+    const target = panel.shadowRoot.getElementById("config-" + fields[0]);
+    if (fields.length === 1 && target && !target.disabled && !target.hidden) focusManagementSetting(target);
+    else panel.shadowRoot.querySelector("#configuration-errors")?.focus();
+    return;
   }
   const mappingError = voiceMappingDraftError(panel);
   if (mappingError && panel._draft.voice_scope_policy === "device_mapping"

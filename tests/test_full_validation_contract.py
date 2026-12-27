@@ -45,6 +45,12 @@ def test_release_enhanced_drops_only_the_two_reviewed_planner_cases():
         }
         assert len(moved) == 3
         assert moved <= expected_cases(contract, campaign)
+        historical = {
+            node for node in contract["pytest"]
+            if "/test_historical_state_compatibility.py::" in node
+        }
+        assert len(historical) >= 9
+        assert historical <= expected_cases(contract, campaign)
 
 
 def test_focused_process_recovery_keeps_atomic_restore_and_inflight_effects():

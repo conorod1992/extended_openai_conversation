@@ -36,6 +36,7 @@ from .agent_config import function_tool_enabled
 from .agent_maintenance import AgentRestoreRecoveryRequired, get_agent_maintenance_gate
 from .const import DOMAIN
 from .delayed_authorization import bind_delayed_origin
+from .effect_summary import summarize_effects
 from .exceptions import EffectOutcomeUnknown, EffectReplayBlocked
 from .execution_outcomes import ExecutionAttempt, execution_attempt
 from .function_tool_quarantine import (
@@ -211,20 +212,16 @@ def _execution_outcome(
     if isinstance(error, (EffectOutcomeUnknown, asyncio.CancelledError)):
         return "indeterminate"
     receipts = attempt.receipts if attempt is not None else ()
-    outcomes = {receipt.outcome for receipt in receipts}
-    if "uncertain" in outcomes:
+    effects = summarize_effects(receipts)
+    if effects.uncertain:
         return "indeterminate"
     marked_failure = (
         attempt is not None and attempt.producer_failed is True
     ) or tool_result_has_execution_error(result)
-    if marked_failure or error is not None or "rejected" in outcomes:
-        if "completed" in outcomes:
+    if marked_failure or error is not None or effects.rejected:
+        if effects.completed:
             return "partial"
-        if (
-            marked_failure
-            or "rejected" in outcomes
-            or isinstance(error, HomeAssistantError)
-        ):
+        if marked_failure or effects.rejected or isinstance(error, HomeAssistantError):
             return "rejected"
         return "indeterminate"
     return "successful"

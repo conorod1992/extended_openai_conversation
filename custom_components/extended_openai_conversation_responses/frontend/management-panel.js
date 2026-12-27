@@ -1,5 +1,6 @@
 import {syncOverviewBroadcastDestination} from "./overview-destination.js";
 import {MANAGEMENT_THEME} from "./management-theme.js";
+import {setProseDirection} from "./prose-direction.js";
 import {globalManagementView, mobileDestinations, mobileReviews, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {showFrontendAssetFailure} from "./frontend-assets-ui.js";
 import {functionUncertainty, requireFunctionAcknowledgement, markFunctionUncertainty, settleFunctionRead} from "./function-acknowledgement.js";
@@ -2210,6 +2211,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       if (view === "usage-maintenance/diagnostics") getRouteFeature(view)?.enhanceDiagnostics(this);
       if (view === "assistant/model-responses") getRouteFeature(view)?.enhanceProviderSettings(this);
       if (preserve) return undefined;
+      setProseDirection(root);
       return result;
     } finally {
       const main = this.shadowRoot?.querySelector?.("[data-eoc-main]")
@@ -2288,7 +2290,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     this._eocRenderedRoute = `${this._agentId}|${this._viewKey()}`;
     const shell = document.createElement("template");
     shell.innerHTML = `
-      <div class="page-shell" data-eoc-persistent-shell>
+      <div class="page-shell" data-eoc-persistent-shell lang="en">
         <header>
           <div class="header-navigation">
             <span class="ha-sidebar-control"><ha-menu-button></ha-menu-button><button type="button" class="secondary ha-sidebar-fallback" aria-label="Sidebar toggle">☰</button></span>
@@ -2316,8 +2318,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         </div>
         <div id="eoc-shared-configuration-bar" hidden></div>
       </div>
-      <div id="eoc-dialog-host">${this._eocDialogMarkup}</div>
-      <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
+      <div id="eoc-dialog-host" lang="en">${this._eocDialogMarkup}</div>
+      <div id="toast" class="toast" role="status" aria-live="polite" lang="en" dir="auto"></div>`;
     for (const child of [...this.shadowRoot.children]) {
       if (!child.matches('style[data-eoc-critical-styles],link[data-eoc-persistent-styles],[data-frontend-asset-error="styles"]')) child.remove();
     }
@@ -2721,7 +2723,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     }
     if (view === "usage-maintenance/usage") q("#clear-details")?.addEventListener("click", (event) => this._clearUsageDetails(event.currentTarget));
     q("#test-agent")?.addEventListener("click", () => this._testAgent());
-    getRouteFeature("status")?.bindBench(this);
+    getRouteFeature("status")?.bindDiagnostics(this);
     if (view === "capabilities/guest-mode") {
       getRouteFeature("capabilities/guest-mode")?.bindGuestInterval(this);
       q("#guest-indefinite")?.addEventListener("change", (event) => { const end = q("#guest-end"); if (end) end.disabled = event.target.checked; });

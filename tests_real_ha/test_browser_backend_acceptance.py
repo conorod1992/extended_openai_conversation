@@ -856,3 +856,27 @@ async def test_frontend_usability_transactions_in_native_ha(real_ha_shell, hass)
         env=real_ha_shell["env"],
         failure_label="Native HA usability transactions failed",
     )
+
+
+async def test_real_ha_browser_interactions(real_ha_shell, tmp_path: Path) -> None:
+    """Check multi-tab, native typing, selector, support and clipboard journeys."""
+    # The fixture suite intentionally skips tests requiring real credentials.
+    # A successful Playwright exit alone can also mean every test was skipped.
+    await _run_playwright(
+        repo_root=Path(__file__).resolve().parents[1],
+        spec="tests_browser/real-ha-browser-interaction-hardening.spec.mjs",
+        config="playwright.real-ha-shell.config.mjs",
+        env={
+            **real_ha_shell["env"],
+            "ENHANCED_EXECUTION_EVIDENCE": "1",
+            "STRESS_ARTIFACT_DIR": str(tmp_path),
+        },
+        failure_label="Native interactions failed",
+    )
+    (report,) = tmp_path.glob("execution-playwright-*.json")
+    result = json.loads(await asyncio.to_thread(report.read_text, encoding="utf-8"))
+    cases = result["cases"]
+    assert result["status"] == "passed"
+    assert len(cases) == len({row["nodeid"] for row in cases}) == 7
+    for row in cases:
+        assert row["collected"] and row["executed"] and row["outcome"] == "passed", row

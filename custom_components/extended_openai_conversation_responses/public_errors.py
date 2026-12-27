@@ -95,6 +95,16 @@ class RecorderReadError(HomeAssistantError):
         super().__init__(problem.value)
 
 
+class AutomationValidationError(HomeAssistantError):
+    """The editor could not confirm the proposed automation before a write."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Home Assistant could not validate the automation. Nothing was written. "
+            "Check the triggers, conditions, actions and any !secret references."
+        )
+
+
 class InvalidIndirectTarget(HomeAssistantError):
     """Source-free feedback that remains useful through backend sanitization."""
 
@@ -168,6 +178,8 @@ def safe_operational_explanation(error: BaseException) -> str | None:
         return str(EntityNotExposed("", error.reason))
     if type(error) is InvalidIndirectTarget:
         return str(InvalidIndirectTarget())
+    if type(error) is AutomationValidationError:
+        return str(AutomationValidationError())
     if type(error) is FunctionValidationInfrastructureError:
         return _INCOMPLETE_VALIDATION
     if type(error) is RecorderReadError and type(error.problem) is RecorderProblem:
@@ -232,6 +244,8 @@ def sanitize_backend_error(error: BaseException) -> BaseException:
         return FunctionValidationInfrastructureError(_INCOMPLETE_VALIDATION)
     if type(error) is RecorderReadError and type(error.problem) is RecorderProblem:
         return RecorderReadError(error.problem)
+    if type(error) is AutomationValidationError:
+        return AutomationValidationError()
     public = sanitize_template_error(error)
     if public is not error or isinstance(
         error,

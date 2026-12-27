@@ -21,6 +21,9 @@ def main(image: str, current_sha: str) -> int:
         text=True,
     )
     labels = json.loads(result.stdout)
+    if not labels or labels.get("io.eoai.dev-fixtures") != "native":
+        print("HA dev image predates isolated native fixtures. Use the clean fallback.")
+        return 1
     snapshot_sha = labels.get("org.opencontainers.image.revision", "")
     created = labels.get("org.opencontainers.image.created", "")
     if not snapshot_sha or not created:

@@ -3,7 +3,7 @@
 import json
 
 from tests.strict_provider_contract import validate_request
-from tests_real_ha.test_provider_wire_e2e import _raw_client, _ScriptedWire
+from tests_real_ha.provider_wire_helpers import _raw_client, _ScriptedWire
 
 
 class StrictProvider(_ScriptedWire):

@@ -468,10 +468,8 @@ async def test_custom_service_target_and_payload_order_remain_significant(
     ids = ["sensor.first", "sensor.second"]
     for entity_id in ids:
         hass.states.async_set(entity_id, "ready")
-    if domain == "homeassistant":
-        # The authorization resolver still checks target-domain support even
-        # when an administrator replaces the generic power-service handler.
-        hass.services.async_register("sensor", service, apply)
+    # An administrator's replacement retains every target, even without
+    # sensor.toggle support. Only Core can discard non-participants.
     hass.services.async_register(domain, service, apply)
     entity, log, exchange = exchange_owner(
         hass,
@@ -660,7 +658,8 @@ async def test_prepared_dispatch_preserves_ha_job_events_context_and_response(
                 type(call.data["amount"]),
                 call.context.user_id,
                 call.return_response,
-                get_ident(),
+                get_ident() == loop_thread,
+                call.context is context,
             )
         )
         return (
@@ -684,11 +683,18 @@ async def test_prepared_dispatch_preserves_ha_job_events_context_and_response(
     )
     await hass.async_block_till_done()
     registration = hass.services.async_services_for_domain("probe")["apply"]
-    unsub = hass.bus.async_listen(
-        EVENT_CALL_SERVICE, lambda event: events.append(event)
-    )
+
+    @callback
+    def observe_call(event):
+        events.append(event)
+
+    @callback
+    def observe_registration(event):
+        registrations.append(event)
+
+    unsub = hass.bus.async_listen(EVENT_CALL_SERVICE, observe_call)
     unsub_registered = hass.bus.async_listen(
-        EVENT_SERVICE_REGISTERED, lambda event: registrations.append(event)
+        EVENT_SERVICE_REGISTERED, observe_registration
     )
     entity, _, _ = exchange_owner(
         hass, {"type": "native", "name": "execute_service_single"}
@@ -697,6 +703,22 @@ async def test_prepared_dispatch_preserves_ha_job_events_context_and_response(
 
     call = llm.ToolInput(tool_name="probe", tool_args={}, id="job")
     try:
+        # Compare with this Core's public dispatcher, including executor vs loop
+        # scheduling. An executor may use different threads for the two calls.
+        reference = await hass.services.async_call(
+            "probe",
+            "apply",
+            {"amount": "1"},
+            blocking=True,
+            context=context,
+            return_response=mode is not SupportsResponse.NONE,
+        )
+        await hass.async_block_till_done()
+        assert len(events) == len(observed) == len(validations) == 1
+        assert events[0].context is context
+        reference_event = deepcopy(dict(events.pop().data))
+        reference_input = validations.pop()
+        reference_effect = observed.pop()
         with execution_attempt(
             entity,
             call,
@@ -712,25 +734,110 @@ async def test_prepared_dispatch_preserves_ha_job_events_context_and_response(
                 include_response=True,
             )
         await hass.async_block_till_done()
-        assert len(validations) == 1
-        assert observed[0][:4] == (
+        assert validations == [reference_input] == [{"amount": "1"}]
+        assert observed == [reference_effect]
+        assert reference_effect == (
             1,
             int,
             "receipt-user",
             mode is not SupportsResponse.NONE,
+            job_kind != "executor",
+            True,
         )
-        assert (observed[0][4] == loop_thread) is (job_kind != "executor")
+        assert result.get("response") == reference
         assert result == (
             {} if mode is SupportsResponse.NONE else {"response": {"amount": 1}}
         )
-        assert events[-1].data["service_data"] == {"amount": "1"}
-        assert events[-1].context is context
+        assert [dict(event.data) for event in events] == [reference_event]
+        assert reference_event["service_data"] == {"amount": "1"}
+        assert events[0].context is context
         assert registrations == []
         assert hass.services.async_services_for_domain("probe")["apply"] is registration
         assert entity._execution_tool_outcomes[id(call)] == "completed"
     finally:
         unsub()
         unsub_registered()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "shared",
+        "layout",
+        "populated",
+        "alias",
+        "job",
+        "response",
+        "lookup",
+        "immutable",
+    ],
+)
+async def test_incompatible_prepared_registry_refuses_before_service_call(
+    hass, monkeypatch, change
+):
+    """A changed private layout must never alter HA's registration or retry it."""
+    from custom_components.extended_openai_conversation_responses import (
+        ha_service_compat as compat,
+    )
+
+    calls = []
+
+    async def accept(call):
+        calls.append(dict(call.data))
+
+    hass.services.async_register(
+        "probe", "apply", accept, schema=vol.Schema({"amount": vol.Coerce(int)})
+    )
+    original = hass.services.async_services_for_domain("probe")["apply"]
+    schema = original.schema
+    registry = type(hass.services)
+    original_init = registry.__init__
+    original_lookup = registry.async_services_for_domain
+    copy = compat.copy
+
+    def init(local, app):
+        original_init(local, app)
+        local._services = [] if change == "layout" else {"sample": {}}
+
+    def lookup(local, domain):
+        return original_lookup(local, domain) if local is hass.services else {}
+
+    def copy_service(item):
+        if change == "alias":
+            return item
+        if change == "immutable":
+            raise AttributeError("private layout details")
+        local = copy(item)
+        if change == "job":
+            local.job = object()
+        if change == "response":
+            local.supports_response = SupportsResponse.ONLY
+        return local
+
+    with monkeypatch.context() as patch:
+        if change == "shared":
+            patch.setattr(compat, "ServiceRegistry", lambda app: app.services)
+        elif change in ("layout", "populated"):
+            patch.setattr(registry, "__init__", init)
+        elif change == "lookup":
+            patch.setattr(registry, "async_services_for_domain", lookup)
+        else:
+            patch.setattr(compat, "copy", copy_service)
+        with pytest.raises(HomeAssistantError, match="No action was sent"):
+            if change == "shared":
+                compat._prepared_registry(
+                    hass, "probe", "apply", original, {"amount": 7}
+                )
+            else:
+                await _async_call_ha_action_unchecked(
+                    hass, "probe", "apply", data={"amount": "7"}, blocking=True
+                )
+    await hass.async_block_till_done()
+    assert not calls
+    assert hass.services.async_services_for_domain("probe")["apply"] is original
+    assert original.schema is schema
+    await hass.services.async_call("probe", "apply", {"amount": "8"}, blocking=True)
+    assert calls == [{"amount": 8}]
 
 
 async def test_schema_registration_change_refuses_both_handlers(hass):

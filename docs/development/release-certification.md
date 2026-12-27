@@ -94,20 +94,133 @@ The fast development selection in `ci/run_ha_dev_compat_tests.sh` includes the
 file and replay probes. Keep the release and HA upgrade workflows as separate
 checks of populated installations.
 
-# Performance regression contracts
+### Read the compatibility reports
+
+Stable and development CI and the real HA public journeys load
+`ci.pytest_ha_compatibility`. Download the `ha-compatibility.json` files
+from the same revision, keeping each environment in a separate directory.
+Compare them in upgrade order.
+
+```bash
+python ci/ha_surface.py oldest/ha-compatibility.json stable/ha-compatibility.json dev/ha-compatibility.json
+```
+
+For a local stable run from the repository root, use
+`python -m pytest -p ci.pytest_ha_compatibility tests_real_ha/test_service_receipt_compatibility.py`.
+Set `EOAI_HA_REPORT` to choose another output file. Use the dev runner with
+its matching Core source for development checks. Its clean environment uses
+Core's native fixtures exclusively. A prebuilt image without those fixtures
+needs the live install path. Verify the environment again after the tests.
+
+- **Source changes.** Compare imports and locations, callable signatures,
+  declared fields, slots and the availability of the monitored names. Each
+  change points to a real HA test file. A missing optional helper can be
+  normal on older versions. Read the upstream change and rerun the affected
+  tests. A signature comparison cannot detect changed behavior on its own.
+  Check compiled English and German translations separately when the
+  assertion depends on localized state text. Run
+  `test_device_prompt_uses_real_cold_ha_translation_and_units` on a build
+  with these files installed. Its prerequisite check reports missing files
+  before comparing text. In `test_targeted_history_and_prompt.py` the
+  separate `test_missing_translations_preserve_raw_state_and_units` checks
+  the real loader on a bare development build and a failed cold load on
+  a build that has translations.
+- **SDK.** Check the installed version against the EOAI manifest, Core
+  constraints and the built-in OpenAI Conversation manifest. A conflict
+  fails the run. Review any missing constraint. At the maximum supported
+  version, test the next pin in a clean environment with both installation
+  orders and the SDK wire tests before changing the bound.
+- **Warnings.** Reports group deprecations by reported site, category and
+  expected removal version where available. They omit warning messages.
+  Check the actual call chain, since the warning's stack level can point to
+  the caller. A deprecation attributed to the component fails the run.
+  There are no standing exceptions. Any proposed temporary exception should
+  name the exact site, maintainer, follow-up and expiry, with a failing test
+  at expiry. Keep dependency warnings visible for review.
+- **Released behavior.** Test the last published tag and the candidate
+  against the same updated Core in separate test homes. Record both SHAs
+  and dependency sets. Check the actual data returned, on-disk files,
+  service count and next turn, even when setup succeeds. If the released
+  requirements cannot install, record that failure separately from any
+  diagnostic run with substituted dependencies.
+
+### Keep the compatibility tests representative
+
+- `tests/fixtures/persistence/ha_2026_7/README.md` reproduces the older
+  Store, Energy, Recorder, transfer and SDK examples. Run
+  `tests_real_ha/test_historical_state_compatibility.py` against those
+  unchanged files. When a format changes, add the new producer separately.
+  Preserve recovery evidence for unreadable and newer files.
+- Keep service registration details in `ha_service_compat.py`. Compare a
+  normal HA call and a prepared call using the same selectors, permissions
+  and starting state. Check recipients, raw service events, schema output,
+  caller, scheduling, response and number of effects. Test unknown wrappers,
+  exclusions and replacement while an authorization check is pending.
+  A new handler cannot inherit another registration's permission. Replace
+  the delegated switch service as well as the top-level service and repeat
+  with a wrapper that preserves the callable name.
+- Keep receipt interpretation in `effect_summary.py`. The caller decides
+  which effects count, including whether lookups belong in speech. The
+  summary counts recorded outcomes. It grants no permission to dispatch,
+  infer a physical result or repeat an action. Preserve separate checks for
+  cancellation, partial and unconfirmed effects and for no recorded effects.
+
+### Release compatibility card
+
+Include a short card in the release notes using evidence from the exact
+candidate. Distinguish emulator checks from physical device checks.
+Mark missing combinations as untested.
+
+| Field | What to include |
+| --- | --- |
+| Build | Public tag, tested source SHA, packaged SHA and link to checks |
+| Home Assistant | Minimum and stable releases exercised, intermediate versions, development SHA and frontend versions |
+| Provider | Supported SDK range, installed pins, tested API formats and unsupported endpoints or features |
+| Mobile | Android and iOS app versions or commits, OS and device type, navigation and save results |
+| Visible changes | Previous and current control labels, defaults that changed and where to find the setting |
+| Data and rollback | Files converted by Core or EOAI, last compatible reader, backup needed before upgrading and how to resume pending work |
+
+The development manifest can trail the published version. Check the target
+against the latest published release before preparing a candidate. The
+Release workflow rejects an equal or older public version. A development
+branch test alone cannot certify a release.
+
+### Optional local beta notes
+
+Participants can record these measurements locally without sharing prompts,
+images or raw diagnostics. Use one row per test mode and version. Include a
+test count, the failure stage and the number of incomplete attempts. Use the
+same start and stop points before and after the change.
+
+| Measure | Record |
+| --- | --- |
+| First working reply | Time from starting setup to a usable answer, successful setups and attempts |
+| Tool setup | Supported tools configured without editing YAML out of supported tools attempted |
+| First useful speech | Time from the end of the spoken request to the first useful audible words, speech successes and attempts |
+| Unclear writes | Unconfirmed or ambiguous results out of requested writes, with the last known step |
+| Upgrades | Upgrades requiring manual recovery out of attempted upgrades, with the recovery needed |
+
+Count unintended repeat actions separately. The acceptance target is zero.
+Stop the experiment and preserve the sequence if one occurs. For a support
+request, review the limited preview in **Diagnostics** before copying it.
+
+## Performance regression contracts
 
 The browser suite checks Overview, configuration load, and save with 1 and 50
 agents. It limits management round trips, duplicate asset requests, and
 unrelated validation or agent refresh work. The Python management catalog test
 uses 50 agents and asserts zero Store loads and tool validations during initial
-navigation. The frontend build reports the production JS, CSS, and entry sizes
-and fails only after roughly 25–35% growth above the 2026-09-27 baseline.
-These structural checks avoid shared-runner wall-clock gates; the existing
-large-installation nightly records setup, population, backup, and per-Assist
+navigation. The frontend build checks the production JS, CSS and entry sizes.
+`ci/check_frontend_bundle.py` also verifies each gzip file, counts resources
+and follows the management entry's static imports and each lazy import.
+Measure cold page loads separately with the same route checks on both builds.
+Compare both run orders and keep the sample count and failures. Shared
+runners can vary in speed. The large-installation nightly records setup,
+population, backup and per-Assist
 timings and asserts one model handler call per public turn through its tool and
 Request Rule-heavy fixture.
 
-# Production incident regression rule
+## Production incident regression rule
 
 Every reproducible user-reported production defect should, where practical,
 become a permanent anonymized regression test. Reproduce the original

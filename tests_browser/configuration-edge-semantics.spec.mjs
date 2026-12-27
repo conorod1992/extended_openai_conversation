@@ -121,9 +121,11 @@ test("unfinished numeric input blocks Save without turning into zero", async ({p
   const saved = await page.evaluate(() => browserHarness.getState().configuration.config.memory_auto_retrieve_limit);
   await limit.fill("");
   await limit.press("-");
-  expect(await limit.evaluate(control => control.validity.badInput)).toBe(true);
+  await expect(limit).toHaveValue("-");
   const save = panel.getByRole("button", {name:"Save changes", exact:true});
   await save.click();
+  await expect(limit).toHaveAttribute("aria-invalid", "true");
+  await expect(limit).toBeFocused();
   expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save"))).toHaveLength(0);
   expect(await page.evaluate(() => browserHarness.getState().configuration.config.memory_auto_retrieve_limit)).toBe(saved);
   const updated = saved === 7 ? 6 : 7;

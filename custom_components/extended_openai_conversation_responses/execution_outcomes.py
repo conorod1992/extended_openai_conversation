@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
 
+from .effect_summary import summarize_effects
 from .template_diagnostics import private_template_diagnostics
 
 if TYPE_CHECKING:
@@ -85,12 +86,8 @@ class ExecutionAttempt:
 
     @property
     def outcome(self) -> ExecutionOutcome:
-        outcomes = {receipt.outcome for receipt in self.receipts}
-        if "uncertain" in outcomes:
-            return "uncertain"
-        if "completed" in outcomes:
-            return "partial" if "rejected" in outcomes else "completed"
-        return "rejected"
+        # No owned effect means there is no dispatch to guard on this path.
+        return summarize_effects(self.receipts).outcome or "rejected"
 
 
 _ATTEMPT: ContextVar[ExecutionAttempt | None] = ContextVar(

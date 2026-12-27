@@ -63,7 +63,11 @@ from ..native_action_plan import (
 )
 from ..native_read_scope import current_native_read_entities, record_history_read
 from ..operational_errors import log_handled_failure
-from ..public_errors import RecorderProblem, RecorderReadError
+from ..public_errors import (
+    AutomationValidationError,
+    RecorderProblem,
+    RecorderReadError,
+)
 from ..recorder_budget import bounded_history, bounded_statistics
 from ..recorder_state_history import async_state_history
 from ..request_origin import get_request_satellite
@@ -338,23 +342,39 @@ def _automation_event_config(value: Any) -> Any:
     return value
 
 
-async def _async_validate_automation_with_secrets(
-    hass: HomeAssistant, config: dict[str, Any], path: Path
+async def _async_validate_automation(
+    hass: HomeAssistant, config: dict[str, Any], secret_path: Path | None
 ) -> None:
+    """Use the validator behind HA's editor without rewriting the authored YAML."""
     try:
-        resolved = await hass.async_add_executor_job(
-            _resolve_automation_secrets, config, path, Path(hass.config.config_dir)
+        # Some HA versions rename keys in place. Never publish a normalized
+        # object or resolved secrets to the file, event or action receipt.
+        submitted = (
+            await hass.async_add_executor_job(
+                _resolve_automation_secrets,
+                config,
+                secret_path,
+                Path(hass.config.config_dir),
+            )
+            if secret_path is not None
+            else deepcopy(config)
         )
-        await automation.config._async_validate_config_item(hass, resolved, True, False)
+        # Bind the ID and config by name. A changed contract must stop the
+        # write, even if the replacement validator accepts three arguments.
+        validated = await automation.config.async_validate_config_item(
+            hass, config_key=config["id"], config=submitted
+        )
+        if (
+            validated is not None
+            and validated.get("id") == config["id"]
+            and validated.validation_status is automation.config.ValidationStatus.OK
+        ):
+            return
     except Exception:
-        # HA validation errors can contain expanded secret values. Raise outside
-        # the handler so the exception carries no link to the private failure.
+        # HA errors may contain expanded secret values. Raise outside the
+        # handler so no private exception is attached, including via __context__.
         pass
-    else:
-        return
-    raise HomeAssistantError(
-        "Could not resolve or validate automation YAML containing !secret references"
-    )
+    raise AutomationValidationError()
 
 
 def _read_optional_text(path: Path) -> str | None:
@@ -1129,12 +1149,9 @@ class NativeFunction(Function):
         automation_path = Path(
             os.path.join(hass.config.config_dir, AUTOMATION_CONFIG_PATH)
         )
-        if has_secrets:
-            await _async_validate_automation_with_secrets(hass, config, automation_path)
-        else:
-            await automation.config._async_validate_config_item(
-                hass, config, True, False
-            )
+        await _async_validate_automation(
+            hass, config, automation_path if has_secrets else None
+        )
         event_config = _automation_event_config(config) if has_secrets else config
         lock = hass.data.setdefault(_AUTOMATION_WRITE_LOCK_KEY, asyncio.Lock())
 
@@ -1146,7 +1163,7 @@ class NativeFunction(Function):
             rollback_failed = False
             try:
                 await hass.services.async_call(
-                    automation.config.DOMAIN, SERVICE_RELOAD, blocking=True
+                    automation.DOMAIN, SERVICE_RELOAD, blocking=True
                 )
                 component = hass.data.get(automation.DOMAIN)
                 if component is None or not any(
@@ -1182,7 +1199,7 @@ class NativeFunction(Function):
                 else:
                     try:
                         await hass.services.async_call(
-                            automation.config.DOMAIN, SERVICE_RELOAD, blocking=True
+                            automation.DOMAIN, SERVICE_RELOAD, blocking=True
                         )
                     except Exception:
                         _LOGGER.error(

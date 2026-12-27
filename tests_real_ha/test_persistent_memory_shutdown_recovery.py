@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tests_real_ha.process_harness import run_python_child
+from tests_real_ha.process_harness import isolated_ha_configuration, run_python_child
 
 DOMAIN = "extended_openai_conversation_responses"
 _CHILD_PHASE = "PERSISTENT_MEMORY_SHUTDOWN_PHASE"
@@ -150,7 +150,9 @@ def _run(config_dir: Path, phase: str, mode: str) -> subprocess.CompletedProcess
 
 
 @pytest.mark.parametrize("mode", ["before_commit", "after_commit"])
+@pytest.mark.usefixtures("socket_enabled")
 def test_graceful_shutdown_during_persistent_memory_write_recovers_cleanly(
+    unused_tcp_port: int,
     tmp_path: Path, mode: str
 ) -> None:
     """Shutdown leaves either the old or fully committed generation, never a hybrid."""
@@ -160,7 +162,7 @@ def test_graceful_shutdown_during_persistent_memory_write_recovers_cleanly(
     destination.parent.mkdir(parents=True)
     shutil.copytree(source, destination)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Persistent Memory Shutdown Acceptance\n",
+        isolated_ha_configuration("Persistent Memory Shutdown Acceptance", unused_tcp_port),
         encoding="utf-8",
     )
 

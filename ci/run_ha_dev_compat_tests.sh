@@ -4,6 +4,8 @@ set -euo pipefail
 TEST_PATHS=(
   tests/test_audit_provider_replay_history.py
   tests/test_responses_history_coherence.py
+  tests/test_support_report.py
+  tests_real_ha/test_management_backend_acceptance.py::test_support_preview_requires_admin_and_explicit_capture_opt_in
   tests_real_ha/test_provider_wire_e2e.py::test_interrupted_response_next_request
   tests_real_ha/test_provider_wire_e2e.py::test_completed_error_never_publishes_output
   tests_real_ha/test_fixture_store_isolation.py::test_immediate_eoai_saves_reach_disk
@@ -12,9 +14,15 @@ TEST_PATHS=(
   tests_real_ha/test_quiet_hours_acceptance.py::test_active_limit_change_respects_the_same_manual_volume
   tests_real_ha/test_native_automation_acceptance.py::test_native_add_automation_validates_reloads_and_triggers_once
   tests_real_ha/test_native_automation_acceptance.py::test_failed_native_automation_reload_restores_original_bytes
+  tests_real_ha/test_native_automation_acceptance.py::test_native_editor_preserves_legacy_keys_and_initially_disabled_state
   tests_real_ha/test_config_flow.py::test_ai_task_native_forms_protect_overlapping_edits
   tests_real_ha/test_compatible_setup.py
   tests_real_ha/test_native_measurements.py
+  tests_real_ha/test_historical_state_compatibility.py
+  tests_real_ha/test_service_receipt_compatibility.py
+  tests_real_ha/test_service_target_exclusions.py
+  tests_real_ha/test_target_registry_mutation_race.py
+  tests_real_ha/test_targeted_history_and_prompt.py::test_missing_translations_preserve_raw_state_and_units
   tests_real_ha/test_native_recorder_acceptance.py::test_energy_filters_real_assist_read_and_guest_boundaries
   tests_real_ha/test_provider_boundary_contracts.py::test_replay_rejection_leaves_next_turn_provider_history_complete
   tests/test_conversation_archive.py
@@ -28,6 +36,7 @@ TEST_PATHS=(
   tests/test_ai_task_optional_compositions.py
   tests/test_ai_task_privacy.py
   tests/test_ai_task_web_search.py
+  tests/test_legacy_web_transport_adapters.py
   tests/test_archive_privacy_calendar.py
   tests/test_backend_failure_context.py
   tests/test_broadcast_permissions.py
@@ -77,4 +86,6 @@ CORE_SHA="${EXPECTED_HA_CORE_SHA:-}"
 if [[ -s /opt/eoai-ci/ha-core-sha ]]; then
   CORE_SHA="$(cat /opt/eoai-ci/ha-core-sha)"
 fi
-python ci/run_ha_dev_pytest.py --core-sha "${CORE_SHA:?}" "${TEST_PATHS[@]}"   -v   --asyncio-mode=auto   --timeout=30
+export EXPECTED_HA_CORE_SHA="$CORE_SHA"
+python ci/run_ha_dev_pytest.py --core-sha "${CORE_SHA:?}" "${TEST_PATHS[@]}" \
+  -p ci.pytest_ha_compatibility -v --asyncio-mode=auto --timeout=30

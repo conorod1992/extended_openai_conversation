@@ -7,7 +7,8 @@ const frontend = new URL(
 );
 
 const {renderRequestRules} = await import(new URL("request-rules-ui.js", frontend));
-const {renderGuide} = await import(new URL("guide-page.js", frontend));
+const {ensureGuideModule, renderGuide} = await import(new URL("guide-page.js", frontend));
+await ensureGuideModule();
 const panel = {_e:(value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("'", "&#39;"), _empty:String};
 
 test("Request Rules UI exposes revision-safe move controls", async () => {

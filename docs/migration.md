@@ -165,30 +165,28 @@ preserve the affected files and follow the reported recovery steps. See
 
 ## Side-by-side installation
 
-This fork uses:
+The two integrations have separate config entries, conversation entities,
+actions, events, default workspaces and per-agent storage. Their Home Assistant
+domains are `extended_openai_conversation` (original) and
+`extended_openai_conversation_responses` (this fork).
 
-```text
-extended_openai_conversation_responses
-```
+**Check the shared Python packages before switching.** Home Assistant loads
+both integrations in the same environment. All installed integrations that use
+the OpenAI SDK need a compatible version. The original
+[2.0.2 manifest](https://github.com/jekalmin/extended_openai_conversation/blob/ceb3dc224c1d59e526a565818b618daafeae3855/custom_components/extended_openai_conversation/manifest.json)
+requires 2.21.x. The original
+[2.0.3 manifest](https://github.com/jekalmin/extended_openai_conversation/blob/9a93bfd5ceb64f04fe9d6112bbf2148ba4fa35fd/custom_components/extended_openai_conversation/manifest.json)
+requires 3.10.0 or later. This fork accepts 2.21.0 through 3.60.0.
+Home Assistant Core and its built-in OpenAI integration can narrow that range.
 
-The original integration uses:
-
-```text
-extended_openai_conversation
-```
-
-Because the domains differ, both integrations can be installed at the same time.
-
-They do not share:
-
-- config entries
-- conversation agents
-- services/actions
-- events
-- workspace files
-- per-agent storage
-
-This makes it possible to test the fork without immediately removing the original integration.
+The coexistence tests cover both setup orders, reloading each integration
+and removing either entry during a simulated reply from the other. The 2.0.3
+trial also loads Core's OpenAI integration. The 2.0.2 trial uses the older SDK
+without that built-in integration. Your installation may have other package
+requirements. If Home Assistant reports a dependency conflict, keep the old
+pipeline, check the installed versions and resolve the conflict before using
+the new one. Avoid forcing an SDK change in the running Home Assistant
+environment. [How Home Assistant handles dependencies](https://contributors.home-assistant.io/core/integrations/manifest/)
 
 EOAI binds its own helpers in conversation prompts, Guest Request Rule effects,
 and the [documented Read file Skill syntax](functions/file-tools.md#read-a-file).
@@ -203,16 +201,42 @@ template manager running and does not register the global again.
 
 Add **Extended OpenAI Conversation (Responses)** as a new integration and configure its conversation agents separately.
 
-A practical migration sequence is:
+### Try one assistant and keep a way back
 
-1. install this fork alongside the original
-2. create a new conversation-agent entry
-3. copy or recreate the model/provider settings you still want
-4. expose the appropriate Home Assistant entities
-5. test basic conversation and tool use
-6. enable fork-specific features such as Responses, Web Search, memory, or conditional follow-ups
-7. update automations/scripts that should call the fork's service namespace
-8. remove the original integration only after you no longer need it
+1. Make a full Home Assistant backup. Record the original integration version,
+   assistant, conversation entity ID, voice pipeline and actions used by scripts.
+   Leave the existing pipeline and automations in place.
+2. Install this fork, restart Home Assistant and create one conversation
+   assistant with a distinct name. Under **Settings → Devices & services**,
+   open the new integration and check the new `conversation.` entity ID.
+   Use that entity when two assistants have similar names.
+3. In **Extended OpenAI**, check **Editing assistant**. Open **Assistant →
+   Model & provider** and check **Chat model** and **Provider API format**.
+   Review the prompt, device context and destination before sending any data.
+   Start with [Read-only assistant](features/read-only-assistant.md) and save.
+4. Under **Settings → Voice assistants**, create a separate test pipeline.
+   Choose the new **Conversation agent**. Turn off **Prefer handling commands
+   locally** on this pipeline and check sentence triggers. Home Assistant can
+   act before a request reaches EOAI. Use a typed, harmless question first.
+   Provider requests can cost money. [Verify which assistant replied](getting-started/setup.md#first-answer)
+5. Check the original assistant too. For a version check, use
+   [Download diagnostics](https://www.home-assistant.io/integrations/diagnostics/)
+   from the new integration entry’s menu. Look locally for `openai_sdk_version`
+   and, for the selected agent, `configured_api_mode` and
+   `effective_api_mode` when available. Review the file before sharing anything.
+6. Save changes, then [export the trial configuration](features/backup-restore.md#create-an-export).
+   Private exports can include unencrypted provider credentials. Keep them
+   private. They do not replace the full Home Assistant backup.
+7. For home control, review exposure, rules and tools before turning off
+   read-only. Test one harmless helper. Check its state and history before
+   trying again. Update one script at a time. Verify each [action and its
+   fields](services.md), including the exact `agent_id` for
+   `extended_openai_conversation_responses.process`.
+
+**To go back**, select the original voice pipeline, restore any changed
+script targets and check a reply from the original assistant. Review pending
+Scheduled Actions before disabling the trial. Keep the original integration
+until you have also checked automations, templates and files after a restart.
 
 ## Workspace files
 

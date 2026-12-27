@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {LATENCY_ROUTES, routeStateMismatch} from "../ci/frontend_latency/routes.mjs";
+import {LATENCY_ROUTES, routeStateMismatch, waitForManagementRouteReady} from "../ci/frontend_latency/routes.mjs";
 import {NAVIGATION} from "../custom_components/extended_openai_conversation_responses/frontend/frontend-navigation.js";
 
 const currentManagementPaths = new Set(
@@ -42,3 +42,25 @@ const workflow = await readFile(".github/workflows/frontend-latency-diagnostics.
 assert.match(workflow, /baseline_ref:/);
 assert.match(workflow, /Measure baseline/);
 assert.match(workflow, /Measure current develop/);
+
+
+// The time spent waiting for HA to mount is part of the measurement. Check
+// attachment, publication and loading in a single bounded polling loop.
+const ready = {_page:"guide", _eocRenderedRoute:"assistant|guide", shadowRoot:{querySelector:() => null}};
+const states = [[], [{}], [{...ready, _busy:true}], [{...ready, _error:"retry"}],
+  [{...ready, shadowRoot:{querySelector:() => ({})}}], [{...ready, _page:"overview"}],
+  [{...ready, _eocRenderedRoute:"assistant|overview"}], [ready]];
+const delays = [];
+const tab = {
+  locator(selector) {
+    assert.equal(selector, "extended-openai-management-panel");
+    return {evaluateAll:fn => fn(states.shift())};
+  },
+  async waitForTimeout(ms) { delays.push(ms); },
+};
+await waitForManagementRouteReady(tab, {path:"guide"}, 1000);
+assert.deepEqual(delays, Array(7).fill(16));
+assert.deepEqual(states, []);
+states.push([ready, ready]);
+await assert.rejects(waitForManagementRouteReady(tab, {path:"guide"}, 1000), /Multiple management panels/);
+await assert.rejects(waitForManagementRouteReady(tab, {path:"guide"}, 0), /Timed out waiting/);

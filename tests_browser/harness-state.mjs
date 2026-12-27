@@ -176,6 +176,14 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
       ? {today: {date: "2026-03-30", total_tokens: 42}, month: {total_tokens: 42}, lifetime: {total_tokens: 42}}
       : {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999, api_request_count: 15, conversation_count: 8}};
     if (key === "diagnostics/test_agent") return {status: "passed", checks: [{name: "Model access", status: "passed", message: "Selected model is available"}]};
+    if (key === "diagnostics/support_preview") return {
+      schema:1, assistant:"conversation", provider:"openai", read_only:false,
+      core:"2026.12.3", sdk:"3.26.0", integration:"7.0.2", catalogue_model:true,
+      configured_api:"auto", effective_api:"responses", definitions:2,
+      ...(message.settings?.include_debug === true ? {capture:{
+        incomplete:false, phase:"function_tool_execution", result:"failed", effect:"uncertain",
+      }} : {}),
+    };
     if (key === "conversations/settings") return {archive_enabled: true, archive_retention_days: 30, archive_model_search_enabled: false};
     if (key === "knowledge/list") {
       if (partialOverview) throw new Error("Knowledge fixture unavailable");

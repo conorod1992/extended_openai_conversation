@@ -6,6 +6,7 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
+from tests.entity_service_fixtures import register_generic_power
 
 from custom_components.extended_openai_conversation_responses import ha_actions
 from custom_components.extended_openai_conversation_responses.functions.native import (
@@ -25,6 +26,7 @@ from custom_components.extended_openai_conversation_responses.request_rules impo
 )
 from homeassistant.core import Context, State
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import service as service_helpers
 
 
 @pytest.fixture
@@ -42,15 +44,15 @@ def selected_home(hass, monkeypatch):
     registered = SimpleNamespace(
         job=SimpleNamespace(
             target=partial(
-                ha_actions.service_helpers.entity_service_call,
+                service_helpers.entity_service_call,
                 object(),
                 {"light.kitchen": object()},
             )
         )
     )
-    hass.services.async_services_for_domain.side_effect = lambda domain: (
-        {"turn_on": registered} if domain == "light" else {}
-    )
+    # Only the actual generic power dispatcher can omit domains without a
+    # delegate. An unknown replacement has to keep all possible recipients.
+    register_generic_power(hass, "turn_on", light=registered)
     hass.services.has_service.side_effect = lambda domain, service: (
         domain in {"light", "homeassistant", "custom"}
     )
@@ -243,15 +245,17 @@ async def test_generic_power_retains_other_participating_domains(selected_home):
     switch = SimpleNamespace(
         job=SimpleNamespace(
             target=partial(
-                ha_actions.service_helpers.entity_service_call,
+                service_helpers.entity_service_call,
                 object(),
                 {"switch.hidden": object()},
             )
         )
     )
-    hass.services.async_services_for_domain.side_effect = lambda domain: (
-        {"turn_on": switch} if domain == "switch" else {}
-    )
+    power = hass.services.async_services_for_domain("homeassistant")
+    hass.services.async_services_for_domain.side_effect = lambda domain: {
+        "homeassistant": power,
+        "switch": {"turn_on": switch},
+    }.get(domain, {})
     assert ha_actions.service_target_entity_ids(
         hass, "homeassistant", "turn_on", {"switch.hidden", "light.kitchen"}
     ) == {"switch.hidden", "light.kitchen"}

@@ -59,6 +59,7 @@ from .request_diagnostics import (
     provider_diagnostics,
     record_provider_metrics,
     summary_diagnostics,
+    support_capture_status,
     trace_diagnostics,
 )
 from .secret_redaction import (
@@ -1758,6 +1759,26 @@ class DebugManager:
                 "integration_omissions": dict(self._pool.omissions),
             },
         }
+
+
+def latest_capture_status(
+    hass: Any, entry_id: str, subentry_id: str
+) -> dict[str, Any] | None:
+    """Read only the last retained, finished run. Never start or enable capture."""
+    manager: DebugManager | None = hass.data.get(_DEBUG_MANAGERS, {}).get(
+        (entry_id, subentry_id)
+    )
+    if manager is None or not manager._runs:
+        return None
+    trace = manager._runs[-1]
+    if (
+        trace._invalidated
+        or not trace._closed
+        or trace.entry_id != entry_id
+        or trace.subentry_id != subentry_id
+    ):
+        return None
+    return support_capture_status(trace)
 
 
 def get_debug_manager(hass: Any, entry_id: str, subentry_id: str) -> DebugManager:

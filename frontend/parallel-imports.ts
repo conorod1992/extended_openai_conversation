@@ -1,5 +1,24 @@
 import type {Plugin} from "vite";
 
+interface ModuleGraph {
+  getModuleInfo(id: string): {importers: readonly string[]} | null;
+}
+
+// Combine only modules already needed at startup. Walking static importers
+// keeps lazy editors separate even when they share one of these helpers.
+export function managementCoreChunk(id: string, graph: ModuleGraph): string | null {
+  const entry = "/frontend/management-panel.js";
+  if (id.endsWith(entry)) return null;
+  const seen = new Set<string>();
+  const loadsAtStartup = (moduleId: string): boolean => {
+    if (seen.has(moduleId)) return false;
+    seen.add(moduleId);
+    return moduleId.endsWith(entry) ||
+      Boolean(graph.getModuleInfo(moduleId)?.importers.some(loadsAtStartup));
+  };
+  return loadsAtStartup(id) ? "management-core" : null;
+}
+
 interface Chunk {
   fileName: string;
   isEntry: boolean;

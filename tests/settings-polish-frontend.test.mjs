@@ -20,7 +20,9 @@ for (const [key, seconds] of [["provider_timeout", 180], ["satellite_provider_ti
   assert.ok(config.includes(`<label for="config-${key}">`));
   const control = config.match(new RegExp(`<input id="config-${key}"[^>]+>`))[0];
   assert.ok(control.includes(`value="${seconds}"`));
-  assert.ok(control.includes('min="5" max="3600" step="1" inputmode="numeric"'));
+  assert.ok(control.includes('inputmode="numeric"'));
+  assert.ok(control.includes('data-min="5" data-max="3600"'));
+  assert.ok(control.includes('aria-keyshortcuts="ArrowUp ArrowDown"'));
   assert.ok(control.includes(`aria-describedby="detail-${key}"`));
   assert.ok(config.includes(`id="detail-${key}"`));
 }

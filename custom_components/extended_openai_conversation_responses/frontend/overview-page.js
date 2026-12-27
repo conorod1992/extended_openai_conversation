@@ -31,8 +31,6 @@ export function startOverviewBroadcastSnapshot(panel) {
   return ownAuthenticationRead(panel, panel._hass.callWS({type: WS_BROADCAST, action: "snapshot"}));
 }
 
-if (typeof document === "undefined") await ensureOverviewModule();
-
 function queueRender(panel) {
   // The snapshot's implementation may finish after its route or assistant retires.
   const assetToken = panel._eocViewAssetToken;

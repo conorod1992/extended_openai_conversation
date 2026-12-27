@@ -3245,6 +3245,13 @@ async def async_diagnostics_command(request: _ManagementRequest) -> dict[str, An
     entry = request.entry
     subentry = request.subentry
     action = request.message["action"]
+    if action == "support_preview":
+        from .support_report import async_support_preview
+
+        _require_admin(request.is_admin)
+        return await async_support_preview(
+            hass, entry, subentry, request.message.get("settings", {})
+        )
     if action in {"bench_models", "bench_trial"}:
         from .model_bench import async_bench_trial, bench_models
 

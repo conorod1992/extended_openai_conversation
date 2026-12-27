@@ -1,4 +1,5 @@
 import {syncOverviewBroadcastDestination} from "./overview-destination.js";
+import {setProseDirection} from "./prose-direction.js";
 import {bindMobileShell, globalManagementView, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {captureOverviewFocus, restoreOverviewFocus} from "./overview-focus.js";
 import {updateDialogs} from "./management-dialogs.js";
@@ -335,6 +336,7 @@ export function reconcileHistoryConfiguration(panel, markup) {
   const host = panel.shadowRoot?.querySelector?.("[data-eoc-history-config]");
   if (!host) return false;
   host.innerHTML = markup;
+  setProseDirection(host);
   updateAgentActions(panel);
   const dialogs = panel._dialogs();
   updateDialogs(panel, dialogs, {preserveEditors: true});

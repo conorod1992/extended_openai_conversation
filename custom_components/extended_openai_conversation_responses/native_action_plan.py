@@ -28,10 +28,13 @@ from .ha_actions import (
 from .ha_permissions import bind_active_ha_context
 from .ha_service_compat import (
     NativeTimingEffect,
+    PowerDelegates,
     PreparedServiceData,
     entity_may_forward_to_members,
     native_service_timing_effects,
+    power_delegates,
     prepare_native_service_data,
+    same_power_delegates,
 )
 from .regex_execution import match_native_schema_keys
 from .safety_hardening import _validate_execute_service_request
@@ -275,6 +278,9 @@ class NativeActionPlan:
 class PreparedNativeAction:
     action: NativeAction
     service_data: PreparedServiceData
+    # Live registration identities belong to this preparation only. A restored
+    # scheduled plan must acquire fresh registrations and permissions.
+    delegates: PowerDelegates
     require_due: Callable[[], None] | None = None
     fixed_targets: bool = False
 
@@ -343,6 +349,7 @@ def require_current_action(hass: HomeAssistant, prepared: PreparedNativeAction) 
     if (
         hass.services.async_services_for_domain(action.domain).get(action.service)
         is not prepared.service_data.handler
+        or not same_power_delegates(hass, action.service, prepared.delegates)
         or _scope(
             hass,
             resolve_action_entity_ids(
@@ -475,7 +482,13 @@ async def async_prepare_native_plan(
                     "Scheduled Action effect or target scope changed"
                 )
             item = PreparedNativeAction(
-                action, service_data, require_due, fixed_targets
+                action,
+                service_data,
+                power_delegates(
+                    hass, domain, service, (entity_id for entity_id, _ in scope)
+                ),
+                require_due,
+                fixed_targets,
             )
             await async_authorize_prepared_action(hass, item, context, exposed_entities)
             prepared.append(item)

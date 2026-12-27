@@ -1,5 +1,6 @@
 import {applyTargetedConfigDirty} from "./management-state-safety.js";
 import {restoreCollectionFocus} from "./keyed-collection.js";
+import {setProseDirection} from "./prose-direction.js";
 const CONFIG_KEY = "exposed_entity_attributes";
 
 const clonePreferences = (value = {}) => Object.fromEntries(
@@ -225,6 +226,7 @@ function bindEntityPicker(panel, entities) {
 export function bindExposedAttributeSettings(panel) {
   const root = panel?.shadowRoot;
   if (!root) return;
+  setProseDirection(root.querySelector(".exposed-attribute-settings"));
   root.querySelector("[data-retry-exposed-catalog]")?.addEventListener("click", async () => {
     await panel._loadConfigurationLiveMetadata("assistant/prompt-context");
     panel._render?.();

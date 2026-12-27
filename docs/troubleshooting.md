@@ -215,6 +215,30 @@ If Home Assistant cannot confirm an update, check whether the entry loaded
 and run diagnostics before retrying. A successful model list check does not
 confirm access to an individual model.
 
+## Prepare a support report
+
+As an administrator, choose the affected Conversation assistant under
+**Extended OpenAI → Usage & Maintenance → Diagnostics**. Find **Prepare a support
+report**. Previewing reads saved settings in Home Assistant. It makes no
+provider request and posts nothing.
+
+1. Choose **What changed recently?** or leave **Not sure** selected.
+2. Leave **Include latest debug summary** off unless you want to add the
+   outcome, last recorded step and tool receipt from this assistant’s latest
+   finished Request Debugging capture. It may describe a different turn.
+   The switch does not start a capture. An unconfirmed receipt means the
+   action may already have run. Check the device or service before trying again.
+3. Choose **Preview report**. Check the versions, provider category, saved
+   and resolved API, read-only setting and tool count. This count includes
+   disabled definitions. A Request Rule can change the API for one turn.
+   The report withholds model names, addresses, keys, messages and images.
+4. If you want to share the text, choose **Copy report**. If your device
+   blocks clipboard access, use its Copy command on the selected text.
+   Paste only what you want to share, with the steps you took, what you
+   expected and what happened. Use fictional names and examples.
+5. **Clear preview** removes the text from this view. The clipboard and
+   any retained debug captures are separate.
+
 ## Check an assistant without sending a test request
 
 Download the integration diagnostics from **Settings → Devices & services**. For each conversation assistant, check the effective provider API format, camera inspection settings and route compatibility, shortcut creation policy, and whether the satellite repeat runtime is loaded. A `null` compatibility result means the check could not be made. These checks do not capture an image, verify access to a particular camera or satellite, or test a Request Rule override. Guest Mode and caller permissions still apply.

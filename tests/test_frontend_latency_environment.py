@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 from unittest.mock import Mock
@@ -455,10 +456,25 @@ def test_workflow_prepares_both_refs_and_reuses_current_guarded_harness():
         job["env"]["EOAI_LATENCY_ENVIRONMENT"]
         == "${{ github.workspace }}/latency-results/environment.json"
     )
-    assert (
-        'git checkout "$CURRENT_SHA" -- ci/frontend_latency'
-        in steps["Measure baseline"]["run"]
+    # The baseline must use the same environment schema as preparation. A
+    # missing package key and an explicit null are intentionally different.
+    baseline = steps["Measure baseline"]["run"].splitlines()
+    overlay = next(
+        line for line in baseline if line.startswith('git checkout "$CURRENT_SHA" -- ')
     )
+    assert set(shlex.split(overlay)[4:]) == {
+        "ci/frontend_latency",
+        "ci/enhanced_evidence.py",
+        "ci/environment_fingerprint.py",
+    }
+    checkout = baseline.index('git checkout --force "$BASELINE_SHA"')
+    measure = next(i for i, line in enumerate(baseline) if line.startswith("pytest "))
+    assert checkout < baseline.index(overlay) < measure
+    assert environment.environment_differences(
+        {"packages": {"pytest-homeassistant": None}}, {"packages": {}}
+    ) == [
+        "environment.packages.pytest-homeassistant: baseline=None, candidate='<missing>'"
+    ]
     assert (
         "steps.dependency_check.outcome == 'success'"
         in steps["Require complete exact-source frontend evidence"]["if"]

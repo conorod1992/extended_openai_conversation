@@ -1,5 +1,6 @@
 import {tokenCount, tokenBreakdown, formatUsageNumber, formatUsageTimestamp} from "./usage-format.js";
 import {readSectionCache, writeSectionCache} from "./management-cache.js";
+import {setProseDirection} from "./prose-direction.js";
 import {
   DEFAULT_USAGE_WINDOW, USAGE_WINDOW_OPTIONS, dateParts, formatUsageDate,
   localUsageDateKey, normalizeUsageWindow, usageCalendarToday, usageDaysMatchWindow, usageWindowBounds,
@@ -336,12 +337,15 @@ export function reconcileUsageSecondary(panel, key) {
   const warnings = root?.querySelector?.("[data-eoc-usage-warnings]");
   if (!warnings) return false;
   warnings.innerHTML = usageWarnings(panel, panel._result || {});
+  setProseDirection(warnings);
   if (key === "runs") {
     const diagnostics = root.querySelector("[data-eoc-usage-diagnostics]");
     const rows = root.querySelector("[data-eoc-usage-runs]");
     if (!diagnostics || !rows) return false;
     diagnostics.innerHTML = renderUsageDiagnostics(panel, panel._result || {});
     rows.innerHTML = usageRecentRows(panel, panel._result || {});
+    setProseDirection(diagnostics);
+    setProseDirection(rows);
   }
   bindUsageDiagnostics(panel);
   return true;
@@ -459,6 +463,7 @@ export function bindUsageDiagnostics(panel) {
       const requests = response?.requests || [];
       const nextOffset = response?.next_offset ?? offset + requests.length;
       body.innerHTML = `${requests.length ? `<p id="usage-request-range" role="status">Requests ${offset + 1}–${offset + requests.length}</p>` : ""}${renderRequestDetails(panel, requests, offset, !runId)}<div class="dialog-actions"><button type="button" class="secondary" id="usage-request-previous" ${previous.length ? "" : "disabled"}>Previous</button><button type="button" class="secondary" id="usage-request-next" ${response?.has_more && nextOffset > offset ? "" : "disabled"}>Next</button></div>`;
+      setProseDirection(body);
       body.querySelector("#usage-request-previous").onclick = () => { void loadRequests(runId, previous.at(-1), previous.slice(0,-1)); };
       body.querySelector("#usage-request-next").onclick = () => {
         // Older backends only accept offset. Send anchors when advertised.

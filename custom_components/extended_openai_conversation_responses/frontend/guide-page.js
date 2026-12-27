@@ -14,8 +14,6 @@ export async function ensureGuideModule() {
   return loadPromise;
 }
 
-if (typeof document === "undefined") await ensureGuideModule();
-
 function queueRender(panel) {
   void ensureGuideModule()
     .then(() => panel._render?.())

@@ -401,14 +401,17 @@ def test_environment_records_key_versions_and_ha_commit_without_installation_url
         "httpx",
         "aiohttp",
         "pytest-homeassistant-custom-component",
+        "pytest-homeassistant",
+        "pytest-home-assistant",
     }
     assert "PRIVATE-INSTALLATION-URL" not in json.dumps(identity)
     ordered = {key: identity[key] for key in reversed(identity)}
     assert evidence.environment_fingerprint(
         identity
     ) == evidence.environment_fingerprint(ordered)
-    changed = deepcopy(identity)
-    changed["packages"]["openai"] = "another-sdk"
-    assert evidence.environment_fingerprint(
-        identity
-    ) != evidence.environment_fingerprint(changed)
+    for package in identity["packages"]:
+        changed = deepcopy(identity)
+        changed["packages"][package] = "another-version"
+        assert evidence.environment_fingerprint(
+            identity
+        ) != evidence.environment_fingerprint(changed)

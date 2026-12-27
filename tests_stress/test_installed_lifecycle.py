@@ -11,7 +11,7 @@ import subprocess
 import sys
 from unittest.mock import AsyncMock, patch
 
-from tests_real_ha.process_harness import ensure_staged_custom_components_package
+from tests_real_ha.process_harness import isolated_ha_configuration, ensure_staged_custom_components_package
 from tests_real_ha.test_packaged_process_restart import (
     DOMAIN,
     _assert_packaged_module,
@@ -93,6 +93,8 @@ async def _installed_cycle(config_dir: Path, cycle: int) -> None:
 
 
 def test_clean_installed_payload_repeated_removal_and_reinstall(
+    socket_enabled: object,
+    unused_tcp_port: int,
     tmp_path: Path, stress_trace: list[dict]
 ) -> None:
     """Each cycle uses a new HA process and only the delivered component tree."""
@@ -102,7 +104,7 @@ def test_clean_installed_payload_repeated_removal_and_reinstall(
     destination = config_dir / "custom_components" / DOMAIN
     destination.parent.mkdir(parents=True)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Installed Lifecycle\nrecorder:\n",
+        isolated_ha_configuration("Installed Lifecycle", unused_tcp_port, recorder=True),
         encoding="utf-8",
     )
 

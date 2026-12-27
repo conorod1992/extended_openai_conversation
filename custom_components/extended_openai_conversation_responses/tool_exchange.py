@@ -32,6 +32,7 @@ from .composite_scheduling import (
 )
 from .context import replace_chat_log_content
 from .delayed_tools import _delay_as_timedelta
+from .effect_summary import native_action_summary
 from .exceptions import (
     EffectOutcomeUnknown,
     EffectReplayBlocked,
@@ -501,26 +502,7 @@ def _native_dispatch_outcome(
     ledger = getattr(entity, "_execution_effect_receipts", None)
     if not isinstance(ledger, Mapping):
         return None
-    receipts = ledger.get(id(call), ())
-    completed = set()
-    uncertain = set()
-    for receipt in receipts:
-        if receipt.kind != "ha_service":
-            continue
-        index = receipt.child_path[0] + 1 if receipt.child_path else 1
-        if receipt.outcome == "completed":
-            completed.add(index)
-        elif receipt.outcome == "uncertain":
-            uncertain.add(index)
-    if not completed and not uncertain:
-        return None
-    return {
-        "effect_outcome": "uncertain"
-        if uncertain
-        else ("completed" if len(completed) == len(plan.actions) else "partial"),
-        "completed_actions": sorted(completed),
-        "uncertain_actions": sorted(uncertain),
-    }
+    return native_action_summary(ledger.get(id(call), ()), plan)
 
 
 def _call_access(

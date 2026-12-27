@@ -27,7 +27,7 @@ async function changeControl(panel, key) {
   const state = await control.evaluate(element => ({
     tag:element.tagName.toLowerCase(), type:element.type, disabled:element.disabled,
     dataType:element.dataset.type, checked:element.checked,
-    min:element.min, max:element.max, value:element.value,
+    min:element.dataset.min ?? element.min, max:element.dataset.max ?? element.max, value:element.value,
     options:element.tagName === "SELECT" ? [...element.options].filter(option => !option.disabled).map(option => option.value) : [],
   }));
   if (state.disabled) return null;
@@ -40,9 +40,9 @@ async function changeControl(panel, key) {
     if (next === undefined) return null;
     edited = next;
     await control.selectOption(next);
-  } else if (state.type === "number" || state.type === "range") {
+  } else if (state.dataType === "number" || state.type === "range") {
     const min = state.min === "" ? null : Number(state.min), max = state.max === "" ? null : Number(state.max);
-    if (state.type === "number") {
+    if (state.dataType === "number") {
       await control.fill("");
       await control.dispatchEvent("change");
     }
@@ -55,7 +55,7 @@ async function changeControl(panel, key) {
       expect(await control.evaluate(element => element.validity.valid), `${key} maximum should be accepted`).toBe(true);
     }
     const current = Number(state.value || 0);
-    const target = min !== null && current !== min ? min : max !== null && current !== max ? max : current + 1;
+    const target = ["temperature", "top_p"].includes(key) ? current === 0.6 ? 0.5 : 0.6 : min !== null && current !== min ? min : max !== null && current !== max ? max : current + 1;
     edited = String(target);
     await control.fill(String(target));
     await control.dispatchEvent("change");

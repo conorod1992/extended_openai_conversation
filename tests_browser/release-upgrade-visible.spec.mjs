@@ -27,8 +27,8 @@ test("migrated release settings render, save, and reload through the candidate U
 
   await title.fill(savedTitle);
   const advanced = panel.getByText("Advanced request settings", {exact: true});
-  const limit = panel.getByRole("spinbutton", {name: "Model reply limit (seconds)"});
-  const satellite = panel.getByRole("spinbutton", {name: "Satellite reply limit (seconds)"});
+  const limit = panel.getByRole("textbox", {name: "Model reply limit (seconds)"});
+  const satellite = panel.getByRole("textbox", {name: "Satellite reply limit (seconds)"});
   await advanced.click();
   await limit.fill("214");
   await satellite.fill("49");

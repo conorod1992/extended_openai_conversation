@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import partial
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +23,6 @@ from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
     entity_registry as er,
-    service as service_helpers,
     target as target_helpers,
 )
 
@@ -39,7 +37,13 @@ from .ha_permissions import (
 from .ha_service_compat import (
     _entity_dispatcher,
     _generic_power,
+    entity_service_registration,
+    is_entity_service_dispatcher,
+    is_power_dispatch,
+    power_delegates,
     prepare_service_dispatch,
+    registered_service_target,
+    same_power_delegates,
 )
 from .indirect_targets import validate_indirect_targets
 from .operational_errors import log_handled_failure
@@ -151,6 +155,7 @@ def _action_target_guard(
     entity_ids = resolve_action_entity_ids(hass, domain, service, data, target)
     target_identity = _target_identity(hass, entity_ids)
     service_identity = _service_identity(hass, domain, service)
+    delegates = power_delegates(hass, domain, service, entity_ids)
     revalidator = _ACTIVE_ACTION_TARGET_REVALIDATOR.get()
 
     def recheck() -> None:
@@ -164,6 +169,7 @@ def _action_target_guard(
                 queue_admission=queue_admission,
             )
             or _service_identity(hass, domain, service) is not service_identity
+            or not same_power_delegates(hass, service, delegates)
         ):
             raise ActionAuthorizationError(
                 "Home Assistant target changed while authorization was in progress; "
@@ -208,7 +214,11 @@ async def async_dispatch_ha_service(
             # preparation can wait again after the original authorization.
             recheck = None
             targets = None
-            if revalidator is not None or recheck_rule is not None:
+            if (
+                revalidator is not None
+                or recheck_rule is not None
+                or is_power_dispatch(domain, service)
+            ):
                 targets, recheck = _action_target_guard(
                     hass, domain, service, kwargs["service_data"], kwargs.get("target")
                 )
@@ -575,6 +585,23 @@ def resolve_action_entity_ids(
     participating = service_target_entity_ids(
         hass, domain, service, selected, participants=participants, explicit=explicit
     )
+    if participating != selected and is_power_dispatch(domain.lower(), service.lower()):
+        # Core rewrites entity_id for each delegate, but leaves area, device,
+        # floor and label selections intact. A custom service can still resolve
+        # those selectors outside its own domain. Do not grant that wider scope
+        # based on permission for its rewritten list of entity IDs alone.
+        forwarded = {
+            key: value
+            for key, value in {**(data or {}), **(target or {})}.items()
+            if key in _TARGET_KEYS and key != ATTR_ENTITY_ID
+        }
+        if forwarded and any(
+            handler is not None and not is_entity_service_dispatcher(handler.job.target)
+            for _, handler in power_delegates(
+                hass, domain.lower(), service.lower(), selected
+            )
+        ):
+            participating |= _resolve_target_entity_ids(hass, forwarded, None)
     # Explicit invalid IDs remain visible to the authorization/validation layer.
     return participating | {
         entity_id
@@ -611,9 +638,9 @@ def _resolve_action_targets(
         return _resolve_target_entity_ids(hass, data, target), explicit
 
     domain, service = domain.lower(), service.lower()
-    handler = _registered_service_target(hass, domain, service)
+    handler = registered_service_target(hass, domain, service)
     generic = _generic_power(handler, domain, service)
-    if not generic and not _is_entity_service_dispatcher(handler):
+    if not generic and not is_entity_service_dispatcher(handler):
         # An opaque handler can interpret an "exclude" field as ordinary data.
         return _resolve_target_entity_ids(hass, data, target), explicit
 
@@ -633,7 +660,7 @@ def _resolve_action_targets(
     selected = set(referenced.referenced | referenced.indirectly_referenced)
     if generic and any(
         hass.services.has_service(entity_domain, service)
-        and _entity_dispatcher(_registered_service_target(hass, entity_domain, service))
+        and _entity_dispatcher(registered_service_target(hass, entity_domain, service))
         is None
         for entity_domain in {item.partition(".")[0] for item in selected}
         if entity_domain != "homeassistant"
@@ -737,53 +764,14 @@ def _action_supports_previous_state(domain: str, service: str) -> bool:
     return domain != "automation" or service in _AUTOMATION_STATE_SERVICES
 
 
-def _registered_service_target(hass: HomeAssistant, domain: str, service: str) -> Any:
-    services_for_domain = getattr(
-        getattr(hass, "services", None), "async_services_for_domain", None
-    )
-    registered = (
-        services_for_domain(domain).get(service) if services_for_domain else None
-    )
-    return registered.job.target if registered is not None else None
-
-
-def _is_entity_service_dispatcher(handler: Any) -> bool:
-    return isinstance(handler, partial) and handler.func in (
-        service_helpers.entity_service_call,
-        getattr(service_helpers, "batched_entity_service_call", None),
-    )
-
-
-def _registered_entity_service(
-    hass: HomeAssistant, domain: str, service: str
-) -> tuple[partial[object], Mapping[str, Any]] | None:
-    """Read known HA entity-service registrations across Core versions."""
-    domain, service = domain.lower(), service.lower()
-    target = _registered_service_target(hass, domain, service)
-    if not _is_entity_service_dispatcher(target) or len(target.args) < 2:
-        return None
-    entities = target.args[1]
-    if callable(entities):
-        entities = entities()
-    # Older HA dispatch helpers receive the component's entity platforms.
-    if isinstance(entities, (list, tuple)):
-        entities = {
-            entity_id: entity
-            for platform in entities
-            for entity_id, entity in platform.entities.items()
-        }
-    return (target, entities) if isinstance(entities, Mapping) else None
-
-
 def _service_participants(
     hass: HomeAssistant, domain: str, service: str, selected: set[str]
 ) -> set[str] | None:
     """Retain unknown/custom service semantics; identify known entity members."""
-    registration = _registered_entity_service(hass, domain, service)
+    registration = entity_service_registration(hass, domain, service)
     if registration is None:
         return None
-    _, entities = registration
-    return selected & entities.keys()
+    return selected & registration.entities.keys()
 
 
 def _filter_service_features(
@@ -794,14 +782,12 @@ def _filter_service_features(
     explicit: set[str],
 ) -> set[str]:
     """Match HA's indirect availability/feature filtering; validate explicit IDs."""
-    registration = _registered_entity_service(hass, domain, service)
+    registration = entity_service_registration(hass, domain, service)
     if registration is None:
         return selected
-    target, entities = registration
-    required = target.keywords.get(
-        "required_features", target.args[4] if len(target.args) > 4 else None
-    )
-    classes = target.keywords.get("entity_device_classes")
+    entities = registration.entities
+    required = registration.required_features
+    classes = registration.device_classes
     require_available = action_requires_available_entities(domain, service)
     return {
         entity_id
@@ -832,10 +818,10 @@ def explicit_service_refusal_entity_ids(
     Unavailable entities are skipped before feature validation, even when named
     explicitly. Keep those out so an executed partial call still matches a retry.
     """
-    registration = _registered_entity_service(hass, domain, service)
+    registration = entity_service_registration(hass, domain, service)
     if registration is None:
         return set()
-    _, entities = registration
+    entities = registration.entities
     available = {
         item
         for item in explicit
@@ -883,7 +869,13 @@ def service_target_entity_ids(
             hass, entity_domain, service, selected_candidates, explicit
         )
 
-    if domain == "homeassistant" and service in {"turn_on", "turn_off", "toggle"}:
+    if is_power_dispatch(domain, service):
+        # A wrapper can observe or act on every positive selector, even when
+        # its name matches Core or a selected domain has no power service.
+        if not _generic_power(
+            registered_service_target(hass, domain, service), domain, service
+        ):
+            return selected
         result: set[str] = set()
         by_domain: dict[str, set[str]] = {}
         for entity_id in sorted(selected):
