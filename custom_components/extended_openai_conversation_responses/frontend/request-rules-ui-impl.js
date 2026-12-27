@@ -459,37 +459,37 @@ function showRuleConditions(panel, visible = true, focus = false) {
   }
 }
 
+function createRuleSelectors(panel, state, q) {
+  state.actionSelector=createRequestRuleActionSelector(panel,q("#rule-action-sequence-host"));
+  state.conditionSelector=createRequestRuleConditionSelector(panel,q("#rule-condition-host"));
+}
+
 export function bindRequestRuleEditor(panel) {
   const root=panel.shadowRoot, dialog=ensureDialog(panel), state=editorState(panel);
   if(state.dialog===dialog)return dialog;
   state.dialog=dialog;
   const q=(selector)=>root.querySelector(selector);
-  state.actionSelector=createRequestRuleActionSelector(panel,q("#rule-action-sequence-host"));
-  state.conditionSelector=createRequestRuleConditionSelector(panel,q("#rule-condition-host"));
+  createRuleSelectors(panel, state, q);
   q("#rule-add-conditions").addEventListener("click", () => showRuleConditions(panel, true, true));
   q("#rule-form").addEventListener("invalid", (event) => {
     if (q("#rule-conditions-body").contains(event.target)) showRuleConditions(panel);
   }, true);
-  q("#rule-action-type")?.addEventListener("change",()=>refreshEditor(panel));
-  q("#rule-match")?.addEventListener("change",()=>refreshEditor(panel));
-  q("#rule-local-continue-to-ai")?.addEventListener("change",()=>refreshEditor(panel));
+  for (const id of ["action-type", "match", "local-continue-to-ai", "ai-input-mode", "ai-input-capture", "reset", "matching-behavior"]) {
+    q("#rule-" + id)?.addEventListener("change", () => refreshEditor(panel));
+  }
   const routingModelChanged = () => {
     editorState(panel).retainSavedRoutingEffort = false;
     refreshEditor(panel);
   };
   q("#rule-model")?.addEventListener("input",routingModelChanged);
   q("#rule-azure-model")?.addEventListener("input",routingModelChanged);
-  q("#rule-ai-input-mode")?.addEventListener("change",()=>refreshEditor(panel));
-  q("#rule-ai-input-capture")?.addEventListener("change",()=>refreshEditor(panel));
   q("#rule-reasoning")?.addEventListener("change",()=>syncRequestRuleRoutingControls(root));
-  q("#rule-reset")?.addEventListener("change",()=>refreshEditor(panel));
   root.querySelectorAll(".pattern-helper").forEach((button)=>button.addEventListener("click",()=>{
     const textarea=q("#rule-phrases");
     const result=applySentencePatternHelper(textarea.value,textarea.selectionStart,textarea.selectionEnd,button.dataset.patternHelper);
     textarea.value=result.value;textarea.focus();textarea.setSelectionRange(result.selectionStart,result.selectionEnd);refreshEditor(panel);
   }));
   q("#rule-phrases")?.addEventListener("input",()=>refreshEditor(panel));
-  q("#rule-matching-behavior")?.addEventListener("change",()=>refreshEditor(panel));
   root.querySelectorAll(".rule-close").forEach((button)=>button.addEventListener("click",()=>dialog.close()));
   q("#rule-form")?.addEventListener("submit",async(event)=>{
     event.preventDefault();
@@ -613,8 +613,7 @@ export function openRequestRuleEditor(panel,id=null) {
   panel._setSaving(q("#rule-save"),false);
   // Native YAML children retain their own draft and mode. Each opening owns
   // fresh selectors, so Cancel cannot leak an unsaved child draft into saved data.
-  state.actionSelector=createRequestRuleActionSelector(panel,q("#rule-action-sequence-host"));
-  state.conditionSelector=createRequestRuleConditionSelector(panel,q("#rule-condition-host"));
+  createRuleSelectors(panel, state, q);
   void ensureRequestRuleTranslations(panel);
   state.revision=panel._result?.revision;
   const rule=(panel._result?.rules||[]).find((item)=>item.id===id);

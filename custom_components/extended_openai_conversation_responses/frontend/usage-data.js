@@ -34,13 +34,14 @@ async function readUsagePages(
     const response = await callPage(cursor, endDate);
     if (!Array.isArray(response?.days)) throw new Error("Daily usage history is unavailable.");
     const current = response.days;
-    if (page === 0) generation = response.accounting_generation;
-    else if (response.accounting_generation !== generation) return null;
-    // Only the first page covers the whole requested range.
-    if (page === 0) localRunSummary = response?.local_run_summary;
+    if (page === 0) {
+      generation = response.accounting_generation;
+      // Only the first page covers the whole requested range.
+      localRunSummary = response.local_run_summary;
+    } else if (response.accounting_generation !== generation) return null;
     rows.push(...current);
-    storageWarning ||= response?.storage_warning;
-    if (response?.has_more === false || (response?.has_more == null && current.length < pageSize)) {
+    storageWarning ||= response.storage_warning;
+    if (response.has_more === false || (response.has_more == null && current.length < pageSize)) {
       return {
         days: rows,
         ...(localRunSummary ? {local_run_summary: localRunSummary} : {}),
@@ -66,19 +67,12 @@ export async function loadUsageWindow(
   const identity = usageAgentIdentity(panel);
   const provenance = usageWindowProvenance(panel, window, today);
   const {requested_window: id, start_date: startDate, end_date: endDate} = provenance;
-  const pending = id === "all"
-    ? loadAllUsageDays((pageStart, pageEnd) => panel._call("usage", "daily", {
-        ...identity,
-        start_date: pageStart,
-        end_date: pageEnd,
-      }), {startDate, endDate})
-    : panel._call("usage", "daily", {
-        ...identity,
-        start_date: startDate,
-        end_date: endDate,
-      });
-
-  const response = await pending;
+  const read = (start_date, end_date) => panel._call("usage", "daily", {
+    ...identity, start_date, end_date,
+  });
+  const response = await (id === "all"
+    ? loadAllUsageDays(read, {startDate, endDate})
+    : read(startDate, endDate));
   return {
     ...response,
     requested_window: id,
