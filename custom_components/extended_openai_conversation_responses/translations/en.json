@@ -549,7 +549,7 @@
                 },
                 "model": {
                     "name": "Model",
-                    "description": "Omit to use gpt-6-luna on native OpenAI or gpt-4.1-mini on other connections. Azure accepts a deployment name.",
+                    "description": "Omit to use gpt-6-luna on native OpenAI or gpt-4.1-mini on other connections. EOAI trims surrounding whitespace and rejects blank values. For Azure, enter the deployment name.",
                     "example": "gpt-6-luna"
                 },
                 "api_mode": {
@@ -694,7 +694,7 @@
     },
     "retired_model": {
             "title": "Retired model choices for an Extended OpenAI assistant",
-            "description": "OpenAI rejected **{model}** for **{assistant}** after the scheduled shutdown date (**{shutdown_at}**). For a conversation assistant, check Assistant → Basics and model overrides in Request Rules. For an AI Task agent, choose Reconfigure on that agent in Home Assistant."
+            "description": "OpenAI rejected **{model}** for **{assistant}** after the scheduled shutdown date (**{shutdown_at}**). For a conversation assistant, check Assistant → Model & provider and model overrides in Request Rules. For an AI Task agent, choose Reconfigure on that agent in Home Assistant."
         }
     }
 }

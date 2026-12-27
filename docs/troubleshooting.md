@@ -53,14 +53,14 @@ The action may have run before the assistant lost the provider's reply.
   limit**, check the provider account's balance and project spending limit.
 - **Model unavailable** — Check the model or Azure deployment name and your
   account's access. If Home Assistant reports a retired model, change it in
-  **Assistant → Basics** or use **Reconfigure** on the AI Task agent.
+  **Assistant → Model & provider** or use **Reconfigure** on the AI Task agent.
   If a Request Rule selected the model, update that rule's override.
 
 ## A model works in Chat Completions but not Responses
 
 Your provider or selected model may not implement a compatible `/v1/responses` endpoint.
 
-In **Assistant → Basics → Advanced request settings**, set **Provider API format** to **Chat Completions** and test again. For an unknown text-only model, see [Compatibility](reference/compatibility.md#model-ids-and-api-selection) for the other settings to check.
+In **Assistant → Model & provider**, set **Provider API format** to **Chat Completions** and test again. For an unknown text-only model, see [Compatibility](reference/compatibility.md#model-ids-and-api-selection) for the other settings to check.
 
 For direct OpenAI, confirm the selected model supports the feature you are trying to use. For custom providers, consult the provider's API documentation rather than assuming that “OpenAI-compatible” includes Responses.
 
@@ -79,7 +79,7 @@ It is not available through Chat Completions, third-party endpoints or proxies, 
 
 ## Voice follow-ups do not happen
 
-Check **Assistant → Basics → Listen for a follow-up** and the voice client.
+Check **Assistant → Spoken response → Listen for a follow-up** and the voice client.
 
 Set the mode temporarily to **Always**:
 
@@ -253,9 +253,9 @@ When reporting an issue, include the smallest relevant log excerpt and redact cr
 
 | Log or status | Where to investigate |
 | --- | --- |
-| Provider authentication, model, or API format | Check **Chat model** in **Assistant → Basics**, and **Provider API format** under **Advanced request settings**. Use **Usage & Maintenance → Diagnostics → Run diagnostics** to test the connection. |
-| Provider response limit or rejected parameter | Review **Model parameters** and **Maximum response length** for the effective model. |
+| Provider authentication, model, or API format | Check **Chat model** and **Provider API format** in **Assistant → Model & provider**. Use **Usage & Maintenance → Diagnostics → Run diagnostics** to test the connection. |
+| Provider response limit or rejected parameter | Check **Maximum response length (tokens)** in **Assistant → General**. Review the model parameters in **Assistant → Model & provider**. |
 | Function Tool or Request Rule failure | Open its editor. Check the Home Assistant trace and verify the actual outcome before repeating an action that may have taken effect. |
-| Speech regex worker or replacement failure | Use **Preview spoken text** in **Assistant → Speech**. If a custom replacement fails, speech uses the text from before custom replacements. |
+| Speech regex worker or replacement failure | Use **Preview spoken text** in **Assistant → Spoken response**. If a custom replacement fails, speech uses the text from before custom replacements. |
 | Store needs repair or restore recovery is pending | Preserve the files and consult [Backup & Restore](features/backup-restore.md). Restart Home Assistant if the warning says it can resume a saved transaction. |
 | Scheduled Action abandoned | Check the assistant, Function Tool and due time in the warning before rescheduling. |

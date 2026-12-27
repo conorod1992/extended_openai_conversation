@@ -64,7 +64,7 @@ query_image:
         config_entry:
           integration: extended_openai_conversation_responses
     model:
-      description: Omit to use gpt-6-luna on native OpenAI or gpt-4.1-mini on other connections. Azure accepts a deployment name.
+      description: Omit to use gpt-6-luna on native OpenAI or gpt-4.1-mini on other connections. EOAI trims surrounding whitespace and rejects blank values. For Azure, enter the deployment name.
       example: gpt-6-luna
       selector:
         text:

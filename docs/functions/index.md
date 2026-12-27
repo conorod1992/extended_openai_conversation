@@ -80,7 +80,7 @@ runs the calls one at a time in the order requested. It sends the results
 together in the next model request. This applies to built-in retrieval tools,
 custom Function Tools, and tools supplied by Home Assistant.
 
-**Assistant → Basics → Advanced request settings → Tool-call limit per request** limits executable tool calls during one conversation turn. The allowance resets on the next turn. A Function Group load has its own bound and does not use this allowance; reading a Skill file does.
+**Assistant → General → Advanced request settings → Tool-call limit per request** limits executable tool calls during one conversation turn. The allowance resets on the next turn. A Function Group load has its own bound and does not use this allowance; reading a Skill file does.
 
 Chat Completions requests to OpenAI and Azure OpenAI can advertise up to 128 Function Tools, including built-in tools. Other OpenAI-compatible endpoints enforce their own limits. Function Groups can keep larger catalogues available on demand when the tools loaded for any one request fit within the endpoint's limit.
 

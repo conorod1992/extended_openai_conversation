@@ -39,7 +39,7 @@ installation](#side-by-side-installation).
    search & Skills** and **Home Assistant & local handling**. Home Assistant's
    native integration screen still manages the provider connection, assistant
    lifecycle and AI Task options.
-3. Review **Assistant → Basics** and **Prompt & context**. Saved model
+3. Review **Assistant → Model & provider** and **Prompt & context**. Saved model
    choices and custom prompts carry over. Exact historical stock prompts
    adopt the current default. Agents predating the separate date/time and
    exposed-device controls keep those blocks off on migration. Check custom
@@ -70,7 +70,7 @@ reasoning choices carry over.
 If neither applicable model fits, the assistant keeps its inherited
 `gpt-5-mini`. Choose a compatible current model before its **11 December
 2026** retirement. For Conversation, check **Run diagnostics** and select
-the replacement in **Assistant → Basics**. For AI Task, check the
+the replacement in **Assistant → Model & provider**. For AI Task, check the
 integration diagnostics and open the task’s **Reconfigure** flow in
 **Settings → Devices & services**.
 

@@ -7,7 +7,7 @@ Home Assistant's native integration flow focuses on the provider connection: API
 
 Configure conversation-agent behaviour from **Extended OpenAI** in the sidebar:
 
-- **Assistant** contains Basics, Model & responses, Conversation, Prompt & context, Voice & identity, and Speech.
+- **Assistant** contains General, Model & provider, Conversation, Prompt & context, Voice & identity, and Spoken response.
 - **Capabilities** contains Home Assistant & local handling, Web search & Skills, Request Rules, [Scheduled Actions](features/delayed-function-tools.md#review-and-cancel-pending-actions), Functions/Groups, Quiet Hours, and Guest Mode.
 - **Data & Memory** contains Memory settings, Memories, Knowledge Library, and Conversation history. **Usage & Maintenance** contains Usage, Request debugging, Backup & Restore, Diagnostics, and Usage data retention.
 - **Guide** provides searchable, concise orientation and links back into the relevant management subsection. The global settings search navigates directly to settings across sections.
@@ -78,14 +78,14 @@ Conversation-agent settings are available in the **Extended OpenAI** sidebar pan
 | **Include current date & time** | On for new agents | Adds Home Assistant-local date/time as volatile integration context. |
 | **Include exposed devices** | On for new agents | Adds compact exposed entity names, states, and genuine aliases as volatile integration context. |
 | **Chat model** | `gpt-6.1-terra` for new direct OpenAI assistants | Model or Azure deployment name sent to the configured provider. Compatible endpoints and Azure retain their existing setup defaults. |
-| **Provider API format** | Auto | Chooses Chat Completions or Responses; under Basics → Advanced request settings. |
-| **Listen for a follow-up** | HA Default | Controls immediate voice follow-ups. |
+| **Provider API format** | Auto | Choose Chat Completions or Responses under **Assistant → Model & provider**. |
+| **Listen for a follow-up** | HA Default | Controls immediate voice follow-ups under **Assistant → Spoken response**. |
 | **Web search** | Off | Enables OpenAI hosted Web Search when supported. |
 | **Web search detail** | Low | Controls Web Search retrieval breadth. |
 | **Long-term memory** | Off | Enables Manual or Automatic persistent memory. |
 | **Allow the assistant to use Knowledge** | Off | Enables on-demand model search and retrieval of maintained per-agent Knowledge sources. |
 | **Automatically include memories** | 3 | Maximum memories selected using the effective AI input of the first eligible model-handled turn and reused for that conversation. |
-| **Maximum response length (tokens)** | 500 | Limits output tokens per provider call, including reasoning tokens where the provider counts them against output. A turn that uses tools can make several calls. |
+| **Maximum response length (tokens)** | 500 | Set the output token limit per provider call in **Assistant → General**. This includes reasoning tokens where the provider counts them against output. A turn that uses tools can make several calls. |
 | **Tool-call limit per request** | 10 | Limits model-requested Function Tool executions within one turn; resets for the next turn. |
 | **Skills** | None on initial setup; available Skills selected when adding an agent | Lists installed instruction sets the agent may load, one installed directory name per line. |
 | **Functions** | Included Home Assistant tools | Defines tools available to the model. |
@@ -214,7 +214,7 @@ See [Custom functions](functions/index.md) and [Function groups](features/functi
 
 ## Advanced options
 
-Model parameters live under **Assistant → Model & responses**. The catalogue determines the available values; unsupported controls may remain visible but disabled. **Advanced request settings** under Basics contains provider format, Azure underlying model, tool-call limit and safe tool-error recovery.
+Open **Assistant → Model & provider** to choose the chat model, provider API format, Azure underlying model and model parameters. The catalogue determines the available values. Unsupported controls may remain visible but disabled. Under **Assistant → General → Advanced request settings**, you can set the tool-call limit and enable safe tool-error recovery.
 
 ### Temperature and Top P
 
@@ -252,7 +252,7 @@ See [AI Task](features/ai-task.md).
 
 ## Refreshing model data
 
-Model capability metadata can be refreshed independently of the integration. Under **Assistant → Model & responses → Model parameters**, choose **Check for updates**, then review and explicitly **Apply vN update** if available. **Recovery options → Restore bundled data** returns to bundled capabilities without resetting the automatic check cadence. See [Model data catalogue](features/model-data.md) for the update, fallback, and storage details.
+Model capability metadata can be refreshed independently of the integration. Under **Assistant → Model & provider**, choose **Check for updates**, then review and explicitly **Apply vN update** if available. **Recovery options → Restore bundled data** returns to bundled capabilities without resetting the automatic check cadence. See [Model data catalogue](features/model-data.md) for the update, fallback, and storage details.
 
 
 ### Agent diagnostics for text-only configurations

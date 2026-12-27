@@ -70,7 +70,7 @@ After Home Assistant restarts:
 For an Azure API Management unified model endpoint on `azure-api.net` ending in `/llm/v1`, choose **OpenAI**, use that gateway URL under advanced provider settings, and select **Chat Completions** and the gateway's model alias in the assistant. If using an API Management subscription key as the API key, enable bearer subscription-key recognition on the gateway. [Microsoft's unified model setup](https://learn.microsoft.com/en-us/azure/api-management/unified-model-api#call-the-api-from-a-client-application) describes this setting.
 
 For aliases EOAI does not recognize, such as `gpt` or `claude-sonnet`, configure
-the assistant for text-only use. In **Assistant → Basics → Advanced request
+the assistant for text-only use. In **Assistant → General → Advanced request
 settings**, set **Tool-call limit per request** to `0`. Leave **Conditional**
 voice follow-ups off and do not select Skills or enable Web Search for that
 assistant. A positive tool-call limit requires recognized tool support even

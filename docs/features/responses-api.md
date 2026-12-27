@@ -4,7 +4,7 @@ The integration supports both OpenAI's Chat Completions API and the newer Respon
 
 ## Which mode should I use?
 
-For most users, leave **Provider API format** (API mode) set to **Auto** under **Assistant → Basics → Advanced request settings**.
+For most users, leave **Provider API format** (API mode) set to **Auto** under **Assistant → Model & provider**.
 
 - **Auto** selects an endpoint from the active catalogue using the exact model, reasoning setting and required tools. A new PDF attachment requires Responses. A PDF retained from an earlier turn keeps using Responses when the file fits the replay limits and the current settings support that endpoint.
 - **Chat Completions** selects `/v1/chat/completions`.
@@ -39,7 +39,7 @@ Many providers implement `/v1/chat/completions` without implementing the Respons
 
 Azure/provider support varies by endpoint and deployment. OpenAI-hosted Web Search in this integration is specifically limited to direct OpenAI Responses usage.
 
-For Azure, **Chat model** is the deployment name. If it differs from the underlying model ID, set **Azure underlying model** under Advanced request settings so capability checks use the actual model while requests continue using your deployment name.
+For Azure, **Chat model** is the deployment name. If it differs from the underlying model ID, set **Azure underlying model** under **Assistant → Model & provider** so capability checks use the actual model while requests continue using your deployment name.
 
 See [Compatibility](../reference/compatibility.md) for a concise capability matrix.
 
@@ -51,8 +51,8 @@ With both API formats, a model response can request several Function Tools at on
 
 ## Reasoning effort
 
-Under **Assistant → Model & responses**, reasoning choices depend on the exact model and API. Supported values can include **None**, **Minimal**, **Low**, **Medium**, **High**, **Xhigh**, or **Max**. Some models permit tool calling or sampling controls only with particular reasoning settings.
+Under **Assistant → Model & provider**, reasoning choices depend on the exact model and API. Supported values can include **None**, **Minimal**, **Low**, **Medium**, **High**, **Xhigh**, or **Max**. Some models permit tool calling or sampling controls only with particular reasoning settings.
 
 Reasoning effort is not a general quality slider. Higher settings can be useful for difficult planning or reasoning tasks, but they can also increase response time and token use.
 
-Reasoning tokens may count against the model's output limit. If a reasoning model repeatedly ends without a useful answer, review **Maximum response length (tokens)** as well as its effort setting.
+Reasoning tokens may count against the model's output limit. If a reasoning model repeatedly ends without a useful answer, check **Maximum response length (tokens)** in **Assistant → General** and **Reasoning effort** in **Assistant → Model & provider**.

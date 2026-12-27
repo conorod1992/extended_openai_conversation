@@ -49,18 +49,18 @@ If the assistant cannot see an entity, confirm that it is exposed to Assist and 
 
 ## Choose a model and API mode
 
-As a Home Assistant administrator, open **Extended OpenAI** from the sidebar, select your conversation agent, and open **Assistant → Basics**. The conversation agent's native Home Assistant configuration screen points to this panel.
+As a Home Assistant administrator, open **Extended OpenAI** from the sidebar and select your conversation agent. The conversation agent's native Home Assistant configuration screen points to this panel.
 
-For a first setup, it is usually best to:
+For your first conversation, start with these settings.
 
-- choose the model you want to use
-- leave **Provider API format** on **Auto** under **Advanced request settings**
-- leave memory and Web search off until basic conversations work
-- keep the included Functions configuration unless you intentionally want to customize tools
+- In **Assistant → Model & provider**, choose a **Chat model** you can access and leave **Provider API format** on **Auto**.
+- In **Assistant → General**, check **Maximum response length (tokens)**.
+- Leave memory and Web search off until basic conversations work.
+- Keep the included Functions configuration unless you want to customize tools.
 
 Once the basic agent works, enable additional features one at a time.
 
-Press **Save** to apply settings. Moving between settings sections preserves the draft, but changes do not affect requests until saved. Use **Assistant → Model & responses** for supported reasoning and sampling controls; use **Capabilities → Web search & Skills** and **Data & Memory → Memory settings** for optional features.
+Press **Save** to apply settings. Moving between settings sections preserves the draft, but changes do not affect requests until saved. Use **Assistant → Model & provider** for supported reasoning and sampling controls; use **Capabilities → Web search & Skills** and **Data & Memory → Memory settings** for optional features.
 
 ## Optional: enable Web Search
 
@@ -86,7 +86,7 @@ See [Persistent memory](../features/persistent-memory.md) for storage, privacy, 
 
 ## Optional: configure voice follow-ups
 
-The **Listen for a follow-up** option in **Assistant → Basics** controls whether a compatible voice client listens for an immediate reply after the assistant responds.
+The **Listen for a follow-up** option in **Assistant → Spoken response** controls whether a compatible voice client listens for an immediate reply after the assistant responds.
 
 - **HA Default** preserves Home Assistant behavior.
 - **Always** requests a follow-up after successful responses, except Home Assistant's recognised never-mind command.

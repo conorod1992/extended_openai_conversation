@@ -394,8 +394,13 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                 else provider_authentication_snapshot(entry)
             )
             entry_data = getattr(entry, "data", {})
-            model = call.data.get("model")
-            if model is None:
+            if "model" in call.data:
+                model = call.data["model"].strip()
+                if not model:
+                    raise HomeAssistantError(
+                        "Model cannot be blank. Omit model to use the connection default."
+                    )
+            else:
                 model = (
                     "gpt-6-luna"
                     if is_native_openai_connection(entry_data, client=client)

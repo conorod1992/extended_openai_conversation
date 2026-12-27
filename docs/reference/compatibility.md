@@ -30,7 +30,7 @@ The integration validates requests using an exact-ID model catalogue, not model-
 
 Unknown and custom IDs are retained as entered, but use conservative capabilities: text-only Auto requests use Responses, and unknown models are not assumed to support Function Tools, Skills or hosted Web Search. For a text-only custom endpoint that implements only Chat Completions, select that format explicitly, set **Tool-call limit per request** to `0`, and turn off tool-dependent capabilities, including selected Skills and Conditional follow-ups. A positive limit requires tool support even when no custom Function Tools are configured. For tool use, confirm that both the active catalogue metadata and the provider support the exact model and request format; changing API format alone does not add tool support.
 
-For Azure, enter the deployment name as **Chat model**. When that is not a catalogued model ID, set **Azure underlying model** under **Assistant → Basics → Advanced request settings** to the actual model ID. This selects capability metadata without replacing the deployment name sent to Azure. Leave this field blank for other providers.
+For Azure, enter the deployment name as **Chat model**. When that is not a catalogued model ID, set **Azure underlying model** under **Assistant → Model & provider** to the actual model ID. This selects capability metadata without replacing the deployment name sent to Azure. Leave this field blank for other providers.
 
 Azure resource URLs ending in `/openai/v1/` use the Azure GA API. Leave **API version** blank for these URLs. For legacy Azure resource endpoints, enter a dated **API version** or omit the field if `OPENAI_API_VERSION` is set in the Home Assistant process environment.
 
@@ -66,7 +66,7 @@ Model and project availability still apply. Use the HTTPS `/v1` endpoint, with a
 
 ## Short tool-call IDs
 
-Some compatible providers have stricter tool-call identifier requirements. **Use shorter tool-call IDs** under **Assistant → Model & responses** creates 9-character IDs for those deployments.
+Some compatible providers have stricter tool-call identifier requirements. **Use shorter tool-call IDs** under **Assistant → Model & provider → Advanced provider options** creates 9-character IDs for those deployments.
 
 Leave it disabled for OpenAI unless you have a concrete compatibility reason to change it.
 

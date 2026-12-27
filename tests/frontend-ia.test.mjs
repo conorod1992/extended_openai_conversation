@@ -4,7 +4,7 @@ import {readFile} from "node:fs/promises";
 import {routeAssetPromise} from "../custom_components/extended_openai_conversation_responses/frontend/management-route.js";
 await Promise.all(["assistant/basics", "assistant/voice", "capabilities/home-assistant", "data-memory/conversations", "usage-maintenance/retention"].map((view) => routeAssetPromise(view)));
 import {NAVIGATION, routeFromPath, shouldShowGlobalSettingsSearch} from "../custom_components/extended_openai_conversation_responses/frontend/frontend-navigation.js";
-import {searchSettings} from "../custom_components/extended_openai_conversation_responses/frontend/management-settings-index.js";
+import {SETTINGS_INDEX, searchSettings} from "../custom_components/extended_openai_conversation_responses/frontend/management-settings-index.js";
 import {GUIDE_TOPICS, MEMORY_COMPARISON} from "../custom_components/extended_openai_conversation_responses/frontend/guide-content.js";
 import {renderGuide} from "../custom_components/extended_openai_conversation_responses/frontend/guide-page.js";
 import {knowledgeAvailabilityMarkup} from "../custom_components/extended_openai_conversation_responses/frontend/management-knowledge-feature.js";
@@ -22,6 +22,18 @@ assert.deepEqual(NAVIGATION.map((item) => item.id), [
 assert.deepEqual(NAVIGATION.find((item) => item.id === "assistant").sections.map((item) => item.id), [
   "basics", "model-responses", "conversation", "prompt-context", "voice", "speech",
 ]);
+// Check the guides against the visible settings pages.
+const assistant = NAVIGATION.find((item) => item.id === "assistant");
+for (const path of ["getting-started/setup.md", "troubleshooting.md"]) {
+  const guide = await readFile(new URL(`../docs/${path}`, import.meta.url), "utf8");
+  for (const key of ["chat_model", "api_mode", "continue_conversation", "max_tokens"]) {
+    const setting = SETTINGS_INDEX.find((item) => item.page === assistant.id && item.configKey === key);
+    const section = assistant.sections.find((item) => item.id === setting.section);
+    const route = `${assistant.label} → ${section.label}`;
+    assert.ok(guide.split("\n").some((line) => line.includes(route) && line.includes(setting.label)),
+      `${path} should locate ${setting.label} in ${route}`);
+  }
+}
 assert.deepEqual(NAVIGATION.find((item) => item.id === "capabilities").sections.map((item) => item.id), [
   "home-assistant", "web-skills", "request-rules", "scheduled-actions", "functions", "quiet-hours", "guest-mode",
 ]);

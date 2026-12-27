@@ -320,7 +320,7 @@ export function bindModelDataControls(panel, onUpdated = () => {}) {
       } else if (button.dataset.modelData === "check") {
         const actionable = err?.code === "model_catalog_check_failed" || err?.code?.startsWith?.("eoai_mutation_");
         status.textContent = actionable && err.message ? err.message
-          : "Unable to check for model data updates. The existing model data is still in use. Try again from Model & responses.";
+          : "Unable to check for model data updates. The existing model data is still in use. Retry in Model & provider.";
       } else if (button.dataset.modelData === "apply") {
         status.textContent = `Unable to apply the model data update: ${err.message || String(err)}`;
       } else {

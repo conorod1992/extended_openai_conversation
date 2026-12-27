@@ -32,6 +32,8 @@ async def test_retired_model_text_loads_through_ha_translation_cache(
     prefix = f"component.{DOMAIN}.issues.retired_model."
     assert issues[prefix + "title"]
     description = issues[prefix + "description"]
+    if language == "en":
+        assert "Assistant → Model & provider" in description
     assert all(
         "{" + name + "}" in description
         for name in ("assistant", "model", "shutdown_at")
