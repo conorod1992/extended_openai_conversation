@@ -11,7 +11,17 @@ function usageAgentIdentity(panel) {
   return agent ? {entry_id: agent.entry_id, subentry_id: agent.subentry_id} : {};
 }
 
-export async function loadAllUsageDays(
+export async function loadAllUsageDays(callPage, options = {}) {
+  // A restore or a new request can replace the accounting snapshot mid-read.
+  // Restart once with fresh rows, summary and warnings before publishing anything.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const history = await readUsagePages(callPage, options);
+    if (history) return history;
+  }
+  throw new Error("Usage changed while loading. Please retry All available.");
+}
+
+async function readUsagePages(
   callPage,
   {pageSize = DAILY_PAGE_SIZE, maxPages = MAX_DAILY_PAGES, startDate = FIRST_USAGE_DATE, endDate = LAST_USAGE_DATE} = {},
 ) {
@@ -22,9 +32,10 @@ export async function loadAllUsageDays(
   let cursor = startDate;
   for (let page = 0; page < maxPages; page += 1) {
     const response = await callPage(cursor, endDate);
-    const current = Array.isArray(response?.days) ? response.days : [];
-    if (page === 0) generation = response?.accounting_generation;
-    if (!Array.isArray(response?.days) || response.accounting_generation !== generation) generation = null;
+    if (!Array.isArray(response?.days)) throw new Error("Daily usage history is unavailable.");
+    const current = response.days;
+    if (page === 0) generation = response.accounting_generation;
+    else if (response.accounting_generation !== generation) return null;
     // Only the first page covers the whole requested range.
     if (page === 0) localRunSummary = response?.local_run_summary;
     rows.push(...current);

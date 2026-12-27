@@ -130,13 +130,28 @@ assert.deepEqual(pages, [
 ]);
 assert.equal(paged.local_run_summary, undefined, "later pages cannot supply a full-range summary");
 assert.equal(paged.storage_warning, "Usage storage is unavailable");
-const mixedGeneration = await loadAllUsageDays(async (startDate) => ({
-  days:pagedDays.filter(day => day.date >= startDate).slice(0, 3),
-  has_more:startDate < pagedDays[0].date,
-  accounting_generation:startDate < pagedDays[0].date ? "before-request" : "after-request",
-}), {pageSize:3,maxPages:3});
-assert.equal(mixedGeneration.days.length, 5);
-assert.equal(mixedGeneration.accounting_generation, undefined);
+for (const [before, after] of [[7, 19], [19, 7]]) {
+  const starts = [];
+  const replaced = await loadAllUsageDays(async start => {
+    starts.push(start);
+    const count = starts.length === 1 ? before : after;
+    return {
+      days:pagedDays.filter(day => day.date >= start).slice(0, 3).map(day => ({
+        ...day, total_tokens:count, model_breakdown:{["model-" + count]:count},
+      })),
+      has_more:start < pagedDays[0].date,
+      accounting_generation:String(count),
+      local_run_summary:{count},
+      storage_warning:count === before ? "old warning" : undefined,
+    };
+  }, {pageSize:3,maxPages:3});
+  assert.deepEqual(starts, ["0000-01-01", "2026-09-04", "0000-01-01", "2026-09-04"]);
+  assert.equal(replaced.accounting_generation, String(after));
+  assert.deepEqual(replaced.local_run_summary, {count:after});
+  assert.equal(replaced.storage_warning, undefined);
+  assert.equal(replaced.days.reduce((sum, day) => sum + day.total_tokens, 0), 5 * after);
+  for (const day of replaced.days) assert.deepEqual(day.model_breakdown, {["model-" + after]:after});
+}
 const noEndProof = await loadAllUsageDays(async () => ({
   days:[pagedDays[0]], accounting_generation:"ordinary",
 }));
@@ -226,6 +241,24 @@ assert.deepEqual(recoveryPanel._result.load_errors, [summaryError]);
 assert.deepEqual(recoveryPanel._result.loading, {days: false, runs: true});
 assert.doesNotMatch(recoveryPanel.rendered, /Daily usage unavailable|may be stale/);
 assert.match(recoveryPanel.rendered, /Usage summary unavailable/);
+
+// Repeated changes leave the last usable range intact and offer a retry.
+let reads = 0;
+const previousResult = recoveryPanel._result;
+const changingPanel = {
+  ...recoveryPanel, _sectionCache:new Map(), _eocSectionCacheTimes:new Map(),
+  _call:async () => ({days:[pagedDays[reads % 2]], has_more:++reads % 2 === 1, accounting_generation:String(reads)}),
+  _toast(message) { this.error = message; },
+};
+windowSelector.value = "all";
+bindUsageDiagnostics(changingPanel);
+await windowSelector.onchange();
+assert.equal(reads, 4);
+assert.match(changingPanel.error, /changed.*retry/);
+assert.equal(windowSelector.value, "90");
+assert.equal(windowSelector.disabled, false);
+assert.equal(changingPanel._result, previousResult);
+assert.equal(changingPanel._sectionCache.size, 0);
 
 const allPanel = {...tablePanel, _usageHistoryWindow: "all", _call:async () => ({
   days: [{...makeDay("0001-01-02", 0), input_tokens:0, cached_input_tokens:41}],
