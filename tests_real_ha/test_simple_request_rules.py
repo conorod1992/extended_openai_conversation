@@ -266,6 +266,41 @@ async def test_create_and_invoke_locally(hass, shortcut):
     assert wire.requests == []
 
 
+@pytest.mark.parametrize("during_dispatch", [False, True])
+async def test_brightness_loss_stops_before_first_effect(
+    hass, shortcut, monkeypatch, during_dispatch
+):
+    """The second target cannot silently lose brightness after save or preflight."""
+    from custom_components.extended_openai_conversation_responses import ha_actions
+
+    agent, admin, wire, calls, create = shortcut
+    actions = list(reversed(_ACTIONS))
+
+    def onoff_only():
+        hass.states.async_set(_LIGHT, "off", {"supported_color_modes": ["onoff"]})
+
+    onoff_only()
+    with pytest.raises(HomeAssistantError, match="brightness"):
+        await create(actions=actions)
+    hass.states.async_set(_LIGHT, "off", {"supported_color_modes": ["brightness"]})
+    assert (await create(actions=actions))["status"] == "saved"
+    if during_dispatch:
+        prepare = ha_actions.prepare_service_dispatch
+
+        async def change_before_effect(*args, **kwargs):
+            result = await prepare(*args, **kwargs)
+            onoff_only()
+            return result
+
+        monkeypatch.setattr(ha_actions, "prepare_service_dispatch", change_before_effect)
+    else:
+        onoff_only()
+
+    result = await _say_as_user(hass, agent, admin, _PHRASE)
+    assert "brightness" in _speech(result, successful=False)
+    assert calls == wire.requests == []
+
+
 @pytest.mark.parametrize("signed", [False, True])
 async def test_shortcut_rechecks_all_targets_before_any_effect(hass, shortcut, signed):
     agent, admin, wire, calls, create = shortcut

@@ -861,6 +861,8 @@ async def test_single_mcp_uses_native_identity_and_current_wrapper(hass, monkeyp
         live, = fresh.tools.values()
         assert live.reference == saved
         assert live.tool is wrapper
+        alias = new_reference_tool(saved, set())
+        assert f": echo = {alias['spec']['name']}" in fresh.prompt_for([alias])
         assert live.spec["parameters"]["properties"]["value"]["type"] == "integer"
     await live.async_call(llm.ToolInput(tool_name="alias", tool_args={"value": 4}))
     call, caller = native.calls[0]
@@ -868,6 +870,12 @@ async def test_single_mcp_uses_native_identity_and_current_wrapper(hass, monkeyp
     assert caller.context.user_id == "bob"
 
     api.tools.append(llm.NamespacedTool("other", Echo()))
+    assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools
+    other = Echo()
+    other.name = "different"
+    collision = llm.NamespacedTool("other", other)
+    collision.name = wrapper.name
+    api.tools = [wrapper, collision]
     assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools
     api.tools = [llm.NamespacedTool("outer", wrapper)]
     assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools

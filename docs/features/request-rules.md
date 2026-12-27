@@ -24,7 +24,7 @@ If the panel says **Save unconfirmed**, select **Save changes** again to refresh
 
 Try “When I say movie night, turn off the hall light and set the lounge light to 20 percent.” The built-in creation tool saves an enabled Request Rule with an exact trigger phrase. The tool does not run the actions. Check the rule under **Capabilities → Request Rules**. If the assistant cannot confirm the save, check there before asking again. **Preview match** tests the trigger without running it.
 
-- Use one to five immediate actions. Each action can turn one Assist-exposed light or media player on or off. Turning on a light can also set brightness from 1 to 100 percent.
+- Use one to five immediate actions. Each action can turn one Assist-exposed light or media player on or off. For a dimmable light, you can also set brightness from 1 to 100 percent. If Home Assistant reports that a light only supports on/off, the assistant rejects a brightness setting when saving the rule. It checks again before starting the actions.
 - Disable or delete a saved rule to stop it. When someone uses the phrase, the assistant checks current exposure, the caller's control permissions for signed-in requests, and Guest Mode restrictions. Unsigned requests have no signed-in user's permissions.
 - If an action is denied or its outcome is uncertain, later steps stop. Earlier steps may already have run. Check the devices before repeating the phrase.
 - Editing or duplicating a rule created in conversation keeps these action limits. For scripts, templates or an AI handoff, create a separate rule. Existing manually authored rules keep their normal script behavior.

@@ -2666,7 +2666,7 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
                 "tools": [
                     {
                         "reference": live.reference,
-                        "name": live.tool.name,
+                        "name": live.reference["tool_name"],
                         "description": live.spec.get("description", ""),
                         "source": live.source_label,
                         "already_added": key in ha_existing,

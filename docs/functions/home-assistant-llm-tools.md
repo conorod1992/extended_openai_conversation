@@ -18,7 +18,9 @@ introduced by future updates are never automatically exposed. A source is not
 necessarily an integration: it can be a contribution from an integration into the
 Assist API, or a complete registered LLM API combining capabilities. MCP servers
 appear through Home Assistant's registered MCP APIs; their availability depends on
-that integration and its remote server.
+that integration and its remote server. The picker shows the original tool name
+alongside its source. If several servers offer the same tool, choose the intended
+server. A change to the display prefix alone leaves the saved selection intact.
 
 The card's Enabled switch controls exposure for this agent. Disabling retains the
 reference and group membership. Removing deletes only this agent's reference; it

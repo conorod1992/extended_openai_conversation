@@ -454,7 +454,7 @@ class ToolSnapshot:
                 live := self.tools.get(reference_key(tool["function"]))
             ):
                 aliases.append(
-                    f"{live.source_label}: {live.tool.name} = {tool['spec']['name']}"
+                    f"{live.source_label}: {live.reference['tool_name']} = {tool['spec']['name']}"
                 )
                 if live.prompt:
                     prompts[live.prompt] = None
