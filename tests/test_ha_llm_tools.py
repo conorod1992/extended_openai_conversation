@@ -883,6 +883,57 @@ async def test_single_mcp_uses_native_identity_and_current_wrapper(hass, monkeyp
     assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools
 
 
+async def test_saved_mcp_source_cannot_borrow_a_sibling_or_caller_instance(hass, monkeypatch):
+    """Losing access or unregistering a server never redirects its saved tool."""
+    class MCP(TestAPI):
+        async def async_get_api_instance(self, context):
+            if context.context.user_id != "owner":
+                raise HomeAssistantError("Access denied")
+            return await super().async_get_api_instance(context)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "homeassistant.components.mcp",
+        SimpleNamespace(ModelContextProtocolAPI=MCP),
+    )
+    native, sibling = Echo(), Echo()
+    api = MCP(hass, "first", [native])
+    unregister = llm.async_register_api(hass, api)
+    owner = context("owner")
+    preview = await async_discover(hass, owner)
+    (original,) = preview.tools.values()
+    saved = new_reference_tool(original.reference, set())
+
+    # After the upgrade both registrations return the same display name.
+    api.tools = [llm.NamespacedTool("shared", native)]
+    other = register(hass, MCP(hass, "second", [llm.NamespacedTool("shared", sibling)]))
+    selected = [saved["function"]]
+    available = await async_discover(hass, owner, selected)
+    assert available.project([saved])[0]["ha_available"]
+    denied = await async_discover(hass, context("guest"), selected)
+    assert not denied.project([saved])[0]["ha_available"]
+    assert other.contexts == []
+
+    unregister()
+    missing = await async_discover(hass, owner, selected)
+    assert not missing.project([saved])[0]["ha_available"]
+    assert other.contexts == []
+
+    # An explicitly supplied AI Task API keeps its namespaced, per-call identity.
+    caller, tools = caller_api_tools(await other.async_get_api_instance(owner))
+    (live,) = caller.tools.values()
+    assert live.reference["tool_name"] == "shared__echo"
+    assert not caller.project([saved])[0]["ha_available"]
+    await live.async_call(
+        llm.ToolInput(tool_name=tools[0]["spec"]["name"], tool_args={"value": "ok"})
+    )
+    assert native.calls == []
+    call, caller_context = sibling.calls[0]
+    assert len(sibling.calls) == 1
+    assert call.tool_name == "echo"
+    assert caller_context is owner
+
+
 async def test_bad_tool_schema_is_isolated_from_other_tools(hass, monkeypatch, caplog):
     """One converter failure must not make a sibling HA tool unavailable."""
     broken = Echo()
