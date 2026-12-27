@@ -3,7 +3,7 @@ import {readFile} from "node:fs/promises";
 
 import {applyRequestRuleMutation} from "../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui-core.js";
 import {renderRequestRules} from "../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui.js";
-import {createRequestRuleActionSelector, createRequestRuleConditionSelector, loadRequestRuleActions, readRequestRuleActions, requestRulesDialog} from "../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui-impl.js";
+import {createRequestRuleActionSelector, createRequestRuleConditionSelector, loadRequestRuleActions, readRequestRuleActions, requestRulesDialog, validateRuleText} from "../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui-impl.js";
 
 const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const panel = {
@@ -99,6 +99,18 @@ assert.match(html, /Model: gpt-5 · High reasoning · rest of conversation/);
 const resetHtml = renderRequestRules({...panel,_result:{...panel._result,rules:[{...panel._result.rules[1],action:{...panel._result.rules[1].action,reset:true}}]}});
 assert.match(resetHtml, /Returns model and reasoning to the assistant's configured defaults for the rest of this conversation/);
 assert.doesNotMatch(resetHtml, /high reasoning/);
+for (const id of ["rule-name", "rule-ai-input-custom"]) {
+  const field = requestRulesDialog(panel).match(new RegExp('<[^>]*id="' + id + '"[^>]*>'))[0];
+  assert.doesNotMatch(field, /maxlength/i);
+}
+for (const prefix of ["A", "\u{1F34E}"]) {
+  const name = prefix + "n".repeat(116) + "END";
+  const custom = prefix + "c".repeat(2044) + "END";
+  assert.doesNotThrow(() => validateRuleText(" " + name + " ", custom));
+  assert.throws(() => validateRuleText(name + "!", custom), /Rule name.*120/);
+  assert.throws(() => validateRuleText(name, custom + " "), /Custom request.*2048/);
+  assert.doesNotThrow(() => validateRuleText(name, undefined));
+}
 assert.match(requestRulesDialog(panel), /Use the same capture names in each sentence pattern/);
 assert.match(requestRulesDialog(panel), /data-rule-response-captures/);
 assert.match(requestRulesDialog(panel), /id="rule-action-sequence-host"/);

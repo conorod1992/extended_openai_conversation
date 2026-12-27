@@ -20,6 +20,13 @@ export const phraseEditorValues = (text, original = []) => text === phraseEditor
 export const ruleResponseValue = (text, original) => typeof original === "string"
   && text === original.replace(/\r\n?/g, "\n") ? original : text;
 
+// HTML maxlength counts UTF-16 units and can truncate a valid paste. Match
+// Python's character count on the submitted text, keeping the draft intact.
+export function validateRuleText(name, custom) {
+  if (Array.from(name.trim()).length > 120) throw new Error("Rule name must be 120 characters or fewer.");
+  if (custom !== undefined && Array.from(custom).length > 2048) throw new Error("Custom request must be 2048 characters or fewer.");
+}
+
 const requiresFunctionResponseReview = diagnostic => diagnostic?.startsWith("Function response format changed.");
 
 export function applySentencePatternHelper(value, selectionStart, selectionEnd, kind) {
@@ -66,7 +73,7 @@ export function requestRulesDialog() {
 <div class="dialog-body">
 <div id="rule-action-repair" class="notice warning" hidden><strong>Review this rule</strong><p id="rule-action-repair-message"></p><label id="rule-native-response-repair" hidden><input id="rule-native-response-reviewed" type="checkbox">I reviewed how the rule uses Function responses</label></div>
 <div id="rule-matching-repair" class="notice" hidden><strong>This rule used Continue matching</strong><p>Combine the steps you still need in this rule.</p><label><input id="rule-matching-repair-confirm" type="checkbox">Save this as a first-match rule</label></div>
-<label>Rule name<input id="rule-name" required maxlength="120" placeholder="Shopping list"></label>
+<label>Rule name<input id="rule-name" required placeholder="Shopping list"></label>
 <label>Group<select id="rule-group"><option value="">Ungrouped</option></select></label>
 <section>
 <h3>What will you say?</h3>
@@ -99,7 +106,7 @@ export function requestRulesDialog() {
 <label>What should be sent to AI?<select id="rule-ai-input-mode"><option value="original">Original request</option><option value="capture">Send only a captured value</option><option value="custom">Send a custom request</option></select></label>
 <label id="rule-ai-capture-label" hidden>Captured value<select id="rule-ai-input-capture" aria-describedby="rule-ai-input-help"></select></label>
 <p id="rule-ai-input-help" class="help" hidden></p>
-<label id="rule-ai-custom-label" hidden><span id="rule-ai-custom-title">Custom request</span><textarea id="rule-ai-input-custom" rows="4" maxlength="2048" aria-labelledby="rule-ai-custom-title" aria-describedby="rule-ai-custom-help"></textarea><small id="rule-ai-custom-help"></small></label>
+<label id="rule-ai-custom-label" hidden><span id="rule-ai-custom-title">Custom request</span><textarea id="rule-ai-input-custom" rows="4" aria-labelledby="rule-ai-custom-title" aria-describedby="rule-ai-custom-help"></textarea><small id="rule-ai-custom-help"></small></label>
 <h4>Context and tools for this request only</h4>
 <p class="help">These settings do not change assistant permissions or remove information already shared in this conversation.</p>
 <p class="help">For questions about current device states, leave one or both of the first two settings at the assistant default.</p>
@@ -506,7 +513,9 @@ export function bindRequestRuleEditor(panel) {
       const previous=(panel._result?.rules||[]).find((item)=>item.id===panel._editingRuleId);
       const rules=panel._result?.rules||[];
       const inputMode = handoff ? q("#rule-ai-input-mode").value : "original";
-      const custom = q("#rule-ai-input-custom").value;
+      const name = q("#rule-name").value;
+      const custom = inputMode === "custom" ? ruleResponseValue(q("#rule-ai-input-custom").value, previous?.ai_input_custom) : undefined;
+      validateRuleText(name, custom);
       if(inputMode==="capture" && q("#rule-ai-input-capture").getAttribute("aria-invalid")==="true") throw new Error(q("#rule-ai-input-help").textContent);
       if(inputMode==="custom" && !custom.trim()) throw new Error("Enter a custom request.");
       if(!q("#rule-matching-repair").hidden && !q("#rule-matching-repair-confirm").checked) {
@@ -535,8 +544,8 @@ export function bindRequestRuleEditor(panel) {
         ...(skips.length ? {request_skips:skips} : {}),
         ai_input_mode:inputMode,
         ai_input_capture:inputMode==="capture"?q("#rule-ai-input-capture").value:null,
-        ...(inputMode==="custom" ? {ai_input_custom:ruleResponseValue(custom,previous?.ai_input_custom)} : {}),
-        name:q("#rule-name").value,enabled:previous?.enabled??true,
+        ...(inputMode==="custom" ? {ai_input_custom:custom} : {}),
+        name,enabled:previous?.enabled??true,
         phrases:phraseEditorValues(q("#rule-phrases").value,state.originalPhrases),match_type:q("#rule-match").value,
         action_type:local?"local_action":"model_routing",
         action:local?{actions,success_response:ruleResponseValue(q("#rule-success").value,previous?.action?.success_response),failure_response:ruleResponseValue(q("#rule-failure").value,previous?.action?.failure_response),continue_to_ai:handoff}:routingAction,
