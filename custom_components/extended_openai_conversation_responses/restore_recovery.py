@@ -1340,7 +1340,11 @@ async def _async_construct_provider_client(
     hass: HomeAssistant, provider_data: dict[str, Any]
 ) -> Any:
     """Construct the SDK client locally, without probing the provider."""
-    from .helpers import configured_api_provider, get_authenticated_client
+    from .helpers import (
+        configured_api_provider,
+        connection_options,
+        get_authenticated_client,
+    )
 
     return await get_authenticated_client(
         hass,
@@ -1350,6 +1354,7 @@ async def _async_construct_provider_client(
         provider_data.get("organization"),
         skip_authentication=True,
         api_provider=configured_api_provider(provider_data),
+        **connection_options(provider_data),
     )
 
 

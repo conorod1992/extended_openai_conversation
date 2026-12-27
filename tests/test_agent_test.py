@@ -1434,7 +1434,7 @@ async def test_guest_active_message_and_exposed_entity_lookup_failure(
     assert checks["Guest Mode"].status == "Passed"
     assert checks["Guest Mode"].message == "Active; 3 visible entities; 2 custom tools"
     assert checks["Exposed entities"].status == "Warning"
-    assert checks["Exposed entities"].message == "0"
+    assert "Could not read Assist exposure" in checks["Exposed entities"].message
 
 
 @pytest.mark.asyncio

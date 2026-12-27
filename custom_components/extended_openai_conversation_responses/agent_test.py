@@ -29,6 +29,7 @@ from .const import (
     API_MODE_RESPONSES,
     CONF_API_MODE,
     CONF_CHAT_MODEL,
+    CONF_EXPOSED_ENTITIES_ENABLED,
     CONF_FUNCTION_GROUPS,
     CONF_REASONING_EFFORT,
     CONF_SKILLS,
@@ -81,6 +82,7 @@ from .provider_output_budget import (
     provider_array,
     provider_record,
 )
+from .provider_setup import setup_observation
 from .request import (
     async_capacity_ha_snapshot,
     auxiliary_output_token_limit,
@@ -195,6 +197,15 @@ async def async_test_agent(
     if not isinstance(authentication, tuple):
         authentication = provider_authentication_snapshot(entry)
     checks.append(_check("Authentication", "Passed", "API client is available"))
+    if observation := setup_observation(entry.data, subentry.data):
+        checks.append(
+            _check(
+                "Setup history",
+                "Passed",
+                f"At setup this model passed {observation}. Live checks follow. "
+                "A simulated exchange does not enable tools.",
+            )
+        )
 
     if CONF_CHAT_MODEL not in subentry.data:
         notice = await async_inherited_openai_model_notice(
@@ -419,17 +430,33 @@ async def async_test_agent(
             _check("Guest Mode", "Failed", "Guest Mode policy is unavailable")
         )
 
-    try:
-        entity_count = len(get_exposed_entities(hass))
-    except Exception:
-        entity_count = 0
-    checks.append(
-        _check(
-            "Exposed entities",
-            "Passed" if entity_count else "Warning",
-            str(entity_count),
+    if not is_conversation or (
+        budget == 0 and subentry.data.get(CONF_EXPOSED_ENTITIES_ENABLED) is False
+    ):
+        checks.append(
+            _check(
+                "Exposed entities", "Skipped", "No device list or model tools requested"
+            )
         )
-    )
+    else:
+        try:
+            entity_count = len(get_exposed_entities(hass))
+        except Exception:
+            checks.append(
+                _check(
+                    "Exposed entities",
+                    "Warning",
+                    "Could not read Assist exposure. Check Home Assistant logs and permissions.",
+                )
+            )
+        else:
+            checks.append(
+                _check(
+                    "Exposed entities",
+                    "Passed" if entity_count else "Warning",
+                    str(entity_count),
+                )
+            )
 
     if not skills_valid:
         checks.append(

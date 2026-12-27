@@ -81,6 +81,7 @@ from .native_action_plan import (
     native_batch_has_row_timing,
     stock_native_implementation,
 )
+from .provider_content import valid_tool_call_id
 from .public_errors import sanitize_backend_error
 from .request_context import _ACTIVE_TURN
 from .request_diagnostics import record_tool_decision
@@ -158,11 +159,7 @@ def validate_tool_call_ids(tool_calls: Iterable[llm.ToolInput]) -> None:
     """Reject one provider round whose call IDs cannot be paired unambiguously."""
     seen: set[str] = set()
     for tool_call in tool_calls:
-        if (
-            not isinstance(tool_call.id, str)
-            or not 1 <= len(tool_call.id) <= 1024
-            or not tool_call.id.isprintable()
-        ):
+        if not valid_tool_call_id(tool_call.id):
             raise HomeAssistantError("Provider returned an invalid tool call id")
         if tool_call.id in seen:
             raise HomeAssistantError(

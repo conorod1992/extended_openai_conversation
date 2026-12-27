@@ -95,6 +95,19 @@ async def test_openai_flow_creates_an_apim_unified_model_connection(hass, monkey
         result = await hass.config_entries.flow.async_configure(
             flow_id, {CONF_BASE_URL: endpoint}
         )
+        assert result["step_id"] == "compatible_credentials"
+        assert not sent
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_API_KEY: "test-key"}
+        )
+        assert result["step_id"] == "setup_model"
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_CHAT_MODEL: "home-model"}
+        )
+        assert result["step_id"] == "setup_review"
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"decision": "save"}
+        )
         assert result["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
         entry = result["result"]
@@ -208,6 +221,12 @@ async def test_provider_retry_suggests_original_display_values_without_persistin
         assert _suggested_values(independent["data_schema"]) == {}
 
         result = await hass.config_entries.flow.async_configure(flow_id, dict(corrected))
+        if provider == "azure" or corrected.get(CONF_BASE_URL) == "https://compatible.example/v1":
+            assert result["step_id"] == "setup_model"
+            field = "deployment" if provider == "azure" else CONF_CHAT_MODEL
+            result = await hass.config_entries.flow.async_configure(flow_id, {field: "test-model"})
+            assert result["step_id"] == "setup_review"
+            result = await hass.config_entries.flow.async_configure(flow_id, {"decision": "save"})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_API_KEY] == corrected.get(CONF_API_KEY, "initial")
     for key in (CONF_API_VERSION, CONF_ORGANIZATION, CONF_SKIP_AUTHENTICATION):

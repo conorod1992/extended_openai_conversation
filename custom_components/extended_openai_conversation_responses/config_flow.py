@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 import logging
+import os
 import re
 import types
 from typing import Any
@@ -50,6 +51,7 @@ from .agent_config import (
 )
 from .agent_test import async_test_agent
 from .const import (
+    API_MODE_CHAT_COMPLETIONS,
     API_MODE_OPTIONS,
     API_PROVIDERS,
     CONF_ADVANCED_OPTIONS,
@@ -58,11 +60,15 @@ from .const import (
     CONF_API_VERSION,
     CONF_BASE_URL,
     CONF_CHAT_MODEL,
+    CONF_COMPATIBLE_REPLIES,
+    CONF_CONNECTION_HEADERS_ONLY,
     CONF_MAX_TOKENS,
     CONF_ORGANIZATION,
     CONF_PROVIDER_TIMEOUT,
     CONF_REASONING_EFFORT,
     CONF_SERVICE_TIER,
+    CONF_SETUP_CHECK,
+    CONF_SETUP_MODEL,
     CONF_SHORTEN_TOOL_CALL_ID,
     CONF_SKILLS,
     CONF_SKIP_AUTHENTICATION,
@@ -95,13 +101,18 @@ from .const import (
 from .ha_schema import schema_for_ha
 from .helpers import (
     DEFAULT_OPENAI_SETUP_MODEL as DEFAULT_OPENAI_SETUP_MODEL,
+    AzureEnvironmentConflict,
     ProviderEndpointError,
     api_provider_from_data,
     configured_api_provider,
+    connection_options,
     get_authenticated_client,
+    is_native_openai_connection,
     new_agent_options as _new_agent_options,
+    provider_label,
     resolve_provider_endpoint,
     save_explicit_apim_provider,
+    valid_model_id,
 )
 from .model_capabilities import (
     get_model_capabilities,
@@ -109,6 +120,7 @@ from .model_capabilities import (
     parameter_is_allowed,
     recommended_reasoning_effort,
 )
+from .model_catalog import catalog_generation
 from .operational_errors import log_handled_failure
 from .provider_credentials import (
     ProviderAgentError,
@@ -123,6 +135,7 @@ from .provider_errors import (
     current_authentication_rejection,
     provider_log_remediation,
 )
+from .provider_setup import SetupChecks
 from .request import (
     BasicProviderSettingError,
     capability_model_identity,
@@ -149,10 +162,14 @@ def _provider_selector() -> SelectSelector:
 
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
-        vol.Optional(CONF_NAME, default="ChatGPT"): str,
-        vol.Required(
-            CONF_API_PROVIDER, default=DEFAULT_API_PROVIDER
-        ): _provider_selector(),
+        vol.Optional(CONF_NAME): str,
+        vol.Required(CONF_API_PROVIDER, default=DEFAULT_API_PROVIDER): SelectSelector(
+            SelectSelectorConfig(
+                options=["openai", "compatible", "azure"],
+                translation_key="setup_provider",
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        ),
     },
     # Older/in-progress flows can still submit the former one-step provider
     # fields. ALLOW_EXTRA accepts those values without rendering them in the
@@ -346,7 +363,9 @@ def _ai_task_display_reasoning_effort(
     return recommended
 
 
-async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> AsyncOpenAI:
+async def validate_input(
+    hass: HomeAssistant, data: dict[str, Any], *, listed_models: list[str] | None = None
+) -> AsyncOpenAI:
     """Validate a complete provider configuration before creating the entry."""
     api_key = data[CONF_API_KEY]
     api_version = data.get(CONF_API_VERSION)
@@ -361,6 +380,9 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> AsyncOpen
     if data.get(CONF_BASE_URL) == "":
         data.pop(CONF_BASE_URL)
 
+    setup = connection_options(data)
+    if listed_models is not None:
+        setup["listed_models"] = listed_models
     return await get_authenticated_client(
         hass=hass,
         api_key=api_key,
@@ -369,6 +391,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> AsyncOpen
         organization=organization,
         api_provider=configured_api_provider(data) or api_provider,
         skip_authentication=skip_authentication,
+        **setup,
     )
 
 
@@ -404,6 +427,47 @@ def _review_connection(data: dict[str, Any]) -> str:
     return f"{endpoint.scheme}://{endpoint.netloc}"
 
 
+def _setup_origin(data: dict[str, Any]) -> str:
+    """Reject resource URLs before sending a key or attempting a model list."""
+    origin = _review_connection(data)
+    if is_native_openai_connection(data) or urlsplit(data[CONF_BASE_URL]).path.rstrip(
+        "/"
+    ).lower().endswith(("/chat/completions", "/responses", "/models")):
+        raise ProviderEndpointError("Enter the base URL for this provider")
+    return origin
+
+
+def _create_initial_agents(
+    flow: ExtendedOpenAIConversationConfigFlow, data: dict[str, Any], client: Any
+) -> ConfigFlowResult:
+    if not data.get(CONF_NAME):
+        data[CONF_NAME] = (
+            provider_label(data) if CONF_SETUP_MODEL in data else "ChatGPT"
+        )
+    return flow.async_create_entry(
+        title=data.get(CONF_NAME, DEFAULT_NAME),
+        data=data,
+        subentries=[
+            {
+                "subentry_type": "conversation",
+                "data": _new_agent_options(
+                    agent_config_defaults(new_assistant=True), data, client=client
+                ),
+                "title": DEFAULT_CONVERSATION_NAME,
+                "unique_id": None,
+            },
+            {
+                "subentry_type": "ai_task_data",
+                "data": _new_agent_options(
+                    DEFAULT_AI_TASK_OPTIONS, data, client=client
+                ),
+                "title": DEFAULT_AI_TASK_NAME,
+                "unique_id": None,
+            },
+        ],
+    )
+
+
 class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for OpenAI Conversation."""
 
@@ -414,6 +478,11 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
     _connection: dict[str, Any]
     _origin: str
     _setup_data: dict[str, Any] | None = None
+    _candidates: list[str]
+    _setup_client: Any
+    _checks: SetupChecks | None = None
+    _checking = False
+    _closed = False
 
     @staticmethod
     @callback
@@ -427,7 +496,9 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         """Choose the provider before showing provider-specific credentials."""
         if user_input is None:
             return self.async_show_form(
-                step_id="user", data_schema=schema_for_ha(STEP_USER_DATA_SCHEMA)
+                step_id="user",
+                data_schema=schema_for_ha(STEP_USER_DATA_SCHEMA),
+                last_step=False,
             )
 
         # Keep accepting the old one-step payload for in-progress/restored flows and
@@ -442,10 +513,218 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             )
 
-        self._setup_data = dict(user_input)
-        if user_input.get(CONF_API_PROVIDER, DEFAULT_API_PROVIDER) == "azure":
+        provider = user_input.get(CONF_API_PROVIDER, DEFAULT_API_PROVIDER)
+        self._setup_data = {
+            CONF_NAME: user_input.get(CONF_NAME, "").strip(),
+            CONF_API_PROVIDER: "openai" if provider == "compatible" else provider,
+        }
+        if provider == "compatible":
+            return await self.async_step_compatible_endpoint()
+        if provider == "azure":
             return await self.async_step_azure_credentials()
         return await self.async_step_openai_credentials()
+
+    async def async_step_compatible_endpoint(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Review the origin locally before asking for a server-specific key."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            data = {**(self._setup_data or {}), **user_input}
+            try:
+                self._origin = _setup_origin(data)
+            except ProviderEndpointError:
+                errors[CONF_BASE_URL] = "setup_base_url"
+            else:
+                self._setup_data = data
+                return await self.async_step_compatible_credentials()
+        return self.async_show_form(
+            step_id="compatible_endpoint",
+            last_step=False,
+            errors=errors,
+            data_schema=self.add_suggested_values_to_schema(
+                schema_for_ha(vol.Schema({vol.Required(CONF_BASE_URL): str})),
+                user_input or {},
+            ),
+        )
+
+    def _compatible_credentials_form(self, errors: dict[str, str]) -> ConfigFlowResult:
+        data = self._setup_data or {}
+        return self.async_show_form(
+            step_id="compatible_credentials",
+            last_step=False,
+            description_placeholders={"origin": self._origin},
+            data_schema=schema_for_ha(
+                vol.Schema(
+                    {
+                        vol.Optional(CONF_API_KEY): TextSelector(
+                            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                        ),
+                        vol.Optional(
+                            "list_models",
+                            default=not data.get(CONF_SKIP_AUTHENTICATION),
+                        ): BooleanSelector(),
+                        vol.Optional(
+                            CONF_COMPATIBLE_REPLIES,
+                            default=data.get(CONF_COMPATIBLE_REPLIES, True),
+                        ): BooleanSelector(),
+                    }
+                )
+            ),
+            errors=errors,
+        )
+
+    async def async_step_compatible_credentials(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """An explicit placeholder prevents accidental SDK environment key fallback."""
+        if user_input is None:
+            return self._compatible_credentials_form({})
+        data = {
+            **(self._setup_data or {}),
+            CONF_SKIP_AUTHENTICATION: not user_input["list_models"],
+            CONF_COMPATIBLE_REPLIES: user_input[CONF_COMPATIBLE_REPLIES],
+        }
+        self._setup_data = data
+        return await self._async_finish_initial_setup(
+            {
+                **data,
+                CONF_API_KEY: user_input.get(CONF_API_KEY, "").strip()
+                or "local-no-key",
+            },
+            "compatible_credentials",
+            vol.Schema({}),
+        )
+
+    async def async_step_setup_model(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose the exact model and API. No model request without a fresh opt-in."""
+        data = dict(self._setup_data or {})
+        azure = data[CONF_API_PROVIDER] == "azure"
+        field = "deployment" if azure else CONF_CHAT_MODEL
+        errors: dict[str, str] = {}
+        model = dict(data.get(CONF_SETUP_MODEL, {}))
+        if user_input is not None:
+            model = {
+                CONF_CHAT_MODEL: user_input[field],
+                CONF_API_MODE: user_input[CONF_API_MODE],
+            }
+            if azure and user_input.get("azure_model"):
+                model["azure_model"] = user_input["azure_model"]
+                if not valid_model_id(model["azure_model"]):
+                    errors["azure_model"] = "setup_model_id"
+            if not valid_model_id(model[CONF_CHAT_MODEL]):
+                errors[field] = "setup_model_id"
+            if self._checking:
+                errors["base"] = "setup_pending"
+            if not errors:
+                data[CONF_SETUP_MODEL] = model
+                data.pop(CONF_SETUP_CHECK, None)
+                checks = self._checks = SetupChecks(
+                    self._setup_client, catalog_generation()
+                )
+                self._checking = True
+                try:
+                    error = await checks.async_check(
+                        data,
+                        text=user_input["test_reply"],
+                        tools=user_input["test_tools"],
+                    )
+                finally:
+                    self._checking = False
+                if checks is not self._checks or checks.stale():
+                    return self.async_abort(reason="provider_changed")
+                if not error:
+                    self._setup_data = data
+                    return await self.async_step_setup_review()
+                errors["base"] = error
+
+        fields: dict[Any, Any] = {}
+        if azure:
+            fields[vol.Required(field)] = str
+            fields[vol.Optional("azure_model")] = str
+        elif self._candidates:
+            # HA otherwise selects the first option of a required dropdown,
+            # which may be an embedding model or a more expensive deployment.
+            fields[vol.Required(field, default="")] = SelectSelector(
+                SelectSelectorConfig(
+                    options=self._candidates,
+                    custom_value=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            )
+            if len(self._candidates) == 1:
+                model.setdefault(field, self._candidates[0])
+        else:
+            fields[vol.Required(field)] = str
+        fields[vol.Required(CONF_API_MODE, default=API_MODE_CHAT_COMPLETIONS)] = (
+            SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(value=item["key"], label=item["label"])
+                        for item in API_MODE_OPTIONS[1:]
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            )
+        )
+        for choice in ("test_reply", "test_tools"):
+            fields[vol.Optional(choice, default=False)] = BooleanSelector()
+        if azure and CONF_CHAT_MODEL in model:
+            model[field] = model.pop(CONF_CHAT_MODEL)
+        return self.async_show_form(
+            step_id="setup_model",
+            last_step=False,
+            errors=errors,
+            description_placeholders={"origin": self._origin},
+            data_schema=self.add_suggested_values_to_schema(
+                schema_for_ha(vol.Schema(fields)), model
+            ),
+        )
+
+    async def async_step_setup_review(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show exactly what was tested and what will remain disabled."""
+        data = self._setup_data or {}
+        if self._checks is None or self._checks.stale():
+            return self.async_abort(reason="provider_changed")
+        if user_input is not None:
+            if user_input["decision"] == "edit":
+                return await self.async_step_setup_model()
+            if user_input["decision"] == "connection":
+                self._setup_client = self._setup_data = self._checks = None
+                return await self.async_step_user()
+            return _create_initial_agents(self, data, self._setup_client)
+        model = data[CONF_SETUP_MODEL]
+        verified = data.get(CONF_SETUP_CHECK, {})
+        return self.async_show_form(
+            step_id="setup_review",
+            last_step=True,
+            description_placeholders={
+                "origin": self._origin,
+                "model": model[CONF_CHAT_MODEL],
+                "mode": "Chat Completions"
+                if model[CONF_API_MODE] == API_MODE_CHAT_COMPLETIONS
+                else "Responses",
+                "text": "✓" if verified.get("text") else "—",
+                "tools": "✓" if verified.get("tools") else "—",
+            },
+            data_schema=schema_for_ha(
+                vol.Schema(
+                    {
+                        vol.Required("decision", default="save"): SelectSelector(
+                            SelectSelectorConfig(
+                                options=["save", "edit", "connection"],
+                                translation_key="setup_decision",
+                                mode=SelectSelectorMode.DROPDOWN,
+                            )
+                        ),
+                    }
+                )
+            ),
+        )
 
     async def async_step_openai_credentials(
         self, user_input: dict[str, Any] | None = None
@@ -508,6 +787,7 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self.async_show_form(
                 step_id="azure_credentials",
+                last_step=False,
                 data_schema=schema_for_ha(STEP_AZURE_CREDENTIALS_SCHEMA),
             )
 
@@ -528,7 +808,31 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         display_values = dict(data)
         errors: dict[str, str] = {}
         try:
-            client = await validate_input(self.hass, data)
+            guided = step_id != "user" and not is_native_openai_connection(data)
+            self._candidates = []
+            if guided:
+                # Pin the effective destination, including an SDK environment
+                # override. Never carry a default OpenAI key to a new host.
+                data[CONF_BASE_URL] = data.get(CONF_BASE_URL) or os.getenv(
+                    "OPENAI_BASE_URL"
+                )
+                self._origin = _setup_origin(data)
+                data[CONF_CONNECTION_HEADERS_ONLY] = True
+                if data[CONF_API_PROVIDER] != "azure":
+                    data.setdefault(CONF_COMPATIBLE_REPLIES, True)
+                    if step_id == "openai_credentials" or (
+                        step_id == "openai_advanced"
+                        and data[CONF_API_KEY]
+                        == (self._setup_data or {}).get(CONF_API_KEY)
+                    ):
+                        data.pop(CONF_API_KEY)
+                        self._setup_data = data
+                        return await self.async_step_compatible_credentials()
+            client = await validate_input(
+                self.hass, data, listed_models=self._candidates if guided else None
+            )
+        except AzureEnvironmentConflict:
+            errors["base"] = "setup_azure_environment"
         except ProviderEndpointError:
             errors["base"] = "invalid_provider_endpoint"
         except OpenAIError as err:
@@ -544,34 +848,21 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             )
             errors["base"] = "unknown"
         else:
-            return self.async_create_entry(
-                title=data.get(CONF_NAME, DEFAULT_NAME),
-                data=data,
-                subentries=[
-                    {
-                        "subentry_type": "conversation",
-                        "data": _new_agent_options(
-                            agent_config_defaults(new_assistant=True),
-                            data,
-                            client=client,
-                        ),
-                        "title": DEFAULT_CONVERSATION_NAME,
-                        "unique_id": None,
-                    },
-                    {
-                        "subentry_type": "ai_task_data",
-                        "data": _new_agent_options(
-                            DEFAULT_AI_TASK_OPTIONS, data, client=client
-                        ),
-                        "title": DEFAULT_AI_TASK_NAME,
-                        "unique_id": None,
-                    },
-                ],
-            )
+            if guided:
+                if self._closed:
+                    return self.async_abort(reason="provider_changed")
+                self._setup_data = data
+                self._setup_client = client
+                return await self.async_step_setup_model()
+            return _create_initial_agents(self, data, client)
 
         # Rebuild only the displayed retry form; failed values never become
         # setup data. Legacy retries expose the submitted credential fields,
         # preserving the original user step's extra-field policy.
+        if step_id == "compatible_credentials":
+            if errors["base"] in {"provider_error", "cannot_connect"}:
+                errors["base"] = "setup_list_failed"
+            return self._compatible_credentials_form(errors)
         retry_schema = self.add_suggested_values_to_schema(
             schema_for_ha(data_schema), display_values
         )
@@ -588,6 +879,11 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     def async_remove(self) -> None:
         """Closing the HA dialog can race an outstanding provider probe."""
+        self._closed = True
+        self._setup_data = None
+        self._setup_client = None
+        if self._checks is not None:
+            self._checks.cancelled = True
         if (change := getattr(self, "_provider_change", None)) is not None:
             change.cancelled = True
         self._reauth_entry = None
@@ -613,6 +909,7 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             # don't carry a key, organisation or dated version to another host.
             candidate = {**change.original, **user_input}
             candidate.pop(CONF_API_KEY, None)
+            candidate.pop(CONF_COMPATIBLE_REPLIES, None)
             for key in (CONF_API_VERSION, CONF_ORGANIZATION):
                 if not user_input.get(key):
                     candidate.pop(key, None)
@@ -657,6 +954,9 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             else "confirm"
         )
         errors: dict[str, str] = {}
+        compatible = self._connection[
+            CONF_API_PROVIDER
+        ] == "openai" and not is_native_openai_connection(self._connection)
         if user_input is not None:
             key = user_input[CONF_API_KEY]
             if not user_input[confirm]:
@@ -666,6 +966,10 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 user_id = self.context.get("user_id")
                 try:
+                    if compatible and user_input.get(CONF_COMPATIBLE_REPLIES):
+                        self._connection[CONF_COMPATIBLE_REPLIES] = True
+                    else:
+                        self._connection.pop(CONF_COMPATIBLE_REPLIES, None)
                     await change.async_apply(
                         self.hass,
                         {**self._connection, CONF_API_KEY: key},
@@ -681,6 +985,8 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                     return self.async_abort(reason="provider_update_uncertain")
                 except ProviderChangeConflict:
                     return self.async_abort(reason="provider_changed")
+                except AzureEnvironmentConflict:
+                    errors["base"] = "setup_azure_environment"
                 except OpenAIError as err:
                     errors["base"] = classify_config_provider_error(err)
                 except Exception as err:
@@ -690,6 +996,19 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "unknown"
                 else:
                     return self.async_abort(reason="provider_updated")
+        fields: dict[Any, Any] = {
+            vol.Required(CONF_API_KEY): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            )
+        }
+        if compatible:
+            fields[
+                vol.Optional(
+                    CONF_COMPATIBLE_REPLIES,
+                    default=change.original.get(CONF_COMPATIBLE_REPLIES, False),
+                )
+            ] = BooleanSelector()
+        fields[vol.Required(confirm, default=False)] = BooleanSelector()
         return self.async_show_form(
             step_id="reconfigure_confirm",
             last_step=True,
@@ -697,16 +1016,7 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                 "origin": self._origin,
                 "count": str(len(change.children)),
             },
-            data_schema=schema_for_ha(
-                vol.Schema(
-                    {
-                        vol.Required(CONF_API_KEY): TextSelector(
-                            TextSelectorConfig(type=TextSelectorType.PASSWORD)
-                        ),
-                        vol.Required(confirm, default=False): BooleanSelector(),
-                    }
-                )
-            ),
+            data_schema=schema_for_ha(vol.Schema(fields)),
             errors=errors,
         )
 

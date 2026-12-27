@@ -23,8 +23,12 @@ from .const import (
     CONF_API_PROVIDER,
     CONF_API_VERSION,
     CONF_BASE_URL,
+    CONF_COMPATIBLE_REPLIES,
+    CONF_CONNECTION_HEADERS_ONLY,
     CONF_EXPLICIT_OPENAI_APIM,
     CONF_ORGANIZATION,
+    CONF_SETUP_CHECK,
+    CONF_SETUP_MODEL,
     CONF_SKIP_AUTHENTICATION,
     DEFAULT_API_PROVIDER,
     DEFAULT_SKIP_AUTHENTICATION,
@@ -33,6 +37,7 @@ from .const import (
 from .ha_schema import websocket_command as ha_websocket_command
 from .helpers import (
     configured_api_provider,
+    connection_options,
     get_authenticated_client,
     resolve_provider_endpoint,
 )
@@ -77,6 +82,8 @@ def provider_revision(entry: ConfigEntry) -> str:
         data.get(CONF_API_VERSION),
         data.get(CONF_SKIP_AUTHENTICATION),
         data.get(CONF_EXPLICIT_OPENAI_APIM),
+        data.get(CONF_COMPATIBLE_REPLIES),
+        data.get(CONF_CONNECTION_HEADERS_ONLY),
     )
     return hmac.digest(_REVISION_KEY, repr(fields).encode(), "sha256").hex()
 
@@ -105,6 +112,10 @@ def validate_provider_connection(connection: Any) -> str:
         )
     if not isinstance(connection.get(CONF_EXPLICIT_OPENAI_APIM, False), bool):
         raise HomeAssistantError("The explicit OpenAI APIM choice must be a boolean.")
+    if not isinstance(connection.get(CONF_COMPATIBLE_REPLIES, False), bool):
+        raise HomeAssistantError("The compatible replies setting must be a boolean.")
+    if not isinstance(connection.get(CONF_CONNECTION_HEADERS_ONLY, False), bool):
+        raise HomeAssistantError("The connection headers setting must be a boolean.")
     return resolve_provider_endpoint(
         configured_api_provider(connection),
         connection.get(CONF_BASE_URL),
@@ -285,6 +296,20 @@ def commit_provider_update(
     """Apply a checked update and request a reload without yielding to another writer."""
     state_before = entry.state
     authentication = provider_authentication_snapshot(entry)
+    if candidate != entry.data:
+        candidate = dict(candidate)
+        candidate.pop(CONF_SETUP_CHECK, None)
+        if any(
+            candidate.get(key) != entry.data.get(key)
+            for key in (
+                CONF_BASE_URL,
+                CONF_API_PROVIDER,
+                CONF_EXPLICIT_OPENAI_APIM,
+                CONF_API_VERSION,
+                CONF_ORGANIZATION,
+            )
+        ):
+            candidate.pop(CONF_SETUP_MODEL, None)
     try:
         changed = hass.config_entries.async_update_entry(entry, data=candidate)
         if changed and authentication != provider_authentication_snapshot(entry):
@@ -379,6 +404,7 @@ class ProviderChange:
             organization=candidate.get(CONF_ORGANIZATION),
             skip_authentication=skip,
             api_provider=configured_api_provider(candidate),
+            **connection_options(candidate),
         )
         self.require_current(hass)
         endpoint_changed = configured_api_provider(
@@ -469,6 +495,7 @@ async def async_replace_api_key(
             organization=candidate.get(CONF_ORGANIZATION),
             skip_authentication=skip_authentication,
             api_provider=configured_api_provider(candidate),
+            **connection_options(candidate),
         )
     except OpenAIError as err:
         log_handled_failure(

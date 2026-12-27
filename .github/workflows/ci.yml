@@ -482,6 +482,7 @@ jobs:
             tests_real_ha/test_quiet_hours_acceptance.py::test_active_limit_change_respects_the_same_manual_volume \
             tests_real_ha/test_native_automation_acceptance.py::test_native_add_automation_validates_reloads_and_triggers_once \
             tests_real_ha/test_native_automation_acceptance.py::test_failed_native_automation_reload_restores_original_bytes \
+            tests_real_ha/test_compatible_setup.py \
             tests_real_ha/test_native_measurements.py \
             tests_real_ha/test_native_recorder_acceptance.py::test_energy_filters_real_assist_read_and_guest_boundaries \
             tests_real_ha/test_scheduled_action_authorization_races.py \
@@ -603,6 +604,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/management_result_limits.py \
             custom_components/extended_openai_conversation_responses/management_setup_health.py \
             custom_components/extended_openai_conversation_responses/memory_tool_arguments.py \
+            custom_components/extended_openai_conversation_responses/model_bench.py \
             custom_components/extended_openai_conversation_responses/model_capabilities.py \
             custom_components/extended_openai_conversation_responses/model_catalog.py \
             custom_components/extended_openai_conversation_responses/model_lifecycle.py \
@@ -628,6 +630,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/provider_credentials.py \
             custom_components/extended_openai_conversation_responses/provider_loop.py \
             custom_components/extended_openai_conversation_responses/provider_output_budget.py \
+            custom_components/extended_openai_conversation_responses/provider_setup.py \
             custom_components/extended_openai_conversation_responses/provider_transport_logging.py \
             custom_components/extended_openai_conversation_responses/public_errors.py \
             custom_components/extended_openai_conversation_responses/quiet_hours.py \

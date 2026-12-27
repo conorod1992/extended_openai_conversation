@@ -192,7 +192,13 @@ from .ha_tool_result_compat import (
     make_tool_result_content,
     tool_result_data,
 )
-from .helpers import api_provider_from_data, get_api_mode, is_native_openai_connection
+from .helpers import (
+    api_provider_from_data,
+    get_api_mode,
+    is_native_openai_connection,
+    provider_label,
+    uses_compatible_replies,
+)
 from .model_payload import RETRIEVED_DATA_SAFETY
 from .model_tool_results import async_prepare_tool_results, serialize_model_tool_result
 from .native_action_plan import (
@@ -711,6 +717,7 @@ def _convert_content_to_param(
     prepared_user_content: Mapping[int, Any] | None = None,
     *,
     reasoning_route: str | None = None,
+    include_empty_content: bool = False,
 ) -> list[ChatCompletionMessageParam]:
     """Convert chat log content to OpenAI message format."""
     messages: list[ChatCompletionMessageParam] = []
@@ -748,6 +755,8 @@ def _convert_content_to_param(
             msg: ChatCompletionAssistantMessageParam = {"role": "assistant"}
             if text:
                 msg["content"] = text
+            elif include_empty_content and content.tool_calls:
+                msg["content"] = ""
             if content.tool_calls:
                 msg["tool_calls"] = [
                     {
@@ -1240,7 +1249,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, subentry.subentry_id)},
             name=subentry.title,
-            manufacturer="OpenAI",
+            manufacturer=provider_label(getattr(entry, "data", {})),
             model=subentry.data.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL),
             entry_type=dr.DeviceEntryType.SERVICE,
         )
@@ -1396,6 +1405,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         options.get(
                             CONF_SHORTEN_TOOL_CALL_ID, DEFAULT_SHORTEN_TOOL_CALL_ID
                         ),
+                        include_empty_content=uses_compatible_replies(
+                            provider_entry_data, client=provider_client
+                        ),
                     )
                 )
 
@@ -1452,6 +1464,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     shorten_tool_call_id,
                     prepared_user_content,
                     reasoning_route=reasoning_route if tools else None,
+                    include_empty_content=uses_compatible_replies(
+                        provider_entry_data, client=provider_client
+                    ),
                 )
 
             def estimate_input(

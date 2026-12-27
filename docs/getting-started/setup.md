@@ -1,14 +1,27 @@
 # First setup
 
-When you first add the integration, choose your provider. **OpenAI** is the normal choice for most users; choose **Azure OpenAI** only if you already use an Azure OpenAI resource.
+Choose **OpenAI** for direct OpenAI access, **OpenAI-compatible or local** for another server, or **Azure OpenAI** for an Azure resource and deployment.
 
 If you are using OpenAI and do not have an API key yet, see the [OpenAI API key guide](api-key.md). For global OpenAI, the API key is enough when Home Assistant has no [Base URL override](../reference/compatibility.md#base-url).
 
-After the provider connection succeeds, connect the integration to a Home Assistant Voice Assistant and expose the entities you want it to use.
+After connecting, try a short text question before you configure home control.
 
 A fresh installation creates a Conversation agent and a separate AI Task agent. AI Task is optional and does not replace the conversation agent used by Assist. Provider credentials belong to the integration connection; multiple agents on that connection share them.
 
 For an existing entry, see [Change or remove a provider connection](manage-connection.md).
+
+## Connect a compatible model
+
+1. Choose **OpenAI-compatible or local** and enter the base URL reachable from Home Assistant, including the API path. For example, a server might use `http://server.local:11434/v1`. Omit individual resources such as `/chat/completions`. HTTP sends keys and content without encryption.
+2. Check the destination. Enter a key for that server. A blank field sends the placeholder `local-no-key` to servers that accept requests without a real key.
+3. **List available models** requests `/models` on setup and load. The request has a 10-second limit. Turn listing off if your server cannot return a usable list. With listing off and both checks off, EOAI makes no setup request. **Use complete replies** waits for each full answer and handles servers that require an empty text field with Chat tool calls. Turn it off to allow streaming.
+4. Type the exact model ID or choose a suggestion. The first 200 list entries are considered. A single valid ID is suggested. The list alone cannot confirm which models accept chat requests. Choose **Chat Completions** unless your server supports **Responses** and you want to use it.
+5. Choose the optional checks. **Each request can cost money.** A short reply takes one request. The simulated tool exchange uses up to two, asking the model to look up a fictional lamp colour and return the answer. Each request allows up to 128 output tokens. These checks use complete replies, no real tools and no home data. They happen before the assistant exists and are outside its usage counters.
+6. Review the model, destination and results. A failed check stops setup. Correct the settings and select the check again to retry, or leave it off to proceed unverified. Saving creates two text-only agents. The same choice is used when adding an agent to this connection.
+
+Azure setup uses your deployment and offers the same optional checks. See [installation](installation.md#azure-openai) for the endpoint fields.
+
+Try **What is seven plus five?** in Assist with this agent. Device lists, the date and time block and function calling start off on these connections. To enable home control later, check [model support](../reference/compatibility.md#model-ids-and-api-selection), review the prompt and choose the tools, exposed entities and call limit you want to allow. A successful simulated exchange never grants permissions. Home Assistant can still handle local commands before the agent sees them.
 
 ## Select the conversation agent
 
@@ -31,13 +44,13 @@ Home Assistant controls which entities are available to conversation agents thro
 Examples might include lights, switches, climate entities, media players, covers, or sensors whose state is useful in conversation.
 
 !!! important
-    Expose only the entities you want conversation agents to access. Assist exposure makes an entity eligible for access, subject to the caller's permissions. In **Extended OpenAI → Assistant → Prompt & context**, **Include exposed devices** controls whether exposed names and current states are automatically added to model requests. It starts on for new assistants and may be off on an upgraded assistant. Ordinary control of an exposed entity can use Home Assistant's built-in tools.
+    Expose only the entities you want conversation agents to access. Assist exposure makes an entity eligible for access, subject to the caller's permissions. In **Extended OpenAI → Assistant → Prompt & context**, **Include exposed devices** controls whether exposed names and current states are automatically added to model requests. It starts on for new direct OpenAI assistants and off in the compatible and Azure setup above. Check the saved choice after an upgrade. Ordinary control of an exposed entity can use Home Assistant's built-in tools.
 
 ## Test the provider and device control {#test-a-simple-request}
 
 First, use [Run diagnostics](#use-test-agent-when-something-looks-wrong) to test the selected assistant’s provider. It can send a minimal model request without operating devices.
 
-Then test device control with an exposed light. If the Assist pipeline has **Prefer handling commands locally** enabled, Home Assistant can handle a simple command before it reaches EOAI. Say the following and check the light:
+Only test device control after enabling it. Choose an exposed light that is safe to operate. If the Assist pipeline has **Prefer handling commands locally** enabled, Home Assistant can handle a simple command before it reaches EOAI. Say the following and check the light:
 
 > Turn on the kitchen light.
 
@@ -49,14 +62,14 @@ If the assistant cannot see an entity, confirm that it is exposed to Assist and 
 
 ## Choose a model and API mode
 
-As a Home Assistant administrator, open **Extended OpenAI** from the sidebar, select your conversation agent, and open **Assistant → Basics**. The conversation agent's native Home Assistant configuration screen points to this panel.
+As a Home Assistant administrator, open **Extended OpenAI** from the sidebar, select your conversation agent, and open **Assistant → General**. The conversation agent's native Home Assistant configuration screen points to this panel.
 
 For a first setup, it is usually best to:
 
 - choose the model you want to use
-- leave **Provider API format** on **Auto** under **Advanced request settings**
+- for direct OpenAI, leave **Provider API format** on **Auto** under **Advanced request settings**
 - leave memory and Web search off until basic conversations work
-- keep the included Functions configuration unless you intentionally want to customize tools
+- leave tools off for unfamiliar models
 
 Once the basic agent works, enable additional features one at a time.
 
@@ -86,7 +99,7 @@ See [Persistent memory](../features/persistent-memory.md) for storage, privacy, 
 
 ## Optional: configure voice follow-ups
 
-The **Listen for a follow-up** option in **Assistant → Basics** controls whether a compatible voice client listens for an immediate reply after the assistant responds.
+The **Listen for a follow-up** option in **Assistant → General** controls whether a compatible voice client listens for an immediate reply after the assistant responds.
 
 - **HA Default** preserves Home Assistant behavior.
 - **Always** requests a follow-up after successful responses, except Home Assistant's recognised never-mind command.

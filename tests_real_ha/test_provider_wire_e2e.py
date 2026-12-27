@@ -35,6 +35,7 @@ from custom_components.extended_openai_conversation_responses.const import (
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.core import Context, HomeAssistant
+from tests_real_ha.provider_wire_helpers import _chat_sse_text, _raw_client
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 
 _ENTITY_ID = "light.provider_wire"
@@ -83,23 +84,6 @@ def _chat_sse_tool_call(
                     ],
                 },
                 "finish_reason": "tool_calls",
-            }
-        ],
-    }
-    return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
-
-
-def _chat_sse_text(text: str) -> bytes:
-    chunk = {
-        "id": "chatcmpl-provider-wire-2",
-        "object": "chat.completion.chunk",
-        "created": 0,
-        "model": "gpt-5.6",
-        "choices": [
-            {
-                "index": 0,
-                "delta": {"role": "assistant", "content": text},
-                "finish_reason": "stop",
             }
         ],
     }
@@ -418,14 +402,6 @@ async def _agent(
     )
     await _setup_entry(hass, entry)
     return conversation.async_get_agent(hass, entry.entry_id)
-
-
-def _raw_client(agent: Any) -> Any:
-    """Unwrap integration instrumentation while leaving the real SDK intact."""
-    client = agent._client
-    while hasattr(client, "_delegate"):
-        client = client._delegate
-    return client
 
 
 def _install_wire(monkeypatch: Any, agent: Any, replies: list[Any]) -> _ScriptedWire:

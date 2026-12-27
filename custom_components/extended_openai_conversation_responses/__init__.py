@@ -111,6 +111,7 @@ from .helpers import (
     ProviderEndpointError,
     api_provider_from_data,
     configured_api_provider,
+    connection_options,
     entry_api_provider,
     get_authenticated_client,
     get_model_config,
@@ -365,6 +366,7 @@ async def async_setup_entry(
             ),
             api_provider=configured_api_provider(entry.data),
             allow_transient_probe_failure=True,
+            **connection_options(entry.data),
         )
     except ProviderEndpointError as err:
         setup_error = ConfigEntryError(str(err))

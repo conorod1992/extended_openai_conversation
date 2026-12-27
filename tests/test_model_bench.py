@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 from openai import AsyncOpenAI
 import pytest
+from tests.test_management_ui import _entry_pair, _hass, _message
 
 from custom_components.extended_openai_conversation_responses import (
     debug,
@@ -15,7 +16,6 @@ from custom_components.extended_openai_conversation_responses import (
     provider_credentials,
 )
 from homeassistant.exceptions import HomeAssistantError
-from tests.test_management_ui import _entry_pair, _hass, _message
 
 
 @pytest.fixture
@@ -26,6 +26,7 @@ def bench(monkeypatch):
     client = entry.runtime_data = SimpleNamespace(base_url="https://api.openai.com/v1/")
     call = SimpleNamespace(
         type="function_call",
+        call_id="call_test",
         status="completed",
         name="turn_off",
         arguments='{"entity_id":"switch.test"}',
@@ -346,3 +347,177 @@ async def test_large_bench_sdk_cache_and_privacy(bench, model):
             }
         ]
     bench.hass.services.async_call.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("call_id", "passed"),
+    [
+        (None, False),
+        ("", False),
+        ("   ", False),
+        ("abc\n", False),
+        ("c" * 1025, False),
+        ("c" * 1024, True),
+        ("call_123", True),
+    ],
+    ids=("missing", "empty", "spaces", "control", "oversize", "limit", "valid"),
+)
+async def test_bench_requires_usable_call_id_over_sdk(bench, call_id, passed):
+    """Match the production check even when every other field is correct."""
+    requests = []
+
+    def provider(request):
+        requests.append(request)
+        call = {**vars(bench.call), "id": "fc_not_a_call_id"}
+        if call_id is None:
+            del call["call_id"]
+        else:
+            call["call_id"] = call_id
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_test",
+                "object": "response",
+                "model": "gpt-6-luna",
+                "status": "completed",
+                "output": [
+                    {"type": "reasoning", "id": "rs_test", "summary": []},
+                    call,
+                ],
+            },
+        )
+
+    async with AsyncOpenAI(
+        api_key="synthetic",
+        base_url="https://api.openai.com/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)),
+    ) as client:
+        bench.entry.runtime_data = debug.DebugOpenAIClientProxy(client)
+        result = await bench.command(name="gpt-6-luna")
+    assert result["passed"] is passed
+    assert [r.url.path for r in requests] == ["/v1/responses"]
+    bench.usage.async_record_request.assert_awaited_once()
+    bench.hass.services.async_call.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["wrong_type", "null", "long", "invalid_json", "not_list", "wrong_type_output"],
+)
+async def test_bench_rejects_malformed_content(bench, fault):
+    if fault == "wrong_type":
+        bench.call.call_id = 123
+    elif fault == "null":
+        bench.call.call_id = None
+    elif fault == "long":
+        bench.call.arguments += " " * 1024
+    elif fault == "invalid_json":
+        bench.call.arguments = {}
+    elif fault == "not_list":
+        bench.response.output = None
+    elif fault == "wrong_type_output":
+        bench.call.type = "message"
+    assert not (await bench.command(name="gpt-6-luna"))["passed"]
+
+
+@pytest.mark.parametrize("changed", ["credentials", "client", "agent", "catalogue"])
+async def test_bench_after_reply_accounts_usage_and_discards_stale_score(
+    bench, changed, monkeypatch
+):
+    async def record(**kwargs):
+        assert kwargs["successful"] is True
+        if changed == "credentials":
+            bench.entry.data["api_key"] = "replacement"
+        elif changed == "client":
+            bench.entry.runtime_data = None
+        elif changed == "agent":
+            bench.entry.subentries = {}
+        else:
+            monkeypatch.setattr(model_bench, "catalog_generation", lambda: -1)
+
+    bench.usage.async_record_request.side_effect = record
+    with pytest.raises(HomeAssistantError, match="Refresh Diagnostics"):
+        await bench.command(name="gpt-6-luna")
+    bench.usage.async_record_request.assert_awaited_once()
+    bench.create.assert_awaited_once()
+
+
+async def test_bench_stops_when_model_data_cannot_honor_selection(bench, monkeypatch):
+    assert not model_bench._tiers("not-a-catalogue-model")
+    build = model_bench.build_provider_request_snapshot
+
+    def downgrade(*args, **kwargs):
+        result = build(*args, **kwargs)
+        result.api_kwargs.pop("service_tier", None)
+        return result
+
+    monkeypatch.setattr(model_bench, "build_provider_request_snapshot", downgrade)
+    with pytest.raises(HomeAssistantError, match="tier could not be applied"):
+        await bench.command(name="gpt-6-luna")
+    bench.create.assert_not_awaited()
+
+
+async def test_bench_client_disappears_during_model_refresh(bench, monkeypatch):
+    def models():
+        bench.entry.runtime_data = None
+        return [{"id": "gpt-6-luna"}]
+
+    monkeypatch.setattr(model_bench, "catalog_picker_models", models)
+    with pytest.raises(HomeAssistantError, match="client is unavailable"):
+        await bench.command(name="gpt-6-luna")
+    bench.create.assert_not_awaited()
+
+
+async def test_bench_stale_provider_failure_cannot_prompt_for_new_key(
+    bench, monkeypatch
+):
+    from openai import OpenAIError
+
+    def stale(**kwargs):
+        bench.entry.data["api_key"] = "replacement"
+        raise OpenAIError("untrusted response text")
+
+    recover = Mock()
+    monkeypatch.setattr(model_bench, "request_reauthentication", recover)
+    bench.create.side_effect = stale
+    with pytest.raises(HomeAssistantError) as err:
+        await bench.command(name="gpt-6-luna")
+    assert "untrusted response text" not in str(err.value)
+    recover.assert_not_called()
+    bench.usage.async_record_request.assert_awaited_once()
+
+
+async def test_bench_missing_status_is_not_a_completed_call(bench):
+    del bench.response.status
+    with pytest.raises(HomeAssistantError, match="did not complete"):
+        await bench.command(name="gpt-6-luna")
+    assert not bench.usage.async_record_request.await_args.kwargs["successful"]
+
+
+async def test_bench_deadline_reports_possible_charge(bench, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(
+        model_bench, "asyncio", SimpleNamespace(timeout=lambda _: asyncio.timeout(0))
+    )
+
+    async def hold(**kwargs):
+        await asyncio.Event().wait()
+
+    bench.create.side_effect = hold
+    with pytest.raises(HomeAssistantError, match="may still be billed"):
+        await bench.command(name="gpt-6-luna")
+    assert not bench.usage.async_record_request.await_args.kwargs["successful"]
+
+    async def late(**kwargs):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return bench.response
+
+    bench.create.side_effect = late
+    with pytest.raises(HomeAssistantError, match="may still be billed"):
+        await bench.command(name="gpt-6-luna")
+    assert bench.create.await_count == 2
+    assert bench.usage.async_record_request.await_count == 2
+    assert not bench.usage.async_record_request.await_args.kwargs["successful"]

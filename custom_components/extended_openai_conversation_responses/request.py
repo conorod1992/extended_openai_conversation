@@ -67,6 +67,7 @@ from .helpers import (
     api_provider_from_data,
     inherits_direct_openai_model,
     is_native_openai_connection,
+    uses_compatible_replies,
 )
 from .knowledge import KNOWLEDGE_TOOL_NAMES, knowledge_tools
 from .memory import MEMORY_TOOL_NAMES, memory_tools
@@ -539,6 +540,8 @@ def request_model_capabilities(
                 "legacy_max_tokens": "chat_completions_only",
             },
         }
+    if uses_compatible_replies(entry_data, client=client):
+        capabilities = {**capabilities, "streaming": False}
     return capabilities
 
 

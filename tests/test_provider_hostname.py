@@ -71,3 +71,23 @@ def test_hosted_web_search_accepts_documented_openai_residency_hosts():
         "http://jp.api.openai.com/v1",
     ):
         assert not supports_openai_hosted_tools("openai", url)
+
+
+@pytest.mark.parametrize("version", ["2.21.0", "2.45.0", "3.26.0"])
+def test_account_headers_cover_case_sensitive_sdk_merges(monkeypatch, version):
+    from custom_components.extended_openai_conversation_responses import helpers
+
+    monkeypatch.setattr(helpers.openai, "__version__", version)
+    monkeypatch.setenv(
+        "OPENAI_CUSTOM_HEADERS",
+        "authorization: unrelated\nAuTHorizATiON: unrelated\nX-Custom: unrelated",
+    )
+    fields = helpers._connection_headers("selected", "specific-org", False)
+    assert fields["Authorization"] == "Bearer selected"
+    assert fields["OpenAI-Organization"] == "specific-org"
+    assert fields["OpenAI-Project"] is fields["X-Custom"] is helpers.omit
+    for name in ("authorization", "AuTHorizATiON"):
+        if version.startswith("2."):
+            assert fields[name] is helpers.omit
+        else:
+            assert name not in fields

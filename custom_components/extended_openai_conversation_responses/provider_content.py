@@ -2,7 +2,17 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
+
+
+def valid_tool_call_id(value: object) -> TypeGuard[str]:
+    """Only pair tool results with bounded, printable, nonblank call IDs."""
+    return (
+        isinstance(value, str)
+        and 1 <= len(value) <= 1024
+        and value.isprintable()
+        and not value.isspace()
+    )
 
 
 @dataclass(frozen=True, slots=True)
