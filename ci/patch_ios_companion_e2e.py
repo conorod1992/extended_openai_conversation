@@ -19,60 +19,60 @@ MARKER = """    // MARK: - Helpers
 """
 
 HELPERS = r'''
-    private func openExtendedOpenAIAndEditAgent() {
-        let extendedOpenAI = webElement(labelContaining: "extended openai")
-        tapEOAIElement(
-            webElement(labelContaining: "sidebar toggle"),
-            until: extendedOpenAI,
-            "frontend sidebar",
-            requireHittable: false
-        )
+    private var eoaiName: XCUIElement {
+        app.webViews.firstMatch.textFields
+            .matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Assistant name"))
+            .firstMatch
+    }
 
-        // A custom panel can be below the visible portion of the mobile drawer.
-        // The sidebar exposes the entry before it can be tapped. Scroll the
-        // open drawer instead of toggling it again while the entry is off-screen.
-        var sidebarScrolls = 0
-        while !extendedOpenAI.isHittable, sidebarScrolls < 6 {
-            app.webViews.firstMatch.swipeUp()
-            sidebarScrolls += 1
-        }
-        XCTAssertTrue(extendedOpenAI.isHittable, "Extended OpenAI sidebar entry stayed off-screen")
+    private func openEOAIGeneral() {
         let webView = app.webViews.firstMatch
-        // Mobile navigation is a native select named Page. A loose "assistant"
-        // match instead opens the separate Editing assistant select on Overview.
-        // WebKit exposes an HTML select as Button or Other across iOS builds.
-        // Its label and current value identify the control, unlike the separate
-        // static Page label or the Editing assistant select.
-        let pageSelector = webView.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@ AND value == %@", "Page", "Overview"))
+        wait(for: webView, timeout: Timeout.frontend, "HA frontend WebView")
+        let navigate = webView.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Navigate"))
             .firstMatch
-        // A late native permission sheet can swallow the sidebar tap. The
-        // sidebar label is not proof that the management panel actually opened.
-        tapEOAIElement(extendedOpenAI, until: pageSelector, "Extended OpenAI management panel")
-        // The Overview document also contains an off-screen Other/StaticText
-        // named Assistant. Query only the native select-menu button: evaluating
-        // hittability on that unrelated heading can itself raise an XCTest error
-        // before tapEOAIElement gets a chance to open the Page selector.
-        let assistantPage = app.buttons
-            .matching(NSPredicate(format: "label == %@", "Assistant"))
-            .firstMatch
-        tapEOAIElement(pageSelector, until: assistantPage, "EOAI Assistant page option")
-        let selectedAssistantPage = webView.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@ AND value == %@", "Page", "Assistant"))
-            .firstMatch
-        tapEOAIElement(assistantPage, until: selectedAssistantPage, "selected EOAI Assistant page")
-        let basics = webElement(labelContaining: "basics")
-        if basics.waitForExistence(timeout: Timeout.optional) && basics.isHittable {
-            basics.tap()
+        // Cold launch can restore the precise route, EOAI Overview or HA's
+        // dashboard. Only open the drawer when the EOAI toolbar is absent.
+        if !navigate.waitForExistence(timeout: Timeout.optional) && !eoaiName.exists {
+            let extendedOpenAI = webElement(labelContaining: "extended openai")
+            tapEOAIElement(
+                webElement(labelContaining: "sidebar toggle"),
+                until: extendedOpenAI,
+                "frontend sidebar",
+                requireHittable: false
+            )
+
+            var sidebarScrolls = 0
+            while !extendedOpenAI.isHittable, sidebarScrolls < 6 {
+                webView.swipeUp()
+                sidebarScrolls += 1
+            }
+            XCTAssertTrue(extendedOpenAI.isHittable, "Extended OpenAI sidebar entry stayed off-screen")
+            tapEOAIElement(extendedOpenAI, until: navigate, "Extended OpenAI navigation")
         }
+        if !eoaiName.exists {
+            // The Assistant group heading and the editing scope aren't links.
+            let general = webView.links
+                .matching(NSPredicate(format: "label ==[c] %@", "General"))
+                .firstMatch
+            tapEOAIElement(navigate, until: general, "EOAI destinations")
+            tapEOAIElement(general, until: eoaiName, "EOAI General")
+        }
+        wait(for: eoaiName, timeout: Timeout.frontend, "EOAI Assistant name field")
+    }
 
-        // Simulator startup can delay the native notification sheet until here.
-        grantNotificationPermission()
+    private func captureEOAI(_ label: String) {
+        let screen = XCTAttachment(screenshot: app.screenshot())
+        screen.name = label
+        screen.lifetime = .keepAlways
+        add(screen)
+    }
 
-        let nameField = webView.textFields
-            .matching(NSPredicate(format: "label == %@", "Agent name"))
-            .firstMatch
-        wait(for: nameField, timeout: Timeout.frontend, "EOAI Agent name field")
+    private func openExtendedOpenAIAndEditAgent() {
+        openEOAIGeneral()
+        captureEOAI("EOAI General")
+        dismissLateNotificationPrompts()
+        let nameField = eoaiName
         XCTAssertEqual(nameField.value as? String, "Companion acceptance assistant")
 
         // The system permission alert can arrive after the in-app request
@@ -85,7 +85,7 @@ HELPERS = r'''
             focusAttempts += 1
         } while !app.keyboards.firstMatch.waitForExistence(timeout: Timeout.optional) && focusAttempts < 3
         guard app.keyboards.firstMatch.exists else {
-            XCTFail("Keyboard never came up for the EOAI Agent name")
+            XCTFail("Keyboard never came up for the EOAI Assistant name")
             return
         }
         // This simulator's command-A moves the caret to the beginning without
@@ -95,12 +95,12 @@ HELPERS = r'''
         nameField.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         nameField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existingName.count))
         guard nameField.value as? String == "" else {
-            XCTFail("EOAI Agent name was not cleared: \(String(describing: nameField.value))")
+            XCTFail("EOAI Assistant name was not cleared: \(String(describing: nameField.value))")
             return
         }
         nameField.typeText("Companion app iOS saved title")
         guard nameField.value as? String == "Companion app iOS saved title" else {
-            XCTFail("EOAI Agent name did not match before Save: \(String(describing: nameField.value))")
+            XCTFail("EOAI Assistant name did not match before Save: \(String(describing: nameField.value))")
             return
         }
 
@@ -113,14 +113,29 @@ HELPERS = r'''
         keyboardDone.tap()
         XCTAssertTrue(
             app.keyboards.firstMatch.waitForNonExistence(timeout: Timeout.screen),
-            "Keyboard stayed on screen before saving the EOAI Agent"
+            "Keyboard stayed on screen before saving the EOAI assistant"
         )
 
+        // The review shortcut scrolls to the in-flow footer. Only the second
+        // button commits, so never retry its tap on an ambiguous response.
+        let review = webElement(labelContaining: "review changes")
+        wait(for: review, timeout: Timeout.frontend, "EOAI review shortcut")
+        review.tap()
+        let save = webElement(labelContaining: "save changes")
         tapWebElement(labelContaining: "save changes", timeout: Timeout.frontend, "EOAI Save changes")
-        let savedField = webView.textFields
-            .matching(NSPredicate(format: "value == %@", "Companion app iOS saved title"))
+        XCTAssertTrue(save.waitForNonExistence(timeout: Timeout.frontend), "EOAI save did not settle")
+        verifyEOAITitle("after saving")
+        captureEOAI("EOAI saved")
+    }
+
+    private func verifyEOAITitle(_ stage: String) {
+        let saved = app.webViews.firstMatch.textFields
+            .matching(NSPredicate(
+                format: "label BEGINSWITH[c] %@ AND value == %@",
+                "Assistant name", "Companion app iOS saved title"
+            ))
             .firstMatch
-        wait(for: savedField, timeout: Timeout.frontend, "saved EOAI Agent name")
+        wait(for: saved, timeout: Timeout.frontend, "EOAI saved Assistant name \(stage)")
     }
 
     private func tapEOAIElement(
@@ -163,19 +178,18 @@ HELPERS = r'''
     private func dismissLateNotificationAlert() {
         guard dismissLateNotificationPrompts(waitForAlert: Timeout.optional) else { return }
         // The permission sheet may have consumed the original field tap.
-        app.webViews.firstMatch.textFields
-            .matching(NSPredicate(format: "label == %@", "Agent name"))
-            .firstMatch.tap()
+        eoaiName.tap()
     }
 
     private func verifyExtendedOpenAIAfterBackgroundResume() {
         XCUIDevice.shared.press(.home)
         app.activate()
-
-        let savedField = app.webViews.firstMatch.textFields
-            .matching(NSPredicate(format: "value == %@", "Companion app iOS saved title"))
-            .firstMatch
-        wait(for: savedField, timeout: Timeout.frontend, "EOAI Agent name after background resume")
+        verifyEOAITitle("after returning from the background")
+        app.terminate()
+        app.launch()
+        openEOAIGeneral()
+        verifyEOAITitle("after relaunch")
+        captureEOAI("EOAI relaunched")
     }
 
 '''

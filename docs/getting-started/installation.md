@@ -1,7 +1,7 @@
 # Installation
 
 !!! note "Choose the documentation for your version"
-    This page follows the development version. If your installer shows only two providers, use the instructions for [7.0.2](https://github.com/conorod1992/extended_openai_conversation/blob/7.0.2/docs/getting-started/installation.md). Earlier releases have different requirements. [6.8.3 README](https://github.com/conorod1992/extended_openai_conversation/blob/6.8.3/README.md)
+    If your installer shows only two providers, use the instructions for [7.0.2](https://github.com/conorod1992/extended_openai_conversation/blob/7.0.2/docs/getting-started/installation.md). Earlier releases have different requirements. [6.8.3 README](https://github.com/conorod1992/extended_openai_conversation/blob/6.8.3/README.md)
 
 This guide gets the integration installed and visible in Home Assistant. Configuration comes next in [First setup](setup.md).
 

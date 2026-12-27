@@ -47,6 +47,11 @@ for (const query of ["", "conversation timeout"]) test(`unchanged renders skip e
     panel._render();
     const root = panel.shadowRoot;
     const queries = [];
+    const all = root.querySelectorAll;
+    root.querySelectorAll = function(selector) {
+      queries.push(selector);
+      return all.call(this, selector);
+    };
     const original = root.querySelector;
     root.querySelector = function(selector) {
       queries.push(selector);
@@ -54,7 +59,7 @@ for (const query of ["", "conversation timeout"]) test(`unchanged renders skip e
     };
     const count = () => Object.fromEntries([
       ["guidance", '#config-model .form-grid'],
-      ["clarity", 'style[data-eoc-configuration-clarity]'],
+      ["clarity", '[data-mobile-destinations] a'],
     ].map(([name, selector]) => [name, queries.filter((query) => query === selector).length]));
     try {
       for (let i = 0; i < 10; i++) panel._render();
@@ -65,10 +70,11 @@ for (const query of ["", "conversation timeout"]) test(`unchanged renders skip e
       panel._error = null;
       panel._render();
       return {unchanged, replaced:count(), restored:Boolean(root.querySelector('[data-config="chat_model"]'))};
-    } finally { root.querySelector = original; }
+    } finally { root.querySelector = original; root.querySelectorAll = all; }
   }, query);
   console.log("Enhancement query counts", result);
   expect(result.unchanged).toEqual({guidance:0, clarity:0});
   expect(result.replaced.guidance).toBe(0);
+  expect(result.replaced.clarity).toBeGreaterThan(0);
   expect(result.restored).toBe(true);
 });

@@ -1,6 +1,6 @@
 # Native Function Tools
 
-Native Function Tools are implemented by Extended OpenAI. Open **Extended OpenAI → Capabilities → Functions → + Add → Function Tool**, then choose **Insert Built-in Function** to insert the current editable preset into the YAML editor. The catalogue, labels, and schemas in that UI are authoritative; presets may evolve.
+Native Function Tools are implemented by Extended OpenAI. Open **Extended OpenAI → Capabilities → Function Tools → + Add → Function Tool**, then choose **Insert Built-in Function** to insert the current editable preset into the YAML editor. The catalogue, labels, and schemas in that UI are authoritative; presets may evolve.
 
 ## Built-in operations
 
@@ -50,7 +50,7 @@ Include an authorized target such as `entity_id`, `device_id`, `area_id`, `floor
 
 For `light.turn_on` and `light.toggle`, use `color_temp_kelvin` with a value inside the lamp's supported range. EOAI rejects the [retired light fields](https://developers.home-assistant.io/blog/2024/12/14/kelvin-preferred-color-temperature-unit/) `kelvin` and `color_temp` before dispatch or scheduling, even alongside a Kelvin value. A `color_temp` number is in mireds. Convert it to kelvin before changing the field name. Check [Home Assistant's light actions](https://www.home-assistant.io/integrations/light/) for other options.
 
-If you enable **Correct safe tool-call errors automatically** in **Assistant → Basics**, EOAI can ask the model to correct these fields before dispatch. The same setting applies to invalid statistics units. It is off by default. [Check how corrections affect limits and cost](index.md).
+If you enable **Correct safe tool-call errors automatically** in **Assistant → General**, EOAI can ask the model to correct these fields before dispatch. The same setting applies to invalid statistics units. It is off by default. [Check how corrections affect limits and cost](index.md).
 
 If EOAI cannot finish validating a custom native action, it stops that call before dispatch. A local validation failure does not ask the model for another action. Check the Function Tool definition and Home Assistant logs for a validation failure. If the host is busy, also check system load. Check the device or **Scheduled Actions** before repeating a request that contained several actions.
 
@@ -87,7 +87,7 @@ For example, read `result.series['sensor.study_temperature'].rows` and `result.s
 
 Saved tools without `statistics_format` keep their row lists at `result[statistic_id]`, default to `change` and include the calendar period containing the end. Leave this format in place if a template, composite or rule depends on it. For an exclusive end alone, allow `end_mode` in the tool's `spec.parameters.properties` and pass `end_mode: exclusive` in the request.
 
-To adopt measurements, check every consumer first. In **Capabilities → Functions**, edit the existing tool. Keep its callable name, update the description and parameter help to match the units and date rules above, and set its implementation as shown below. Update dependent result paths and test a familiar reading before relying on the answer. Remove the format option or set it to `rows` to restore the previous format and defaults.
+To adopt measurements, check every consumer first. In **Capabilities → Function Tools**, edit the existing tool. Keep its callable name, update the description and parameter help to match the units and date rules above, and set its implementation as shown below. Update dependent result paths and test a familiar reading before relying on the answer. Remove the format option or set it to `rows` to restore the previous format and defaults.
 
 ```yaml
 function:

@@ -1,6 +1,6 @@
 # Speech processing
 
-Configure spoken-output cleanup from **Extended OpenAI → Assistant → Speech**.
+Configure spoken-output cleanup from **Extended OpenAI → Assistant → Spoken response**.
 
 Speech processing creates a cleaner version of the assistant response for text-to-speech without replacing the original model response stored in conversation history, archives, ChatLog and later conversation context.
 

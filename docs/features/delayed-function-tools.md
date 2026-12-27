@@ -4,7 +4,7 @@ Use one **Execute services** Function Tool to turn off a light now, in 20 minute
 
 ## Set up one Execute services card
 
-1. Open **Extended OpenAI → Capabilities → Functions** and select your assistant.
+1. Open **Extended OpenAI → Capabilities → Function Tools** and select your assistant.
 2. If you already have an **Execute services** card, open **Edit** on that card. Add `action_timing: true` on its own line at the same indentation as `spec` and `function`. Select **Validate**, then **Save**.
 3. If you are adding the tool, select **Add Function Tool → Insert Built-in Function → Execute services**. The preset already opts in. You can also paste this complete card into the YAML editor. Use **Validate** and **Save** and make sure the card is enabled.
 
@@ -96,7 +96,7 @@ The legacy scheduling schema must declare an object with at least one of `hours`
 
 ## Scheduling a custom Composite
 
-Open the Composite in **Capabilities → Functions** and select **Validate**.
+Open the Composite in **Capabilities → Function Tools** and select **Validate**.
 The scheduling preview checks the YAML locally and explains which contract the
 sequence can use. It leaves the draft and the queue untouched.
 

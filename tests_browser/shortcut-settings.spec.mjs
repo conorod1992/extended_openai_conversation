@@ -102,7 +102,7 @@ for (const persisted of [false, true]) {
     const save = panel.locator("#save-config");
     await save.press("Enter");
     await panel.locator("#confirm-accept").press("Enter");
-    await expect(panel.locator("#toast")).toContainText(/unconfirmed.*Jarvis.*Save again.*without resending/i);
+    await expect(panel.locator("#toast")).toContainText(/unconfirmed.*Jarvis.*Refresh settings.*without resending/i);
     await expect(camera).toBeChecked();
     await save.press("Enter");
     await expect(panel.locator("#toast")).toContainText("Configuration refreshed");
@@ -311,7 +311,7 @@ test("Unverified Request Rule permissions prompt a restart check without replayi
   await save.press("Enter");
   await panel.locator("#confirm-accept").press("Enter");
   const toast = panel.locator("#toast");
-  await expect(toast).toContainText(/unconfirmed.*Jarvis.*Save again.*current.*without resending.*after Home Assistant restarts/i);
+  await expect(toast).toContainText(/unconfirmed.*Jarvis.*Refresh settings.*current.*without resending.*after Home Assistant restarts/i);
   await expect(toast).toBeInViewport({ratio:1});
   expect(await toast.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await save.press("Enter");

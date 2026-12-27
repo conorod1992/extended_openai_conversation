@@ -141,7 +141,28 @@
       },
       "setup_review": {
         "title": "Review the text-only setup",
-        "description": "Save `{model}` using **{mode}** at `{origin}` for Conversation and AI Task.\n\n- Short reply {text}\n- Simulated tool exchange {tools}\n\n✓ Passed at setup · — Unverified\n\nDevice lists and tools start off. These checks cover full text replies. Streaming, structured AI Task output and home control remain unverified.",
+        "description": "Save `{model}` using **{mode}** at `{origin}` for Conversation and AI Task.\n\n- Short reply — not tested\n- Simulated tool exchange — not tested\n\nDevice lists and tools start off. Streaming, structured AI Task output and home control remain unverified.",
+        "data": {
+          "decision": "Next step"
+        }
+      },
+      "setup_review_tools": {
+        "title": "Review the text-only setup",
+        "description": "Save `{model}` using **{mode}** at `{origin}` for Conversation and AI Task.\n\n- Short reply — not tested\n- Simulated tool exchange — passed\n\nDevice lists and tools start off. Streaming, structured AI Task output and home control remain unverified.",
+        "data": {
+          "decision": "Next step"
+        }
+      },
+      "setup_review_reply": {
+        "title": "Review the text-only setup",
+        "description": "Save `{model}` using **{mode}** at `{origin}` for Conversation and AI Task.\n\n- Short reply — passed\n- Simulated tool exchange — not tested\n\nDevice lists and tools start off. Streaming, structured AI Task output and home control remain unverified.",
+        "data": {
+          "decision": "Next step"
+        }
+      },
+      "setup_review_reply_tools": {
+        "title": "Review the text-only setup",
+        "description": "Save `{model}` using **{mode}** at `{origin}` for Conversation and AI Task.\n\n- Short reply — passed\n- Simulated tool exchange — passed\n\nDevice lists and tools start off. Streaming, structured AI Task output and home control remain unverified.",
         "data": {
           "decision": "Next step"
         }
@@ -191,7 +212,7 @@
         "init": {
           "data": {
             "name": "Agent name",
-            "management_panel": "Configuration location",
+            "management_panel": "Open these settings from the sidebar",
             "max_tokens": "Maximum tokens to return in response",
             "model": "Completion Model",
             "api_mode": "API mode",
@@ -259,7 +280,7 @@
       "abort": {
         "entry_not_loaded": "The integration entry is not loaded. Enable or repair the provider connection and try again.",
         "reconfigure_successful": "Conversation agent reconfigured successfully.",
-        "agent_configuration_managed_in_panel": "Conversation-agent behaviour is managed from Extended OpenAI > Configuration in the sidebar."
+        "agent_configuration_managed_in_panel": "Open Extended OpenAI from the sidebar and choose an assistant to change its settings."
       },
       "error": {
         "invalid_name": "Enter an agent name of at most 255 characters."
@@ -328,7 +349,7 @@
           "manage_knowledge": "Manage knowledge"
         },
         "menu_option_descriptions": {
-          "test_agent": "Run safe local checks and one minimal model request.",
+          "test_agent": "Run local checks and send up to one short model request. The provider may charge for it.",
           "manage_memory": "Open the user-scoped memory management panel.",
           "manage_knowledge": "Open the per-agent Knowledge Library management panel."
         }
@@ -336,7 +357,8 @@
       "test_agent": {
         "data": {
           "agent_id": "Conversation agent"
-        }
+        },
+        "description": "Run local checks and send up to one short model request. The provider may charge for it."
       },
       "test_result": {
         "data": {
@@ -618,7 +640,7 @@
     },
     "query_image": {
       "name": "Query image",
-      "description": "Take in images and answer questions about them",
+      "description": "Send images to the selected provider and ask a question.",
       "fields": {
         "azure_model": {
           "name": "Azure underlying model",
@@ -639,12 +661,12 @@
         },
         "prompt": {
           "name": "Prompt",
-          "description": "The text to ask about image",
+          "description": "Question to ask about the images.",
           "example": "What’s in this image?"
         },
         "images": {
           "name": "Images",
-          "description": "A list of images that would be asked"
+          "description": "Images to send to the provider."
         },
         "max_tokens": {
           "name": "Max Tokens",
@@ -685,7 +707,7 @@
     },
     "change_config": {
       "name": "Change configuration",
-      "description": "Changes the configuration of the integration.",
+      "description": "Updates this shared provider connection. A new endpoint can receive the saved key if you omit it. Use Reconfigure to review the destination first.",
       "fields": {
         "config_entry": {
           "name": "Config Entry",
@@ -708,8 +730,8 @@
           "description": "The organization."
         },
         "skip_authentication": {
-          "name": "Skip Authentication",
-          "description": "Skip authentication."
+          "name": "Skip model-list validation",
+          "description": "Skip the model-list check. Requests still use the key."
         },
         "api_provider": {
           "name": "API Provider",
@@ -775,7 +797,7 @@
     },
     "retired_model": {
       "title": "Retired model choices for an Extended OpenAI assistant",
-      "description": "OpenAI rejected **{model}** for **{assistant}** after the scheduled shutdown date (**{shutdown_at}**). For a conversation assistant, check Assistant → Basics and model overrides in Request Rules. For an AI Task agent, choose Reconfigure on that agent in Home Assistant."
+      "description": "OpenAI rejected **{model}** for **{assistant}** after the scheduled shutdown date (**{shutdown_at}**). For a conversation assistant, check Assistant → Model & provider and model overrides in Request Rules. For an AI Task agent, choose Reconfigure on that agent in Home Assistant."
     }
   }
 }

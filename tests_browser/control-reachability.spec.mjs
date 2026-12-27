@@ -138,12 +138,23 @@ for (const viewport of reachabilityInventory.viewports) {
       };
     });
     await panel.locator("#config-max_tokens").fill("-1");
+    const review = panel.locator("[data-review=config]");
+    if (viewport.width <= 800) {
+      await expect(review).toHaveAccessibleName("Review changes");
+      await auditControls(page, panel, viewport.name + "/review assistant", review.locator(".."));
+      await review.click();
+      await expect(panel.locator("#dirty-state")).toBeFocused();
+      await expect(panel.locator("#save-config")).toBeInViewport();
+    } else {
+      await expect(review).toBeHidden();
+    }
     await panel.locator("#save-config").click();
     await expect(panel.locator("[data-config-error]")).toBeVisible();
     await auditControls(page, panel, `${viewport.name}/validation recovery`, panel.locator("#configuration-errors"));
     await panel.locator("[data-config-error]").click();
     await expect(panel.locator("#config-max_tokens")).toBeFocused();
     await panel.locator("#revert-config").click();
+    await expect(review).toBeHidden();
 
     await panel.evaluate(host => host._navigate("data-memory", "memories"));
     await panel.locator("#list-search").fill("recovery-probe-no-matches");
@@ -262,6 +273,8 @@ for (const viewport of reachabilityInventory.viewports) {
     await page.evaluate(() => { accessReachability.fail = true; setReachabilityRole(false); });
     const retryAccess = panel.locator("#retry-assistant-access");
     await expect(retryAccess).toBeVisible();
+    await expect(panel.locator("[data-review=config]")).toBeHidden();
+    await expect(panel.locator("#pending-config:not(:empty)")).toHaveCount(0);
     await auditControls(page, panel, viewport.name + "/assistant access", retryAccess.locator(".."));
     await expect(tokens).toHaveCount(0);
     await page.evaluate(() => { accessReachability.fail = false; });
@@ -269,6 +282,7 @@ for (const viewport of reachabilityInventory.viewports) {
     await expect(retryAccess).toHaveCount(0);
     await page.evaluate(() => setReachabilityRole(true));
     await expect(tokens).toHaveValue("1571");
+    if (viewport.width <= 800) await expect(panel.locator("[data-review=config]")).toBeVisible();
 
     await panel.evaluate(async host => {
       accessReachability.removed = true;
@@ -276,6 +290,7 @@ for (const viewport of reachabilityInventory.viewports) {
     });
     const removed = panel.getByRole("region", {name:"Assistant removed"});
     await expect(removed.getByRole("textbox")).toHaveValue(/"max_tokens": 1571/);
+    await expect(panel.locator("[data-review=config]")).toBeHidden();
     await auditControls(page, panel, viewport.name + "/removed assistant draft", removed);
     await removed.locator("[data-dismiss-recovery-copy]").click();
     await expect(panel.locator("#agent")).toHaveValue("scale-agent-1");

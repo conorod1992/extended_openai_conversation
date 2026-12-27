@@ -174,6 +174,11 @@ async def _start_ws_bridge(
 
 
 def _lazy_browser_client(hass: HomeAssistant, hass_ws_client: Any):
+    """Create the owner when the browser sends its first request."""
+    return _browser_connection(hass, lambda: _admin_client(hass, hass_ws_client))
+
+
+def _browser_connection(hass: HomeAssistant, connect):
     """Authenticate on first use, without reconnecting or replaying a command."""
 
     class BrowserClient:
@@ -184,7 +189,7 @@ def _lazy_browser_client(hass: HomeAssistant, hass_ws_client: Any):
 
         async def send_json_auto_id(self, message):
             if self.client is None:
-                self.client = await _admin_client(hass, hass_ws_client)
+                self.client = await connect()
             await self.client.send_json_auto_id(message)
 
         async def receive_json(self):
@@ -324,19 +329,9 @@ async def test_broadcast_admission_retires_composer_without_duplicate_delivery(
 
     hass.services.async_register("assist_satellite", "announce", announce)
 
-    class BrowserClient:
-        client = None
-        _eoai_test_hass = hass
-
-        async def send_json_auto_id(self, message):
-            if self.client is None:
-                self.client = await _admin_client(hass, hass_ws_client)
-            await self.client.send_json_auto_id(message)
-
-        async def receive_json(self):
-            return await self.client.receive_json()
-
-    runner, backend_url = await _start_ws_bridge(BrowserClient())
+    runner, backend_url = await _start_ws_bridge(
+        _lazy_browser_client(hass, hass_ws_client)
+    )
     try:
         await _run_playwright(
             repo_root=Path(__file__).resolve().parent.parent,

@@ -1,5 +1,6 @@
 import {expect,test} from "@playwright/test";
 import {fixtureUrl,expectHarnessClean,trackPageErrors} from "./browser-helpers.mjs";
+import {shipped} from "./fixture-assets.mjs";
 
 test("Voice recovery publishes invalid rows into an already edited replacement panel",async({page})=>{
   for(const finish of ["correct","discard"]) {
@@ -48,11 +49,19 @@ test("Voice recovery publishes invalid rows into an already edited replacement p
   await expect(panel.locator("[data-voice-mapping-row]")).toHaveCount(2);
   await expect(panel.locator("#save-config")).toBeVisible();
   await page.evaluate(()=>browserHarness.releaseVoiceSave());
-  await expect.poll(()=>panel.evaluate(async p=>{
+  // The unbundled draft reader owns a different WeakMap than Vite's inline
+  // module. Exercise the same invalid draft across a real remount in both.
+  if (!shipped) await expect.poll(()=>panel.evaluate(async p=>{
     const {captureVoiceMappingDraft}=await import("/custom_components/extended_openai_conversation_responses/frontend/voice-mapping-draft.js");
     return captureVoiceMappingDraft(p)?.map(row=>row.deviceId);
   })).toEqual(["living","living"]);
-  await expect(panel.locator(".voice-device-id").nth(0)).toHaveValue("living");
+  const devices = panel.locator(".voice-device-id");
+  const draft = () => devices.evaluateAll(fields => fields.map(field => field.value));
+  await expect.poll(draft).toEqual(["living","living"]);
+  await panel.evaluate(p=>p._navigate("assistant","prompt-context"));
+  await expect(panel.locator('[data-config="prompt"]')).toHaveValue("Newer prompt owned by replacement");
+  await panel.evaluate(p=>p._navigate("assistant","voice"));
+  await expect.poll(draft).toEqual(["living","living"]);
   await expect(panel.locator('[data-error="voice_device_mappings"]')).toContainText("more than once");
   if(finish==="correct") {
     await panel.locator(".voice-satellite-picker").nth(0).evaluate(picker=>{

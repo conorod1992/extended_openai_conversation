@@ -6,12 +6,17 @@ import {NAVIGATION} from "../custom_components/extended_openai_conversation_resp
 const currentManagementPaths = new Set(
   NAVIGATION.flatMap((page) => page.sections.length
     ? page.sections.map((section) => `${page.id}/${section.id}`)
-    : page.id === "overview" ? ["overview"] : []),
+    : [page.id]),
 );
 const latencyPaths = LATENCY_ROUTES.map((route) => route.path);
 assert.equal(new Set(latencyPaths).size, LATENCY_ROUTES.length, "each route is measured once");
 assert.equal(new Set(LATENCY_ROUTES.map((route) => route.name)).size, LATENCY_ROUTES.length, "metric names must be unique");
 assert.deepEqual([...latencyPaths].sort(), [...currentManagementPaths].sort(), "measure every current management route");
+const accessibility = await readFile("ci/frontend_latency/accessibility.spec.mjs", "utf8");
+const narrow = JSON.parse(accessibility.match(/NARROW_ROUTES = (\[.*?\]);/)[1]);
+for (const path of ["guide", "usage-maintenance/usage"]) {
+  assert.ok(narrow.includes(LATENCY_ROUTES.find(route => route.path === path).name), `scan ${path} at mobile sizes`);
+}
 for (const route of LATENCY_ROUTES) {
   assert.ok(route.name?.trim(), `missing metric name for ${route.path}`);
   const [page, subsection = null] = route.path.split("/");

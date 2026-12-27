@@ -9,11 +9,11 @@ import pytest
 
 from homeassistant.core import HomeAssistant
 from tests_real_ha.test_browser_backend_acceptance import (
+    _lazy_browser_client,
     _run_playwright,
     _start_ws_bridge,
 )
 from tests_real_ha.test_management_backend_acceptance import (
-    _admin_client,
     _entry,
     _setup_entry,
 )
@@ -28,7 +28,7 @@ async def test_two_tabs_reject_a_stale_rule_writer(
 ) -> None:
     entry = _entry("Enhanced two-tab conflict")
     await _setup_entry(hass, entry)
-    client = await _admin_client(hass, hass_ws_client)
+    client = _lazy_browser_client(hass, hass_ws_client)
     runner, backend_url = await _start_ws_bridge(client)
     record(stress_trace, "open_shared_backend", tabs=2)
     try:

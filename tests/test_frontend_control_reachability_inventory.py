@@ -111,6 +111,22 @@ def test_reachability_campaign_is_part_of_normal_and_nightly_browser_discovery()
         ) in reviewed
 
 
+def test_review_controls_account_for_both_mobile_save_footers() -> None:
+    controls = next(
+        entry
+        for entry in _payload()["conditional_controls"]
+        if entry["source"] == "management-mobile-shell.js"
+        and "[data-review=config]" in entry["selectors"]
+    )
+    assert controls["selectors"] == ["[data-review=config]", "[data-review=page]"]
+    mobile = (ROOT / controls["browser_spec"]).read_text(encoding="utf-8")
+    for selector in controls["selectors"]:
+        assert selector in mobile
+    for footer in ("#save-page", "#save-config"):
+        assert footer in mobile
+    assert "[data-review=config]" in SPEC.read_text(encoding="utf-8")
+
+
 def test_conditional_group_repair_controls_have_reviewed_browser_coverage() -> None:
     controls = _payload()["conditional_controls"]
     group_controls = next(

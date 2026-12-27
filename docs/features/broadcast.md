@@ -48,7 +48,7 @@ Existing Broadcast master-switch values are preserved. Older global storage with
 Home Assistant renamed its imported Broadcast tool from
 `assist_satellite__HassBroadcast` to `assist_satellite__broadcast`. The saved
 reference to the old tool becomes unavailable. To keep using Home Assistant's
-tool, choose **Functions → + Add → Home Assistant tool**, add **Broadcast
+tool, choose **Capabilities → Function Tools → + Add → Home Assistant tool**, add **Broadcast
 message**, and remove the old reference when you no longer need it.
 
 Expose one model-facing Broadcast tool per assistant. Choose EOAI's

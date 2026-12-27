@@ -1,238 +1,803 @@
 {
     "config": {
+        "abort": {
+            "provider_changed": "De verbinding is bezet of de instellingen zijn gewijzigd. Wacht tot het instellen of herstellen klaar is en open het item opnieuw om de instellingen te controleren.",
+            "provider_incompatible": "‘{agent}’ kon niet worden gecontroleerd voor deze aanbieder. Controleer het model, de hulpmiddelen en de verzoekregels en probeer het opnieuw.",
+            "provider_update_uncertain": "De update kon niet worden bevestigd. Controleer het item en voer de diagnose uit voor je het opnieuw probeert.",
+            "provider_updated": "Home Assistant heeft de verbindingsinstellingen geaccepteerd. Controleer na het instellen de status van het item en voer voor elke assistent de diagnose uit. Toegang tot het model is nog niet gecontroleerd.",
+            "reauth_successful": "Home Assistant heeft de sleutel geaccepteerd. Controleer of het item laadt en voer de diagnose uit om de toegang te controleren.",
+            "reauth_failed": "De verbinding met de aanbieder is niet gevonden. Open de instellingen opnieuw en probeer het nog eens."
+        },
         "error": {
-            "cannot_connect": "Verbinden mislukt",
-            "invalid_auth": "Ongeldige authenticatie",
-            "unknown": "Onverwachte fout"
+            "invalid_reconfigure_endpoint": "Controleer de aanbieder, de volledige HTTP- of HTTPS-URL en de Azure-API-versie. Kies Azure voor Azure-resources. Verwijder aanmeldgegevens en fragmenten uit de URL.",
+            "confirmation_required": "Controleer de bestemming en bevestig de wijziging om door te gaan.",
+            "cannot_connect": "Kan geen verbinding maken",
+            "invalid_auth": "Ongeldige aanmeldgegevens",
+            "invalid_provider_endpoint": "Controleer de basis-URL van de aanbieder en zo nodig de Azure-API-versie. Een eigen basis-URL moet een absolute HTTP- of HTTPS-URL zijn.",
+            "unknown": "Onverwachte fout",
+            "provider_forbidden": "De aanbieder heeft de toegang geweigerd. Controleer de aanmeldgegevens en accountrechten.",
+            "provider_rate_limited": "Te veel verzoeken aan de aanbieder. Probeer het later opnieuw.",
+            "insufficient_quota": "De aanbieder meldt een quotum of factureringslimiet. Controleer het saldo en de bestedingslimiet van het project.",
+            "provider_unavailable": "De aanbieder is tijdelijk niet beschikbaar. Probeer het later opnieuw.",
+            "provider_error": "De aanbieder heeft het verzoek geweigerd. Controleer de instellingen van de aanbieder en de logboeken van Home Assistant.",
+            "config_changed": "De verbinding is tijdens de controle gewijzigd of weggevallen. Sluit dit venster en controleer het huidige item voor je het opnieuw probeert.",
+            "setup_base_url": "Voer de volledige HTTP- of HTTPS-basis-URL van de compatibele server in zonder aanmeldgegevens, fragmenten of resourcenamen. Kies voor OpenAI of Azure de betreffende aanbieder.",
+            "setup_list_failed": "Geen bruikbare modellenlijst gevonden. Controleer het adres, de sleutel en de verbinding of schakel de lijst uit en vul zelf de model-ID in.",
+            "setup_model_id": "Gebruik 1–256 afdrukbare tekens zonder backticks of spaties aan het begin of einde.",
+            "setup_unsupported": "Dit model en deze API-indeling zijn niet te combineren. Controleer de ID en kies een ondersteunde indeling.",
+            "setup_reply_failed": "De server gaf geen OK terug. Controleer de ID en API-indeling. Vink de test opnieuw aan of laat deze uit om zonder controle door te gaan.",
+            "setup_tool_failed": "Het model gaf niet precies één geldige testaanroep terug. Controleer de API-indeling of laat de hulpmiddelentest uit om met alleen tekst door te gaan.",
+            "setup_result_failed": "De testaanroep kwam aan, maar het model gaf een onjuist resultaat. Controleer de indeling of ga door met alleen tekst.",
+            "setup_timed_out": "De test duurde te lang en kan alsnog in rekening worden gebracht. Vink de test opnieuw aan of ga zonder controle door.",
+            "setup_azure_environment": "Een Azure-eindpunt met datumversie kan AZURE_OPENAI_AD_TOKEN gebruiken in plaats van deze sleutel. Controleer die instelling of gebruik het v1-eindpunt als de implementatie dit ondersteunt.",
+            "setup_pending": "Er loopt al een test. Wacht op het resultaat. Er is geen tweede test verstuurd."
         },
         "step": {
+            "reconfigure": {
+                "title": "Gedeelde verbinding met aanbieder vervangen",
+                "description": "Dit wijzigt de verbinding voor **alle gespreksassistenten en AI-taken van dit item**. Vul alle nieuwe instellingen in. Hierna controleer je de bestemming en geef je een nieuwe sleutel op. Kies **Change API key** in Extended OpenAI om alleen de sleutel te wijzigen.",
+                "data": {
+                    "api_provider": "Aanbieder",
+                    "base_url": "Basis-URL",
+                    "api_version": "Azure-API-versie",
+                    "organization": "Organisatie",
+                    "skip_authentication": "Controle van modellenlijst overslaan"
+                },
+                "data_description": {
+                    "base_url": "Voer het volledige eindpunt met pad in. Gebruik `{openai_base_url}` voor een directe verbinding met OpenAI. Laat gebruikersnamen, wachtwoorden en URL-fragmenten weg.",
+                    "api_version": "Geef voor oudere Azure-eindpunten een versie op of stel OPENAI_API_VERSION in. Laat dit voor /openai/v1/ leeg.",
+                    "organization": "Laat leeg voor de standaardwaarde van de SDK. Dit verwijdert de opgeslagen organisatie uit het item.",
+                    "skip_authentication": "Alleen voor gateways zonder modellenlijst. Verzoeken blijven de sleutel gebruiken."
+                }
+            },
+            "reconfigure_confirm": {
+                "title": "Gedeelde bestemming controleren",
+                "description": "Controleer de bestemming `{origin}` voordat je een sleutel invoert. Pad en query zijn verborgen. HTTP verstuurt gegevens zonder versleuteling.\n\nDit geldt voor alle assistenten en AI-taken van dit item ({count} in totaal). Toekomstige verzoeken kunnen gespreksgeschiedenis, opgeslagen herinneringen en camerabeelden bevatten. Controleer na het instellen de namen van modellen en implementaties.",
+                "data": {
+                    "api_key": "API-sleutel voor deze bestemming",
+                    "confirm": "Sleutel bij deze aanbieder controleren en verbinding toepassen",
+                    "confirm_without_probe": "Verbinding toepassen zonder de sleutel te controleren",
+                    "compatible_replies": "Volledige antwoorden gebruiken"
+                },
+                "data_description": {
+                    "api_key": "Voer de sleutel voor de bovenstaande bestemming in. De vorige sleutel wordt niet gekopieerd.",
+                    "compatible_replies": "Wacht op het hele antwoord en voeg lege tekst toe aan Chat-hulpmiddelaanroepen. Schakel dit uit om streaming toe te staan bij ondersteunde modellen."
+                }
+            },
             "user": {
+                "title": "Aanbieder verbinden",
+                "description": "Kies waar verzoeken naartoe gaan. Kies **OpenAI-compatibel of lokaal** voor een andere aanbieder, gateway of eigen server.",
                 "data": {
                     "name": "Naam",
-                    "api_key": "API Sleutel",
-                    "base_url": "Basis URL",
-                    "api_version": "API Version",
-                    "organization": "Organization",
-                    "skip_authentication": "Authenticatie overslaan",
-                    "api_provider": "Api Provider"
+                    "api_provider": "API-aanbieder"
+                },
+                "data_description": {
+                    "name": "Optioneel. Kies een naam die je herkent bij het kiezen van een assistent.",
+                    "api_provider": "Kies Azure OpenAI voor een Azure-resource en -implementatie."
+                }
+            },
+            "reauth_confirm": {
+                "title": "Extended OpenAI opnieuw verifiëren",
+                "description": "Voer een sleutel in voor de huidige aanbieder. Dit geldt voor alle assistenten en AI-taken van dit item. Als de controle van de modellenlijst wordt overgeslagen, kan de sleutel zonder test worden opgeslagen. Kies Opnieuw configureren om de bestemming te wijzigen.",
+                "data": {
+                    "api_key": "API-sleutel"
+                }
+            },
+            "openai_credentials": {
+                "title": "OpenAI verbinden",
+                "description": "Plak hieronder je OpenAI-API-sleutel. Nog geen sleutel? Lees de [korte handleiding]({api_key_guide_url}) of ga naar [OpenAI-API-sleutels]({openai_api_keys_url}). API-gebruik wordt los van ChatGPT-abonnementen gefactureerd.",
+                "data": {
+                    "api_key": "OpenAI-API-sleutel",
+                    "advanced_provider_settings": "Geavanceerde aanbiederinstellingen tonen"
+                },
+                "data_description": {
+                    "api_key": "Je geheime OpenAI-API-sleutel. Vul hier geen ChatGPT-wachtwoord in.",
+                    "advanced_provider_settings": "Laat dit uit voor een normale OpenAI-configuratie."
+                }
+            },
+            "openai_advanced": {
+                "title": "Geavanceerde aanbiederinstellingen",
+                "description": "Voor OpenAI hoef je hier meestal niets te wijzigen. Laat de basis-URL en organisatie leeg voor de standaardwaarden van de SDK.",
+                "data": {
+                    "base_url": "Basis-URL",
+                    "organization": "Organisatie",
+                    "skip_authentication": "Controle van modellenlijst overslaan",
+                    "api_key": "Nieuwe sleutel"
+                },
+                "data_description": {
+                    "base_url": "Laat leeg voor de SDK-standaard, inclusief OPENAI_BASE_URL indien ingesteld. Vul {openai_base_url} in om expliciet OpenAI te kiezen of geef de URL van een compatibele gateway op.",
+                    "organization": "Optioneel. Laat dit meestal leeg.",
+                    "skip_authentication": "Sla dit alleen over als de server geen modellenlijst ondersteunt. Verzoeken blijven de sleutel gebruiken.",
+                    "api_key": "Laat leeg om je OpenAI-sleutel voor OpenAI te behouden. Voor een nieuwe bestemming wordt een eigen sleutel gevraagd."
+                }
+            },
+            "azure_credentials": {
+                "title": "Azure OpenAI verbinden",
+                "description": "Vul het eindpunt en de sleutel voor deze Azure-resource in. Deze verbinding negeert automatische OpenAI-accountheaders uit de omgeving.",
+                "data": {
+                    "api_key": "Azure OpenAI-API-sleutel",
+                    "base_url": "Azure OpenAI-eindpunt",
+                    "api_version": "API-versie",
+                    "skip_authentication": "Controle van modellenlijst overslaan"
+                },
+                "data_description": {
+                    "api_key": "De API-sleutel van je Azure OpenAI-resource.",
+                    "base_url": "Het Azure OpenAI-eindpunt zoals getoond bij je Azure-resource.",
+                    "api_version": "Geef voor oudere Azure-eindpunten een datumversie op of laat leeg als OPENAI_API_VERSION is ingesteld. Laat leeg bij een adres dat eindigt op /openai/v1/.",
+                    "skip_authentication": "Sla de controle van de modellenlijst over voor een gateway die alleen implementaties toont. Verzoeken blijven de opgegeven API-sleutel gebruiken."
+                }
+            },
+            "compatible_endpoint": {
+                "title": "Compatibele server verbinden",
+                "description": "Vul het adres in dat Home Assistant kan bereiken. In deze stap wordt geen verzoek verzonden.",
+                "data": {
+                    "base_url": "Basis-URL van server"
+                },
+                "data_description": {
+                    "base_url": "Neem het API-pad op, bijvoorbeeld `http://server.local:11434/v1`. Laat `/chat/completions`, `/responses` en `/models` weg. Zet geen sleutels in de URL."
+                }
+            },
+            "compatible_credentials": {
+                "title": "Bestemming controleren",
+                "description": "Controleer `{origin}` voordat je een sleutel invoert. HTTP verstuurt gegevens zonder versleuteling. Deze verbinding negeert OpenAI-accountheaders uit de omgeving.",
+                "data": {
+                    "api_key": "Sleutel voor deze server",
+                    "list_models": "Beschikbare modellen tonen",
+                    "compatible_replies": "Volledige antwoorden gebruiken"
+                },
+                "data_description": {
+                    "api_key": "Laat leeg voor een server zonder sleutel. De client stuurt `local-no-key` als tijdelijke waarde.",
+                    "list_models": "Controleert de sleutel nu en bij het laden van de integratie via `/models`. Schakel dit uit en vul een ID in als de server geen lijst biedt.",
+                    "compatible_replies": "Wacht op het hele antwoord en voeg lege tekst toe aan Chat-hulpmiddelaanroepen. Schakel dit uit om streaming toe te staan bij ondersteunde modellen."
+                }
+            },
+            "setup_model": {
+                "title": "Tekstmodel kiezen",
+                "description": "Beide agenten gebruiken `{origin}`. Huisbediening staat eerst uit.\n\n**Optionele tests kunnen geld kosten.** Ze gebruiken fictieve gegevens en maximaal 128 uitvoertokens per verzoek. Ze gebruiken geen gegevens van je huis of echte hulpmiddelen.",
+                "data": {
+                    "chat_model": "Model-ID",
+                    "deployment": "Implementatienaam",
+                    "azure_model": "Onderliggend Azure-model",
+                    "api_mode": "API-indeling",
+                    "test_reply": "Kort antwoord testen",
+                    "test_tools": "Gesimuleerde uitwisseling met hulpmiddel testen"
+                },
+                "data_description": {
+                    "chat_model": "Vul de exacte ID in of kies een suggestie. De lijst kan modellen zonder chatfunctie bevatten.",
+                    "deployment": "Vul de Azure-implementatienaam in. Die kan afwijken van de model-ID.",
+                    "azure_model": "Vul indien bekend de ID van het onderliggende model in om ondersteunde instellingen te controleren.",
+                    "api_mode": "Begin bij twijfel met Chat Completions. De API wisselt niet automatisch.",
+                    "test_reply": "Eén verzoek om met OK te antwoorden.",
+                    "test_tools": "Maximaal twee verzoeken om de kleur van een fictieve lamp op te zoeken en terug te geven."
+                }
+            },
+            "setup_review": {
+                "title": "Instellingen voor alleen tekst controleren",
+                "description": "Sla `{model}` met **{mode}** op bij `{origin}` voor gesprekken en AI-taken.\n\n- Kort antwoord — niet getest\n- Gesimuleerde uitwisseling met hulpmiddel — niet getest\n\nApparaatlijsten en hulpmiddelen staan eerst uit. Streaming, gestructureerde uitvoer van AI-taken en huisbediening zijn niet gecontroleerd.",
+                "data": {
+                    "decision": "Volgende stap"
+                }
+            },
+            "setup_review_tools": {
+                "title": "Instellingen voor alleen tekst controleren",
+                "description": "Sla `{model}` met **{mode}** op bij `{origin}` voor gesprekken en AI-taken.\n\n- Kort antwoord — niet getest\n- Gesimuleerde uitwisseling met hulpmiddel — geslaagd\n\nApparaatlijsten en hulpmiddelen staan eerst uit. Streaming, gestructureerde uitvoer van AI-taken en huisbediening zijn niet gecontroleerd.",
+                "data": {
+                    "decision": "Volgende stap"
+                }
+            },
+            "setup_review_reply": {
+                "title": "Instellingen voor alleen tekst controleren",
+                "description": "Sla `{model}` met **{mode}** op bij `{origin}` voor gesprekken en AI-taken.\n\n- Kort antwoord — geslaagd\n- Gesimuleerde uitwisseling met hulpmiddel — niet getest\n\nApparaatlijsten en hulpmiddelen staan eerst uit. Streaming, gestructureerde uitvoer van AI-taken en huisbediening zijn niet gecontroleerd.",
+                "data": {
+                    "decision": "Volgende stap"
+                }
+            },
+            "setup_review_reply_tools": {
+                "title": "Instellingen voor alleen tekst controleren",
+                "description": "Sla `{model}` met **{mode}** op bij `{origin}` voor gesprekken en AI-taken.\n\n- Kort antwoord — geslaagd\n- Gesimuleerde uitwisseling met hulpmiddel — geslaagd\n\nApparaatlijsten en hulpmiddelen staan eerst uit. Streaming, gestructureerde uitvoer van AI-taken en huisbediening zijn niet gecontroleerd.",
+                "data": {
+                    "decision": "Volgende stap"
                 }
             }
         }
     },
     "config_subentries": {
         "conversation": {
-            "entry_type": "Conversation agent",
+            "entry_type": "Gespreksagent",
             "initiate_flow": {
-                "reconfigure": "Reconfigure conversation agent",
-                "user": "Add conversation agent"
+                "reconfigure": "Gespreksagent opnieuw configureren",
+                "user": "Gespreksagent toevoegen"
             },
             "step": {
                 "init": {
                     "data": {
-                        "max_tokens": "Maximale aantal tokens dat mag worden gegenereerd",
-                        "model": "Completion Model",
-                        "prompt": "Prompt Sjabloon",
-                        "max_function_calls_per_conversation": "Maximale keren functies mogen worden aangeroepen per conversatie",
-                        "skills": "Skills",
+                        "name": "Agentnaam",
+                        "management_panel": "Instellingen openen via de zijbalk",
+                        "max_tokens": "Maximumaantal tokens per antwoord",
+                        "model": "Antwoordmodel",
+                        "api_mode": "API-modus",
+                        "web_search": "Zoeken op internet",
+                        "web_search_context": "Omvang van de zoekopdracht",
+                        "memory_mode": "Geheugenmodus",
+                        "knowledge_enabled": "Kennisbibliotheek",
+                        "archive_enabled": "Gespreksarchief",
+                        "archive_retention_days": "Bewaartermijn archief (dagen)",
+                        "archive_model_search_enabled": "Model toestaan het archief te doorzoeken",
+                        "shared_archive_enabled": "Gedeeld huishoudarchief toestaan",
+                        "archive_session_timeout_minutes": "Inactiviteit vóór archiveren (minuten)",
+                        "voice_scope_policy": "Bij onbekende stem",
+                        "voice_unmapped_policy": "Bij een niet-gekoppelde satelliet",
+                        "voice_default_user_id": "Standaardgebruiker voor spraak",
+                        "voice_device_mappings": "Satellieten aan gebruikers koppelen",
+                        "shared_memory_mode": "Gedeeld huishoudgeheugen",
+                        "usage_request_retention_days": "Bewaartermijn verzoekdetails (dagen)",
+                        "usage_run_retention_days": "Bewaartermijn uitvoeringsdetails (dagen)",
+                        "continue_conversation": "Gesprek voortzetten",
+                        "prompt": "Instructiesjabloon",
+                        "max_function_calls_per_conversation": "Maximaal aantal hulpmiddelaanroepen per verzoek",
+                        "skills": "Vaardigheden",
                         "functions": "Functies",
                         "attach_username": "Gebruikersnaam aan bericht toevoegen",
-                        "context_threshold": "Context Threshold",
-                        "context_truncate_strategy": "Context truncation strategy when exceeded threshold",
-                        "advanced_options": "Advanced Options",
-                        "knowledge_enabled": "Knowledge Library"
+                        "context_threshold": "Contextdrempel",
+                        "context_truncate_strategy": "Context inkorten boven de drempel",
+                        "advanced_options": "Geavanceerde opties"
                     },
                     "data_description": {
-                        "knowledge_enabled": "Allow on-demand search and retrieval of this agent's locally stored Knowledge sources."
+                        "web_search": "Laat het model de ingebouwde webzoekfunctie van OpenAI gebruiken voor actuele of externe informatie. Vereist de directe Responses-API van OpenAI.",
+                        "web_search_context": "Bepaalt de omvang alleen als zoeken op internet aanstaat. Kies Laag voor korte gesproken antwoorden.",
+                        "memory_mode": "Uit schakelt blijvend geheugen uit. Handmatig slaat alleen op na een uitdrukkelijk verzoek. Automatisch kan zelfstandig stabiele, nuttige feiten opslaan volgens de bestaande veiligheidsregels.",
+                        "knowledge_enabled": "Zoeken en opvragen in de lokaal opgeslagen kennisbronnen van deze agent toestaan wanneer nodig.",
+                        "archive_enabled": "Bewaar berichten van de gebruiker en definitieve antwoorden van de assistent lokaal. Standaard uit.",
+                        "archive_model_search_enabled": "Laat het model beperkt op trefwoorden zoeken in het huidige deel van het archief. Geen extra modelaanroepen of embeddings.",
+                        "voice_scope_policy": "Bepaalt het bereik van niet-herkende spraakverzoeken. Standaard wordt niets bewaard om de privacy te beschermen.",
+                        "voice_device_mappings": "Koppel Home Assistant-apparaat-ID’s aan gebruikers-ID’s, gedeeld gebruik of niet bewaren.",
+                        "continue_conversation": "HA-standaard volgt de normale interpunctieregels van Home Assistant. Altijd luistert na een geslaagd antwoord opnieuw. Bij Voorwaardelijk bepaalt het taalmodel of het direct een vervolg verwacht.",
+                        "max_function_calls_per_conversation": "Maximaal aantal door het model gevraagde hulpmiddeluitvoeringen voor één antwoord op een gebruikersverzoek.",
+                        "context_threshold": "Aantal door de aanbieder gemelde invoertokens waarbij contextbeheer begint.",
+                        "context_truncate_strategy": "Recente berichten bewaren wordt aanbevolen. Alles wissen behoudt het oude gedrag. Samenvatten doet één begrensd modelverzoek en bewaart bij een fout de recente berichten."
                     }
                 },
                 "advanced": {
-                    "title": "Advanced Options",
+                    "title": "Geavanceerde opties",
                     "data": {
                         "temperature": "Temperatuur",
                         "top_p": "Top P",
-                        "reasoning_effort": "Reasoning effort",
-                        "service_tier": "Service tier",
-                        "shorten_tool_call_id": "Shorten tool call IDs"
+                        "reasoning_effort": "Redeneerinspanning",
+                        "service_tier": "Serviceniveau",
+                        "shorten_tool_call_id": "ID’s van hulpmiddelaanroepen inkorten",
+                        "memory_auto_retrieve_limit": "Herinneringen automatisch opnemen",
+                        "memory_retrieval_mode": "Herinneringen ophalen",
+                        "memory_embedding_model": "Embeddingmodel"
                     },
                     "data_description": {
-                        "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
+                        "shorten_tool_call_id": "Nodig voor de cloud-API van Mistral AI. Schakel dit alleen in als de aanbieder korte aanroep-ID’s van 9 tekens vereist. Laat uit voor OpenAI en de meeste andere aanbieders.",
+                        "memory_auto_retrieve_limit": "Selecteer bij aanvang van een gesprek maximaal dit aantal relevante herinneringen. Ze blijven tijdens dat gesprek beschikbaar. Gebruik 0 om herinneringen alleen op verzoek op te halen.",
+                        "memory_retrieval_mode": "Gebruik lokale rangschikking op trefwoorden of optionele hybride semantische zoekopdrachten met embeddings.",
+                        "memory_embedding_model": "Embeddingmodel uitsluitend voor hybride semantisch zoeken."
                     }
                 }
+            },
+            "abort": {
+                "entry_not_loaded": "Het integratie-item is niet geladen. Schakel de verbinding met de aanbieder in of herstel deze en probeer het opnieuw.",
+                "reconfigure_successful": "Gespreksagent opnieuw geconfigureerd.",
+                "agent_configuration_managed_in_panel": "Open Extended OpenAI in de zijbalk en kies een assistent om de instellingen te wijzigen."
+            },
+            "error": {
+                "invalid_name": "Voer een agentnaam van maximaal 255 tekens in."
             }
         },
         "ai_task_data": {
             "error": {
-                "task_changed": "Deze AI-taak of de provider is gewijzigd of niet beschikbaar. Er is niets opgeslagen. Noteer je wijzigingen, sluit dit formulier en open de taak opnieuw om de instellingen te controleren."
+                "task_changed": "Deze AI-taak of de aanbieder is gewijzigd of niet beschikbaar. Er is niets opgeslagen. Noteer je wijzigingen, sluit dit formulier en open de taak opnieuw om de instellingen te controleren.",
+                "invalid_request": "Deze instellingen voor de AI-taak leveren geen geldig verzoek aan de aanbieder op. {reason}"
             },
-            "entry_type": "AI Task agent",
+            "entry_type": "AI-taakagent",
             "initiate_flow": {
-                "reconfigure": "Reconfigure AI Task agent",
-                "user": "Add AI Task agent"
+                "reconfigure": "AI-taakagent opnieuw configureren",
+                "user": "AI-taakagent toevoegen"
             },
             "step": {
                 "init": {
                     "data": {
-                        "name": "[%key:common::config_flow::data::name%]",
+                        "name": "Agentnaam",
                         "chat_model": "Model",
-                        "max_tokens": "Maximum tokens to return in response",
-                        "provider_timeout": "Tijdslimiet voor het taakantwoord",
-                        "advanced_options": "Advanced options"
+                        "azure_model": "Onderliggend Azure-model",
+                        "clear_azure_model": "Opgeslagen onderliggend Azure-model wissen",
+                        "api_mode": "API-modus",
+                        "max_tokens": "Maximumaantal tokens per antwoord",
+                        "provider_timeout": "Antwoordtijd voor de taak",
+                        "web_search": "Zoeken op internet",
+                        "advanced_options": "Geavanceerde opties"
                     },
                     "data_description": {
-                        "provider_timeout": "Sta in totaal 5 tot 3600 seconden toe voor modelantwoorden en hulpmiddelen. Home Assistant kan eerder stoppen met wachten. Lopende opdrachten kunnen worden afgerond."
+                        "provider_timeout": "Stel 5 tot 3600 seconden in voor modelantwoorden en hulpmiddelen samen. Home Assistant kan eerder stoppen met wachten. Gestarte opdrachten kunnen nog worden voltooid.",
+                        "azure_model": "Gebruik bij een eigen Azure-implementatienaam de onderliggende model-ID, zoals gpt-4.1. Gebruik de wisoptie om een opgeslagen koppeling te verwijderen.",
+                        "clear_azure_model": "Gebruik de implementatienaam voor de mogelijkheden. Als dit is aangevinkt, wordt het tekstveld van het onderliggende model genegeerd.",
+                        "web_search": "Laat deze AI-taakagent de ingebouwde webzoekfunctie van OpenAI gebruiken voor actuele of externe informatie. Vereist de directe Responses-API van OpenAI."
                     }
                 },
                 "advanced": {
-                    "title": "Advanced options",
+                    "title": "Geavanceerde opties",
                     "data": {
-                        "temperature": "Temperature",
+                        "temperature": "Temperatuur",
                         "top_p": "Top P",
-                        "reasoning_effort": "Reasoning effort",
-                        "service_tier": "Service tier",
-                        "shorten_tool_call_id": "Shorten tool call IDs"
+                        "clear_temperature": "Eigen temperatuurinstelling wissen",
+                        "clear_top_p": "Eigen Top P-instelling wissen",
+                        "reasoning_effort": "Redeneerinspanning",
+                        "service_tier": "Serviceniveau",
+                        "shorten_tool_call_id": "ID’s van hulpmiddelaanroepen inkorten"
                     },
                     "data_description": {
-                        "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
+                        "clear_temperature": "Gebruik de standaardtemperatuur van de aanbieder. Als dit is aangevinkt, wordt het getalveld genegeerd.",
+                        "clear_top_p": "Gebruik de standaardwaarde voor Top P van de aanbieder. Als dit is aangevinkt, wordt het getalveld genegeerd.",
+                        "shorten_tool_call_id": "Nodig voor de cloud-API van Mistral AI. Schakel dit alleen in als de aanbieder korte aanroep-ID’s van 9 tekens vereist. Laat uit voor OpenAI en de meeste andere aanbieders."
                     }
                 }
+            },
+            "abort": {
+                "entry_not_loaded": "Het integratie-item is niet geladen. Schakel de verbinding met de aanbieder in of herstel deze en probeer het opnieuw.",
+                "reconfigure_successful": "AI-taakagent opnieuw geconfigureerd."
             }
         }
     },
-    "services": {
-        "query_image": {
-            "name": "Query image",
-            "description": "Take in images and answer questions about them",
-            "fields": {
-                "azure_model": {
-                    "name": "Onderliggend Azure-model",
-                    "description": "Voer bij een aangepaste Azure-implementatienaam de ID van het onderliggende model in om de API-indeling en de standaardlimiet voor uitvoertokens te bepalen."
-                },
-                "config_entry": {
-                    "name": "Config Entry",
-                    "description": "The config entry to use for this service"
-                },
-                "model": {
-                    "name": "Model",
-                    "description": "The model",
-                    "example": "gpt-4.1-mini"
-                },
-                "prompt": {
-                    "name": "Prompt",
-                    "description": "The text to ask about image",
-                    "example": "What’s in this image?"
-                },
-                "images": {
-                    "name": "Images",
-                    "description": "A list of images that would be asked"
-                },
-                "max_tokens": {
-                    "name": "Max Tokens",
-                    "description": "The maximum tokens",
-                    "example": "300"
-                }
-            }
-        },
-        "change_config": {
-            "name": "Change configuration",
-            "description": "Changes the configuration of the integration.",
-            "fields": {
-                "config_entry": {
-                    "name": "Config Entry",
-                    "description": "The config entry to update."
-                },
-                "api_key": {
-                    "name": "API Sleutel",
-                    "description": "The API key."
-                },
-                "base_url": {
-                    "name": "Basis URL",
-                    "description": "The base URL."
-                },
-                "api_version": {
-                    "name": "API Version",
-                    "description": "The API version."
-                },
-                "organization": {
-                    "name": "Organization",
-                    "description": "The organization."
-                },
-                "skip_authentication": {
-                    "name": "Authenticatie overslaan",
-                    "description": "Skip authentication."
-                },
-                "api_provider": {
-                    "name": "Api Provider",
-                    "description": "The API provider. (OpenAI or Azure)"
-                }
-            }
-        },
-        "reload_skills": {
-            "name": "Reload skills",
-            "description": "Reload skills from the skills directory."
-        },
-    "broadcast": {
-      "name": "Gesproken bericht omroepen",
-      "description": "Stuur een TTS-aankondiging naar geselecteerde Assist-satellieten zonder actieve spraaksessies te onderbreken. Omroepen moet eerst worden ingeschakeld in Extended OpenAI.",
-      "fields": {
-        "message": {
-          "name": "Bericht",
-          "description": "Tekst om aan te kondigen."
-        },
-        "whole_home": {
-          "name": "Hele huis",
-          "description": "Stuur naar alle Assist-satellieten die aankondigingen ondersteunen, behalve de oorsprong."
-        },
-        "entity_id": {
-          "name": "Assist-satellieten",
-          "description": "Een of meer Assist-satellietentiteiten."
-        },
-        "device_id": {
-          "name": "Apparaten",
-          "description": "Apparaten waarvan de Assist-satellieten de aankondiging moeten ontvangen."
-        },
-        "area_id": {
-          "name": "Ruimtes",
-          "description": "Ruimtes waarvan de Assist-satellieten de aankondiging moeten ontvangen."
-        },
-        "floor_id": {
-          "name": "Verdiepingen",
-          "description": "Verdiepingen waarvan de Assist-satellieten de aankondiging moeten ontvangen."
-        },
-        "label_id": {
-          "name": "Labels",
-          "description": "Labels waarvan de Assist-satellieten de aankondiging moeten ontvangen."
-        },
-        "ttl_seconds": {
-          "name": "Wachtrij verlooptijd",
-          "description": "Maximale wachttijd in seconden voor bezorging aan een bezette satelliet."
-        }
-      }
-    },
-    "enable_quiet_hours": {
-      "name": "Schema voor stille uren inschakelen",
-      "description": "Schakel het opgeslagen schema voor stille uren in. Als er nu stille uren zijn gepland, beginnen ze onmiddellijk."
-    },
-    "disable_quiet_hours": {
-      "name": "Schema voor stille uren uitschakelen",
-      "description": "Schakel het opgeslagen schema voor stille uren uit. Luidspreker- en wekwoordinstellingen die door stille uren zijn gewijzigd, worden hersteld als ze sindsdien niet zijn gewijzigd."
-    }
-  },
     "options": {
         "step": {
             "init": {
                 "menu_options": {
-                    "manage_knowledge": "Manage knowledge"
+                    "test_agent": "Agent testen",
+                    "manage_memory": "Herinneringen beheren",
+                    "manage_knowledge": "Kennis beheren"
                 },
                 "menu_option_descriptions": {
-                    "manage_knowledge": "Open the per-agent Knowledge Library management panel."
+                    "test_agent": "Voer lokale controles uit en stuur maximaal één kort verzoek naar het model. De aanbieder kan hiervoor kosten in rekening brengen.",
+                    "manage_memory": "Open het geheugenbeheer van de huidige gebruiker.",
+                    "manage_knowledge": "Open het beheer van de kennisbibliotheek per agent."
+                }
+            },
+            "test_agent": {
+                "data": {
+                    "agent_id": "Gespreksagent"
+                },
+                "description": "Voer lokale controles uit en stuur maximaal één kort verzoek naar het model. De aanbieder kan hiervoor kosten in rekening brengen."
+            },
+            "test_result": {
+                "data": {
+                    "report": "Testresultaat"
                 }
             },
             "manage_knowledge": {
-                "description": "Open this path from the Home Assistant sidebar or browser to manage Knowledge sources.",
+                "description": "Open dit pad via de zijbalk van Home Assistant of in de browser om kennisbronnen te beheren.",
                 "data": {
-                    "panel_path": "Knowledge Library panel path"
+                    "panel_path": "Pad naar de kennisbibliotheek"
+                }
+            },
+            "manage_memory": {
+                "description": "Open dit pad via de zijbalk van Home Assistant of in de browser om herinneringen te beheren.",
+                "data": {
+                    "panel_path": "Pad naar geheugenbeheer"
                 }
             }
+        }
+    },
+    "selector": {
+        "web_search_context": {
+            "options": {
+                "low": "Laag",
+                "medium": "Gemiddeld",
+                "high": "Hoog"
+            }
+        },
+        "continue_conversation": {
+            "options": {
+                "ha_default": "HA-standaard",
+                "always": "Altijd",
+                "conditional": "Voorwaardelijk"
+            }
+        },
+        "memory_mode": {
+            "options": {
+                "off": "Uit",
+                "manual": "Handmatig",
+                "automatic": "Automatisch"
+            }
+        },
+        "voice_scope_policy": {
+            "options": {
+                "unretained": "Niet bewaren",
+                "shared": "Gedeeld huishouden",
+                "default_user": "Geselecteerde gebruiker",
+                "device_mapping": "Koppeling per satelliet"
+            }
+        },
+        "voice_unmapped_policy": {
+            "options": {
+                "unretained": "Niet bewaren",
+                "shared": "Gedeeld huishouden",
+                "default_user": "Geselecteerde gebruiker",
+                "device_mapping": "Koppeling per satelliet"
+            }
+        },
+        "shared_memory_mode": {
+            "options": {
+                "disabled": "Uitgeschakeld",
+                "explicit": "Alleen op uitdrukkelijk verzoek",
+                "automatic": "Automatisch"
+            }
+        },
+        "setup_provider": {
+            "options": {
+                "openai": "OpenAI",
+                "compatible": "OpenAI-compatibel of lokaal",
+                "azure": "Azure OpenAI"
+            }
+        },
+        "setup_decision": {
+            "options": {
+                "save": "Twee agenten voor alleen tekst opslaan",
+                "edit": "Model of tests wijzigen",
+                "connection": "Opnieuw beginnen met een andere verbinding"
+            }
+        }
+    },
+    "entity": {
+        "sensor": {
+            "usage": {
+                "name": "Totaal gebruik"
+            },
+            "usage_today": {
+                "name": "Gebruik vandaag"
+            },
+            "usage_month": {
+                "name": "Gebruik deze maand"
+            },
+            "last_response_usage": {
+                "name": "Gebruik laatste antwoord"
+            },
+            "guest_mode": {
+                "name": "Gastmodus"
+            }
+        }
+    },
+    "services": {
+        "call_function": {
+            "name": "Ingestelde functie aanroepen",
+            "description": "Roep een ingeschakelde functie van Extended OpenAI aan vanuit de acties van een verzoekregel. De retourwaarde staat bij result in de antwoordvariabele.",
+            "fields": {
+                "function": {
+                    "name": "Functiehulpmiddel"
+                },
+                "arguments": {
+                    "name": "Argumenten"
+                }
+            }
+        },
+        "memory_list": {
+            "name": "Herinneringen tonen",
+            "description": "Toon of doorzoek de blijvende herinneringen van de aanroepende Home Assistant-gebruiker.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder"
+                },
+                "agent_id": {
+                    "name": "Gespreksagent"
+                },
+                "query": {
+                    "name": "Zoekopdracht"
+                },
+                "category": {
+                    "name": "Categorie"
+                },
+                "limit": {
+                    "name": "Maximumaantal resultaten"
+                },
+                "offset": {
+                    "name": "Over te slaan resultaten"
+                }
+            }
+        },
+        "memory_delete": {
+            "name": "Herinneringen verwijderen",
+            "description": "Verwijder de geselecteerde blijvende herinneringen van de aanroepende Home Assistant-gebruiker definitief.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder"
+                },
+                "agent_id": {
+                    "name": "Gespreksagent"
+                },
+                "memory_ids": {
+                    "name": "Herinnerings-ID’s"
+                }
+            }
+        },
+        "rebuild_memory_embeddings": {
+            "name": "Geheugenembeddings opnieuw opbouwen",
+            "description": "Wis de afgeleide vectoren van het hybride geheugen van de agent. Bij het zoeken worden ze zo nodig opnieuw gemaakt voor leesbare herinneringen. De herinneringen blijven bewaard.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder",
+                    "description": "Verbinding waar de gespreksagent bij hoort."
+                },
+                "agent_id": {
+                    "name": "Gespreksagent",
+                    "description": "Agent waarvan de afgeleide geheugenvectoren moeten worden gewist."
+                }
+            }
+        },
+        "memory_clear": {
+            "name": "Herinneringen wissen",
+            "description": "Wis alle herinneringen of één categorie van de aanroepende Home Assistant-gebruiker definitief.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder"
+                },
+                "agent_id": {
+                    "name": "Gespreksagent"
+                },
+                "category": {
+                    "name": "Categorie"
+                },
+                "confirm": {
+                    "name": "Verwijderen bevestigen"
+                }
+            }
+        },
+        "enable_function_tools": {
+            "name": "Functiehulpmiddelen inschakelen",
+            "description": "Schakel een of meer ingestelde functiehulpmiddelen in voor een gespreksagent. Deze beheerdersactie wordt niet automatisch aan het model aangeboden.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder"
+                },
+                "agent_id": {
+                    "name": "Gespreksagent"
+                },
+                "functions": {
+                    "name": "Functiehulpmiddelen"
+                }
+            }
+        },
+        "disable_function_tools": {
+            "name": "Functiehulpmiddelen uitschakelen",
+            "description": "Schakel ingestelde hulpmiddelen uit. Hun schema’s worden achtergehouden en aanroepen geweigerd. Deze beheerdersactie wordt niet automatisch aan het model aangeboden.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder"
+                },
+                "agent_id": {
+                    "name": "Gespreksagent"
+                },
+                "functions": {
+                    "name": "Functiehulpmiddelen"
+                }
+            }
+        },
+        "enable_function_groups": {
+            "name": "Functiegroepen inschakelen",
+            "description": "Schakel ingestelde functiegroepen in zonder de afzonderlijke instellingen van hun hulpmiddelen te wijzigen.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder"
+                },
+                "agent_id": {
+                    "name": "Gespreksagent"
+                },
+                "function_groups": {
+                    "name": "Functiegroepen"
+                }
+            }
+        },
+        "disable_function_groups": {
+            "name": "Functiegroepen uitschakelen",
+            "description": "Maak groepen en hun hulpmiddelen onbeschikbaar met behoud van de instellingen per hulpmiddel.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder"
+                },
+                "agent_id": {
+                    "name": "Gespreksagent"
+                },
+                "function_groups": {
+                    "name": "Functiegroepen"
+                }
+            }
+        },
+        "guest_mode_update": {
+            "name": "Gastmodus bijwerken",
+            "description": "Vervang de periode van de gastmodus. Zonder begintijd begint deze nu. Zonder eindtijd vervalt ook een bestaande eindtijd en loopt de modus onbeperkt. Deze beheerdersactie kan de periode verkorten of verschuiven.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder"
+                },
+                "agent_id": {
+                    "name": "Gespreksagent"
+                },
+                "active_from": {
+                    "name": "Begintijd",
+                    "description": "Begintijd in ISO 8601. Laat weg om nu te beginnen."
+                },
+                "active_until": {
+                    "name": "Eindtijd",
+                    "description": "Eindtijd in ISO 8601. Zonder waarde is er geen eindtijd, ook bij indefinite=false. Genegeerd bij indefinite=true."
+                },
+                "indefinite": {
+                    "name": "Onbepaalde tijd",
+                    "description": "Indien ingeschakeld wordt de eindtijd genegeerd. Schakel dit uit en vul een eindtijd in voor een beperkte duur."
+                }
+            }
+        },
+        "guest_mode_disable": {
+            "name": "Gastmodus beëindigen",
+            "description": "Beëindig de actieve gastmodus direct of annuleer een geplande periode voor een gespreksagent.",
+            "fields": {
+                "config_entry": {
+                    "name": "Verbinding met aanbieder"
+                },
+                "agent_id": {
+                    "name": "Gespreksagent"
+                }
+            }
+        },
+        "query_image": {
+            "name": "Vraag over afbeeldingen stellen",
+            "description": "Stuur afbeeldingen naar de gekozen aanbieder en stel een vraag.",
+            "fields": {
+                "azure_model": {
+                    "name": "Onderliggend Azure-model",
+                    "description": "Vul bij een eigen Azure-implementatienaam de model-ID in om de API-indeling en standaardlimiet voor uitvoertokens te bepalen."
+                },
+                "config_entry": {
+                    "name": "Configuratie-item",
+                    "description": "Configuratie-item voor deze actie."
+                },
+                "model": {
+                    "name": "Model",
+                    "description": "Laat leeg voor gpt-6-luna bij directe OpenAI-verbindingen of gpt-4.1-mini bij andere verbindingen. Azure accepteert een implementatienaam.",
+                    "example": "gpt-6-luna"
+                },
+                "api_mode": {
+                    "name": "API-modus",
+                    "description": "Kies Auto, Chat Completions of Responses"
+                },
+                "prompt": {
+                    "name": "Instructie",
+                    "description": "Vraag over de afbeeldingen.",
+                    "example": "Wat staat er op deze afbeelding?"
+                },
+                "images": {
+                    "name": "Afbeeldingen",
+                    "description": "Afbeeldingen om naar de aanbieder te sturen."
+                },
+                "max_tokens": {
+                    "name": "Maximumaantal tokens",
+                    "description": "Maximumaantal tokens voor het antwoord.",
+                    "example": "300"
+                }
+            }
+        },
+        "process": {
+            "name": "Verzoek direct verwerken",
+            "description": "Verwerkt tekst normaal via Extended OpenAI zonder de gespreksroutering van Home Assistant opnieuw te doorlopen.",
+            "fields": {
+                "text": {
+                    "name": "Tekst",
+                    "description": "Het te verwerken verzoek."
+                },
+                "agent_id": {
+                    "name": "Gespreksagent",
+                    "description": "Optioneel als er maar één Extended OpenAI-gespreksagent beschikbaar is."
+                },
+                "conversation_id": {
+                    "name": "Gespreks-ID",
+                    "description": "Bestaand gesprek om voort te zetten, optioneel."
+                },
+                "device_id": {
+                    "name": "Apparaat-ID",
+                    "description": "Optionele context van het bronapparaat."
+                },
+                "satellite_id": {
+                    "name": "Satelliet-ID",
+                    "description": "Optionele context van de Assist-satelliet."
+                },
+                "language": {
+                    "name": "Taal",
+                    "description": "Optionele taalcode."
+                }
+            }
+        },
+        "change_config": {
+            "name": "Configuratie wijzigen",
+            "description": "Wijzigt de gedeelde verbinding met de aanbieder. Als je de sleutel weglaat, kan een nieuw eindpunt de opgeslagen sleutel ontvangen. Kies Opnieuw configureren om eerst de bestemming te controleren.",
+            "fields": {
+                "config_entry": {
+                    "name": "Configuratie-item",
+                    "description": "Het configuratie-item om bij te werken."
+                },
+                "api_key": {
+                    "name": "API-sleutel",
+                    "description": "De API-sleutel."
+                },
+                "base_url": {
+                    "name": "Basis-URL",
+                    "description": "De basis-URL."
+                },
+                "api_version": {
+                    "name": "API-versie",
+                    "description": "De API-versie."
+                },
+                "organization": {
+                    "name": "Organisatie",
+                    "description": "De organisatie."
+                },
+                "skip_authentication": {
+                    "name": "Controle van modellenlijst overslaan",
+                    "description": "Sla de controle van de modellenlijst over. Verzoeken blijven de sleutel gebruiken."
+                },
+                "api_provider": {
+                    "name": "API-aanbieder",
+                    "description": "De API-aanbieder (OpenAI of Azure)."
+                }
+            }
+        },
+        "reload_skills": {
+            "name": "Vaardigheden opnieuw laden",
+            "description": "Laad vaardigheden opnieuw uit de bijbehorende map."
+        },
+        "broadcast": {
+            "name": "Gesproken bericht omroepen",
+            "description": "Stuur een TTS-aankondiging naar geselecteerde Assist-satellieten zonder actieve spraaksessies te onderbreken. Omroepen moet eerst worden ingeschakeld in Extended OpenAI.",
+            "fields": {
+                "message": {
+                    "name": "Bericht",
+                    "description": "Tekst om aan te kondigen."
+                },
+                "whole_home": {
+                    "name": "Hele huis",
+                    "description": "Stuur naar alle Assist-satellieten die aankondigingen ondersteunen, behalve de oorsprong."
+                },
+                "entity_id": {
+                    "name": "Assist-satellieten",
+                    "description": "Een of meer Assist-satellietentiteiten."
+                },
+                "device_id": {
+                    "name": "Apparaten",
+                    "description": "Apparaten waarvan de Assist-satellieten de aankondiging moeten ontvangen."
+                },
+                "area_id": {
+                    "name": "Ruimtes",
+                    "description": "Ruimtes waarvan de Assist-satellieten de aankondiging moeten ontvangen."
+                },
+                "floor_id": {
+                    "name": "Verdiepingen",
+                    "description": "Verdiepingen waarvan de Assist-satellieten de aankondiging moeten ontvangen."
+                },
+                "label_id": {
+                    "name": "Labels",
+                    "description": "Labels waarvan de Assist-satellieten de aankondiging moeten ontvangen."
+                },
+                "ttl_seconds": {
+                    "name": "Wachtrij verlooptijd",
+                    "description": "Maximale wachttijd in seconden voor bezorging aan een bezette satelliet."
+                }
+            }
+        },
+        "enable_quiet_hours": {
+            "name": "Schema voor stille uren inschakelen",
+            "description": "Schakel het opgeslagen schema voor stille uren in. Als er nu stille uren zijn gepland, beginnen ze onmiddellijk."
+        },
+        "disable_quiet_hours": {
+            "name": "Schema voor stille uren uitschakelen",
+            "description": "Schakel het opgeslagen schema voor stille uren uit. Luidspreker- en wekwoordinstellingen die door stille uren zijn gewijzigd, worden hersteld als ze sindsdien niet zijn gewijzigd."
+        }
+    },
+    "issues": {
+        "assistant_storage_repair": {
+            "title": "Opslag van een Extended OpenAI-assistent controleren",
+            "description": "**{store}** van **{assistant}** moet worden hersteld. Bewaar bestaande bestanden en back-ups. Start Home Assistant opnieuw om een wachtend herstel te hervatten. Controleer anders Backup & Restore en herstel de gegevens zo nodig in een lege assistent."
+        },
+        "retired_model": {
+            "title": "Uitgefaseerde modellen voor een Extended OpenAI-assistent",
+            "description": "OpenAI heeft **{model}** voor **{assistant}** geweigerd na de geplande einddatum (**{shutdown_at}**). Controleer voor een gespreksassistent Assistant → Model & provider en afwijkende modellen in Request Rules. Kies voor een AI-taakagent Opnieuw configureren bij die agent in Home Assistant."
         }
     }
 }

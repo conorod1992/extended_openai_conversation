@@ -2,7 +2,7 @@
 
 ## Check, apply or reset model data {#updating-and-resetting}
 
-In **Assistant → Model & responses → Model parameters**, administrators can manage the shared catalogue for this Home Assistant installation.
+In **Assistant → Model & provider → Model parameters**, administrators can manage the shared catalogue for this Home Assistant installation.
 
 1. Select **Check for updates** to fetch and review a compatible revision. The active catalogue stays in use during the check.
 2. Select **Apply vN update** to activate the revision for loaded agents. Saved settings carry over and agents can use the changes without a reload.
@@ -60,7 +60,7 @@ Similar names do not imply the same schedule. The [separate notices](https://dev
 
 ## Default model for new assistants
 
-New Conversation and AI Task assistants on the direct OpenAI endpoint use [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) with the existing 500-token output cap. OpenAI lists standard rates of $1 per million uncached input tokens and $5 per million output tokens as of November 18, 2026. For a different model, open **Assistant → Basics** for the Conversation assistant or reconfigure the AI Task in **Devices & services**. Use a model your OpenAI project can access. On upgrade, direct OpenAI assistants that inherited the retiring default receive Terra only if it supports their saved request. Tool-enabled Chat Completions can use GPT-5.2 when it preserves the saved settings. Diagnostics prompts for manual model selection when the upgrade cannot find a compatible replacement. [Inherited OpenAI models](../migration.md#inherited-openai-models)
+New Conversation and AI Task assistants on the direct OpenAI endpoint use [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) with the existing 500-token output cap. OpenAI lists standard rates of $1 per million uncached input tokens and $5 per million output tokens as of November 18, 2026. For a different model, open **Assistant → Model & provider** for the Conversation assistant or reconfigure the AI Task in **Devices & services**. Use a model your OpenAI project can access. On upgrade, direct OpenAI assistants that inherited the retiring default receive Terra only if it supports their saved request. Tool-enabled Chat Completions can use GPT-5.2 when it preserves the saved settings. Diagnostics prompts for manual model selection when the upgrade cannot find a compatible replacement. [Inherited OpenAI models](../migration.md#inherited-openai-models)
 
 ## Advanced request settings
 

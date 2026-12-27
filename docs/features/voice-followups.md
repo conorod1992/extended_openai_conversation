@@ -2,7 +2,7 @@
 
 Voice follow-ups control whether a compatible Home Assistant voice client listens for another utterance immediately after the assistant answers.
 
-Configure **Listen for a follow-up** under **Extended OpenAI → Assistant → Basics** for the selected conversation agent. It is the agent's continue-conversation policy.
+Configure **Listen for a follow-up** under **Extended OpenAI → Assistant → Spoken response** for the selected conversation agent. It is the agent's continue-conversation policy.
 
 This setting only controls responses handled by ExtendedOpenAI. Home Assistant sentence triggers and native local handling may intercept a request before ExtendedOpenAI is invoked; their follow-up behavior remains controlled by Home Assistant.
 

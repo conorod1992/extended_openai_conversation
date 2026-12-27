@@ -209,12 +209,8 @@ async def test_local_setup_to_live_conversation_and_ai_task(
     review = await send(
         chat_model=MODEL, api_mode=mode, test_reply=True, test_tools=True
     )
-    assert review["step_id"] == "setup_review", review.get("errors")
-    assert (
-        review["description_placeholders"]["text"]
-        == review["description_placeholders"]["tools"]
-        == "✓"
-    )
+    assert review["step_id"] == "setup_review_reply_tools", review.get("errors")
+    assert set(review["description_placeholders"]) == {"origin", "model", "mode"}
     assert len(server.requests) == 4
     first, tool, result = [body for _, body in server.requests[1:]]
     field = "messages" if mode == CHAT else "input"
@@ -322,11 +318,8 @@ async def test_manual_model_no_billing_and_clean_draft(hass, server, models):
         assert failed["errors"] == {"chat_model": "setup_model_id"}
         assert not failed["data_schema"]({"chat_model": "valid"})["test_reply"]
     review = await send(chat_model="vendor/private:3", api_mode=RESPONSES)
-    assert (
-        review["description_placeholders"]["text"]
-        == review["description_placeholders"]["tools"]
-        == "—"
-    )
+    assert review["step_id"] == "setup_review"
+    assert review["description_placeholders"]["model"] == "vendor/private:3"
     edited = await send(decision="edit")
     assert _suggested_values(edited["data_schema"]) == {
         "chat_model": "vendor/private:3",
@@ -427,8 +420,7 @@ async def test_azure_deployment_has_distinct_metadata_and_optional_check(
     result = await send(
         deployment="alias", azure_model="gpt-4o", api_mode=mode, test_reply=True
     )
-    assert result["step_id"] == "setup_review", result.get("errors")
-    assert result["description_placeholders"]["tools"] == "—"
+    assert result["step_id"] == "setup_review_reply", result.get("errors")
     entry = await _save(hass, send)
     assert "compatible_replies" not in entry.data
     assert (
@@ -532,7 +524,7 @@ async def test_unverified_exchange_never_passes_or_dispatches(
     if fault == "prose":
         # Explicitly continuing without a test is a separate, unverified action.
         result = await send(chat_model=MODEL, api_mode=mode)
-        assert result["description_placeholders"]["tools"] == "—"
+        assert result["step_id"] == "setup_review"
         entry = await _save(hass, send)
         assert "setup_check" not in entry.data
         assert len(server.requests) == count
@@ -615,7 +607,7 @@ async def test_historical_observation_is_specific_never_authority(
     send, _ = await _local(hass, server, api_key="fixture", list_models=False)
     server.replies = [_reply(CHAT, None, call=SAMPLE), _reply(CHAT, "blue")]
     review = await send(chat_model=MODEL, test_tools=True)
-    assert review["description_placeholders"]["text"] == "—"
+    assert review["step_id"] == "setup_review_tools"
     entry = await _save(hass, send)
     model = entry.data["setup_model"]
     assert (
@@ -813,7 +805,7 @@ async def test_guided_clients_exclude_ambient_credentials_across_lifecycle(
     assert result["step_id"] == "setup_model", result.get("errors")
     server.replies = [_reply(), _reply(), _reply()]
     result = await send(**values, test_reply=True)
-    assert result["step_id"] == "setup_review", result.get("errors")
+    assert result["step_id"] == "setup_review_reply", result.get("errors")
     entry = await _save(hass, send)
     assert entry.data["connection_headers_only"]
     await entry.runtime_data.chat.completions.create(
@@ -904,7 +896,7 @@ async def test_duplicate_submit_does_not_buy_a_second_probe(hass, server):
     finally:
         server.hold.set()
     review = await first
-    assert review["step_id"] == "setup_review"
+    assert review["step_id"] == "setup_review_reply"
     await _save(hass, send)
     assert len(server.requests) == 1
 

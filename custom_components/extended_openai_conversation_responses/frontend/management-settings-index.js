@@ -11,7 +11,7 @@ export const SETTINGS_INDEX = [
     ["Maximum response length", "Maximum tokens the model may use in one response.", "tokens max output response length", "max_tokens", {suffix:" tokens"}],
     ["Model reply limit (seconds)", "Default time for the model to reply.", "wait timeout", "provider_timeout", {suffix:" seconds"}],
     ["Satellite reply limit (seconds)", "Time for a reply on an identified Assist satellite.", "voice timeout", "satellite_provider_timeout", {suffix:" seconds"}],
-    ["Maximum tool calls per request", "Limits tool calls within each request (conversation turn); resets on the next turn.", "function tools calls budget conversation", "max_function_calls_per_conversation"],
+    ["Tool-call limit per request", "Limits tool calls within each request (conversation turn); resets on the next turn.", "function tools calls budget conversation maximum tool calls per request", "max_function_calls_per_conversation"],
     ["Correct safe tool-call errors automatically", "Lets the assistant correct and retry safe tool-call mistakes when no action could already have started.", "tool function error recovery retry safe", "function_tool_error_recovery", {format:"boolean"}],
     ["Enable camera inspection", "Allows the assistant to send a still from a camera exposed to Assist to OpenAI.", "camera inspection still snapshot parcel door vision assist", "camera_inspection", {format:"boolean"}],
   ]),

@@ -1,25 +1,6 @@
 import {dirtyConfigurationDestinations} from "./management-config-destinations.js";
 import {enhancementChanged} from "./management-enhancement-state.js";
 
-function ensureStyles(panel) {
-  const root = panel.shadowRoot;
-  if (!root || root.querySelector("style[data-eoc-configuration-clarity]")) return;
-  const style = document.createElement("style");
-  style.dataset.eocConfigurationClarity = "";
-  style.textContent = `
-    .agent-picker.eoc-agent-context{padding:10px 12px;border:1px solid color-mix(in srgb,var(--primary-color) 35%,var(--divider-color));border-radius:12px;background:color-mix(in srgb,var(--primary-color) 5%,var(--card-background-color));box-shadow:0 1px 3px rgba(0,0,0,.06);min-width:min(330px,100%)}
-    .agent-picker.eoc-agent-context>span{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--eoc-muted-text)}
-    .agent-picker.eoc-agent-context select{font-weight:700;font-size:15px}
-    .agent-picker.eoc-agent-context small{font-weight:500}
-    .eoc-effect-badge{display:inline-flex;align-items:center;min-height:20px;padding:2px 7px;border-radius:999px;background:var(--secondary-background-color);border:1px solid var(--divider-color);color:var(--eoc-muted-text);font-size:11px;font-weight:650;line-height:1.25;white-space:nowrap}
-    .setting-label-row{flex-wrap:wrap}
-    .top-nav button.eoc-has-unsaved::after,.subsection-nav button.eoc-has-unsaved::after{content:"";display:inline-block;width:7px;height:7px;margin-left:7px;border-radius:50%;background:var(--primary-color);vertical-align:middle}
-    .agent-picker.eoc-agent-context.eoc-has-unsaved{border-color:color-mix(in srgb,var(--primary-color) 60%,var(--divider-color))}
-    @media (max-width:800px){.agent-picker.eoc-agent-context{width:100%;box-sizing:border-box;min-width:0}}
-  `;
-  root.append(style);
-}
-
 function setText(node, text) {
   if (node && node.textContent !== text) node.textContent = text;
 }
@@ -74,7 +55,6 @@ export function enhanceConfigurationClarity(panel) {
   const agent = panel._selectedAgent?.();
   const model = panel._draft && panel._draftAgentId === panel._agentId ? panel._draft.chat_model || agent?.model : agent?.model;
   if (!enhancementChanged(panel, "configuration-clarity", [panel._agentId, panel._page, panel._subsection, agent?.provider, model, [...destinations].sort().join("|"), panel._eocNavigationRevision])) return;
-  ensureStyles(panel);
   enhanceAgentContext(panel, destinations);
   enhanceDirtyNavigation(panel, destinations);
 }

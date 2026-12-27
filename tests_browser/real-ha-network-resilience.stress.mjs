@@ -20,7 +20,9 @@ async function retrySave(page, draft, {mustRefresh = false} = {}) {
   const failures = await saveOutcomes(page);
   expect(failures.length).toBeGreaterThan(0);
   expect(failures.every(success => success === false)).toBe(true);
-  await save(page).click();
+  const action = panel(page).locator("#save-config");
+  await expect(action).toHaveText(mustRefresh ? "Refresh settings" : /^(Refresh settings|Save changes)$/);
+  await action.click();
   await expect.poll(async () => {
     if (!await unsaved(page).isVisible()) return "saved";
     return (await toast(page).textContent()).includes("Configuration refreshed") ? "refreshed" : "waiting";

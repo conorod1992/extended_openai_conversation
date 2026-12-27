@@ -6,6 +6,22 @@ against the minimum supported Home Assistant version.
 
 Feature availability depends on the configured provider, endpoint, and model.
 
+## Languages
+
+The integration supplies Home Assistant text for English, French, German,
+Greek, Hungarian, Italian, Korean, Dutch, Polish, Portuguese and Brazilian
+Portuguese. Your Home Assistant profile language applies to setup forms,
+connection and agent settings in Home Assistant, action descriptions and
+repair notices.
+
+The **Extended OpenAI** sidebar panel, diagnostic details and some runtime
+messages use English. The examples in this guide use English control names.
+You can still write prompts, names and replies in your own language. What the
+model understands and what your voice pipeline can recognise and speak depend
+on the selected services. Changing the interface language does not translate
+saved [Request Rules](../features/request-rules.md) or add new
+[local repeat phrases](../features/local-handling.md).
+
 ## Capability matrix
 
 | Capability | Direct OpenAI | Custom OpenAI-compatible provider | Azure OpenAI |
@@ -30,7 +46,7 @@ The integration looks up exact model IDs in its catalogue. A provider can implem
 
 For an unknown ID, text-only Auto requests use Responses. [Compatible setup](../getting-started/setup.md#connect-a-compatible-model) starts with Chat Completions selected explicitly. Unknown IDs have no verified support for Function Tools, Skills or hosted Web Search. For a text-only custom endpoint that implements only Chat Completions, select that format explicitly, set **Tool-call limit per request** to `0`, and turn off tool-dependent capabilities, including selected Skills and Conditional follow-ups. A positive limit requires tool support even when no custom Function Tools are configured. For tool use, confirm that both the active catalogue metadata and the provider support the exact model and request format. Changing the API format alone cannot add tool support.
 
-For Azure, enter the deployment name as **Chat model**. When that is not a catalogued model ID, set **Azure underlying model** under **Assistant → General → Advanced request settings** to the actual model ID. This selects capability metadata without replacing the deployment name sent to Azure. Leave this field blank for other providers.
+For Azure, enter the deployment name as **Chat model**. When that is not a catalogued model ID, set **Azure underlying model** under **Assistant → Model & provider** to the actual model ID. This selects capability metadata without replacing the deployment name sent to Azure. Leave this field blank for other providers.
 
 Azure resource URLs ending in `/openai/v1/` use the Azure GA API. Leave **API version** blank for these URLs. For legacy Azure resource endpoints, enter a dated **API version** or omit the field if `OPENAI_API_VERSION` is set in the Home Assistant process environment.
 
@@ -72,7 +88,7 @@ Model and project availability still apply. Use the HTTPS `/v1` endpoint, with a
 
 ## Short tool-call IDs
 
-Some compatible providers have stricter tool-call identifier requirements. **Use shorter tool-call IDs** under **Assistant → Model & responses** creates 9-character IDs for those deployments.
+Some compatible providers have stricter tool-call identifier requirements. **Use shorter tool-call IDs** under **Assistant → Model & provider → Advanced provider options** creates 9-character IDs for those deployments.
 
 Leave it disabled for OpenAI unless you have a concrete compatibility reason to change it.
 

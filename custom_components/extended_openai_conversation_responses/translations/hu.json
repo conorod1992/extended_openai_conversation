@@ -1,238 +1,803 @@
 {
     "config": {
+        "abort": {
+            "provider_changed": "A kapcsolat foglalt, vagy a beállítások módosultak. Várja meg a beállítás vagy visszaállítás végét, majd nyissa meg újra a bejegyzést, és ellenőrizze a beállításokat.",
+            "provider_incompatible": "A szolgáltatónál nem sikerült ellenőrizni a következőt: „{agent}”. Újrapróbálkozás előtt ellenőrizze a modellt, az eszközöket és a kérések szabályait.",
+            "provider_update_uncertain": "Nem sikerült megerősíteni a frissítést. Újrapróbálkozás előtt ellenőrizze a bejegyzést, és futtassa a diagnosztikát.",
+            "provider_updated": "A Home Assistant elfogadta a kapcsolat beállításait. A beállítás után ellenőrizze a bejegyzés állapotát, és futtassa a diagnosztikát minden asszisztensnél. A modell elérése még nincs ellenőrizve.",
+            "reauth_successful": "A Home Assistant elfogadta a kulcsot. Ellenőrizze, hogy betöltődik-e a bejegyzés, és futtassa a diagnosztikát a hozzáférés ellenőrzéséhez.",
+            "reauth_failed": "A szolgáltatói kapcsolat nem található. Nyissa meg újra a beállításait, majd próbálja újra."
+        },
         "error": {
-            "cannot_connect": "Nem sikerült csatlakozni",
-            "invalid_auth": "Azonosítás sikertelen",
-            "unknown": "Váratlan hiba"
+            "invalid_reconfigure_endpoint": "Ellenőrizze a szolgáltatót, a teljes HTTP- vagy HTTPS-címet és az Azure API verzióját. Azure-erőforrásokhoz válassza az Azure-t. Törölje az URL-ből a hitelesítési adatokat és a töredékazonosítót.",
+            "confirmation_required": "A folytatáshoz ellenőrizze a célt, és erősítse meg a módosítást.",
+            "cannot_connect": "Sikertelen kapcsolódás",
+            "invalid_auth": "Érvénytelen hitelesítési adatok",
+            "invalid_provider_endpoint": "Ellenőrizze a szolgáltató alapcímét és szükség esetén az Azure API verzióját. Az egyéni alapcímnek abszolút HTTP- vagy HTTPS-címnek kell lennie.",
+            "unknown": "Váratlan hiba",
+            "provider_forbidden": "A szolgáltató megtagadta a hozzáférést. Ellenőrizze a hitelesítési adatokat és a fiók jogosultságait.",
+            "provider_rate_limited": "Elérte a szolgáltató kérési sebességkorlátját. Próbálja újra később.",
+            "insufficient_quota": "A szolgáltató kvóta- vagy számlázási korlátot jelzett. Ellenőrizze a fiók egyenlegét és a projekt költési korlátját.",
+            "provider_unavailable": "A szolgáltató átmenetileg nem érhető el. Próbálja újra később.",
+            "provider_error": "A szolgáltató elutasította a kérést. Ellenőrizze a szolgáltató beállításait és a Home Assistant naplóit.",
+            "config_changed": "A kapcsolat ellenőrzés közben megváltozott vagy megszakadt. Zárja be az ablakot, és újrapróbálkozás előtt ellenőrizze az aktuális bejegyzést.",
+            "setup_base_url": "Adja meg a kompatibilis kiszolgáló teljes HTTP- vagy HTTPS-alapcímét hitelesítési adatok, töredékazonosító és erőforrásnevek nélkül. Az OpenAI és az Azure esetén válassza az adott szolgáltatót.",
+            "setup_list_failed": "Nem sikerült használható modelllistát betölteni. Ellenőrizze a címet, a kulcsot és a kapcsolatot, vagy kapcsolja ki a listázást, és írja be a modell azonosítóját.",
+            "setup_model_id": "Használjon 1–256 nyomtatható karaktert, fordított aposztróf és kezdő vagy záró szóköz nélkül.",
+            "setup_unsupported": "Ez a modell és az API-formátum nem használható együtt. Ellenőrizze az azonosítót, és válasszon támogatott formátumot.",
+            "setup_reply_failed": "A kiszolgáló nem adott OK választ. Ellenőrizze az azonosítót és az API-formátumot. Jelölje be újra a tesztet, vagy hagyja üresen az ellenőrzés nélküli folytatáshoz.",
+            "setup_tool_failed": "A modell nem pontosan egy érvényes próbahívást adott vissza. Ellenőrizze az API-formátumot, vagy hagyja kikapcsolva az eszköztesztet a csak szöveges folytatáshoz.",
+            "setup_result_failed": "A próbahívás megérkezett, de a modell hibás eredményt adott. Ellenőrizze a formátumot, vagy folytassa csak szöveggel.",
+            "setup_timed_out": "A teszt túllépte az időkorlátot, de díjat számíthatnak fel érte. Jelölje be újra, vagy folytassa ellenőrzés nélkül.",
+            "setup_azure_environment": "A dátummal verziózott Azure-végpont a kulcs helyett az AZURE_OPENAI_AD_TOKEN értékét használhatja. Ellenőrizze ezt a beállítást, vagy használja a v1 végpontot, ha a telepítés támogatja.",
+            "setup_pending": "Már folyik egy ellenőrzés. Várja meg az eredményt. Nem indult újabb ellenőrzés."
         },
         "step": {
+            "reconfigure": {
+                "title": "A megosztott szolgáltatói kapcsolat cseréje",
+                "description": "A kapcsolat **a bejegyzés összes beszélgetési asszisztensénél és MI-feladatánál** megváltozik. Adja meg az összes új beállítást. Ezután ellenőrizze a célt, és adjon meg új kulcsot. Csak a kulcs cseréjéhez válassza az Extended OpenAI **Change API key** lehetőségét.",
+                "data": {
+                    "api_provider": "Szolgáltató",
+                    "base_url": "Alap-URL",
+                    "api_version": "Az Azure API verziója",
+                    "organization": "Szervezet",
+                    "skip_authentication": "A modelllista ellenőrzésének kihagyása"
+                },
+                "data_description": {
+                    "base_url": "Adja meg a teljes végpontot az útvonallal együtt. Közvetlen OpenAI-kapcsolathoz használja ezt: `{openai_base_url}`. Hagyja ki a felhasználónevet, a jelszót és a töredékazonosítót.",
+                    "api_version": "Régi Azure-végpontoknál adjon meg verziót, vagy állítsa be az OPENAI_API_VERSION értékét. Az /openai/v1/ esetén hagyja üresen.",
+                    "organization": "Hagyja üresen az SDK alapértékéhez. Ezzel törli a bejegyzésben mentett szervezetet.",
+                    "skip_authentication": "Csak a modellek listázására nem képes átjárókhoz. A kérések továbbra is használják a kulcsot."
+                }
+            },
+            "reconfigure_confirm": {
+                "title": "Megosztott cél ellenőrzése",
+                "description": "Kulcs megadása előtt ellenőrizze a célt: `{origin}`. Az útvonal és a lekérdezés rejtett. A HTTP titkosítás nélkül küld adatokat.\n\nEz a bejegyzés összes asszisztensét és MI-feladatát érinti (összesen {count}). A későbbi kérések beszélgetési előzményeket, mentett emlékeket és kameraképeket tartalmazhatnak. Beállítás után ellenőrizze a modellek és telepítések nevét.",
+                "data": {
+                    "api_key": "API-kulcs ehhez a célhoz",
+                    "confirm": "Kulcs ellenőrzése ennél a szolgáltatónál és a kapcsolat alkalmazása",
+                    "confirm_without_probe": "Kapcsolat alkalmazása a kulcs ellenőrzése nélkül",
+                    "compatible_replies": "Teljes válaszok használata"
+                },
+                "data_description": {
+                    "api_key": "Adja meg a fenti cél kulcsát. A korábbi kulcs nem lesz átmásolva.",
+                    "compatible_replies": "Megvárja a teljes választ, és üres szöveget mellékel a Chat eszközhívásaihoz. Kapcsolja ki a folyamatos átvitel engedélyezéséhez a támogatott modelleken."
+                }
+            },
             "user": {
+                "title": "Szolgáltató csatlakoztatása",
+                "description": "Válassza ki a kérések célját. Másik szolgáltatóhoz, átjáróhoz vagy saját kiszolgálóhoz válassza az **OpenAI-kompatibilis vagy helyi** lehetőséget.",
                 "data": {
                     "name": "Név",
-                    "api_key": "API Kulcs",
-                    "base_url": "Base Url",
-                    "api_version": "API Verzió",
-                    "organization": "Organization",
-                    "skip_authentication": "Azonosítás átugrása",
-                    "api_provider": "Api Provider"
+                    "api_provider": "API-szolgáltató"
+                },
+                "data_description": {
+                    "name": "Nem kötelező. Olyan nevet válasszon, amelyet az asszisztens kiválasztásakor felismer.",
+                    "api_provider": "Azure-erőforráshoz és -telepítéshez válassza az Azure OpenAI-t."
+                }
+            },
+            "reauth_confirm": {
+                "title": "Az Extended OpenAI újbóli hitelesítése",
+                "description": "Adja meg a jelenlegi szolgáltató kulcsát. Ez a bejegyzés összes asszisztensét és MI-feladatát érinti. A modelllista ellenőrzésének kihagyásakor a kulcs ellenőrzés nélkül is menthető. A cél módosításához válassza az Újrakonfigurálás lehetőséget.",
+                "data": {
+                    "api_key": "API-kulcs"
+                }
+            },
+            "openai_credentials": {
+                "title": "OpenAI csatlakoztatása",
+                "description": "Illessze be OpenAI API-kulcsát. Ha még nincs kulcsa, olvassa el a [rövid útmutatót]({api_key_guide_url}), vagy nyissa meg az [OpenAI API-kulcsok]({openai_api_keys_url}) oldalát. Az API használata a ChatGPT-előfizetéstől külön fizetendő.",
+                "data": {
+                    "api_key": "OpenAI API-kulcs",
+                    "advanced_provider_settings": "Speciális szolgáltatói beállítások megjelenítése"
+                },
+                "data_description": {
+                    "api_key": "A titkos OpenAI API-kulcs. Ne adja meg a ChatGPT-jelszavát.",
+                    "advanced_provider_settings": "A szokásos OpenAI-beállításhoz hagyja kikapcsolva."
+                }
+            },
+            "openai_advanced": {
+                "title": "Speciális szolgáltatói beállítások",
+                "description": "OpenAI esetén általában nincs szükség módosításra. Az SDK alapértékeihez hagyja üresen az alap-URL és a szervezet mezőit.",
+                "data": {
+                    "base_url": "Alap-URL",
+                    "organization": "Szervezet",
+                    "skip_authentication": "A modelllista ellenőrzésének kihagyása",
+                    "api_key": "Új kulcs"
+                },
+                "data_description": {
+                    "base_url": "Üresen az SDK alapértéke érvényes, beleértve a beállított OPENAI_BASE_URL értéket. Az OpenAI kifejezett kiválasztásához írja be: {openai_base_url}. Kompatibilis átjáró URL-jét is megadhatja.",
+                    "organization": "Nem kötelező. Általában üresen hagyható.",
+                    "skip_authentication": "Csak akkor hagyja ki, ha a kiszolgáló nem tudja listázni a modelleket. A kérések továbbra is használják a kulcsot.",
+                    "api_key": "Hagyja üresen a jelenlegi OpenAI-kulcs megtartásához az OpenAI-nál. Új célhoz külön kulcsot kérünk."
+                }
+            },
+            "azure_credentials": {
+                "title": "Azure OpenAI csatlakoztatása",
+                "description": "Adja meg az Azure-erőforrás végpontját és kulcsát. A kapcsolat figyelmen kívül hagyja a környezetből származó automatikus OpenAI-fiókfejléceket.",
+                "data": {
+                    "api_key": "Azure OpenAI API-kulcs",
+                    "base_url": "Azure OpenAI-végpont",
+                    "api_version": "API-verzió",
+                    "skip_authentication": "A modelllista ellenőrzésének kihagyása"
+                },
+                "data_description": {
+                    "api_key": "Az Azure OpenAI-erőforrás API-kulcsa.",
+                    "base_url": "Az Azure-erőforrásnál látható Azure OpenAI-végpont.",
+                    "api_version": "Régi Azure-végpontokhoz adjon meg dátummal jelölt verziót, vagy hagyja üresen, ha az OPENAI_API_VERSION be van állítva. Az /openai/v1/ végű címeknél hagyja üresen.",
+                    "skip_authentication": "Hagyja ki a modelllista ellenőrzését, ha az átjáró csak telepítéseket tesz elérhetővé. A kérések továbbra is a megadott API-kulcsot használják."
+                }
+            },
+            "compatible_endpoint": {
+                "title": "Kompatibilis kiszolgáló csatlakoztatása",
+                "description": "A Home Assistant által elérhető címet adja meg. Ebben a lépésben nem küldünk kérést.",
+                "data": {
+                    "base_url": "Kiszolgáló alap-URL-je"
+                },
+                "data_description": {
+                    "base_url": "Adja meg az API elérési útját is, például `http://server.local:11434/v1`. A `/chat/completions`, `/responses` és `/models` részt hagyja ki. Ne tegyen kulcsot az URL-be."
+                }
+            },
+            "compatible_credentials": {
+                "title": "Cél ellenőrzése",
+                "description": "Kulcs megadása előtt ellenőrizze: `{origin}`. A HTTP titkosítás nélkül küld adatokat. A kapcsolat figyelmen kívül hagyja a környezetből származó OpenAI-fiókfejléceket.",
+                "data": {
+                    "api_key": "Kulcs ehhez a kiszolgálóhoz",
+                    "list_models": "Elérhető modellek listázása",
+                    "compatible_replies": "Teljes válaszok használata"
+                },
+                "data_description": {
+                    "api_key": "Kulcs nélküli kiszolgálónál hagyja üresen. A kliens a `local-no-key` helyőrzőt küldi el.",
+                    "list_models": "Ellenőrzi a kulcsot a `/models` címen most és az integráció betöltésekor. Ha a kiszolgáló nem támogatja a listát, kapcsolja ki, és írja be az azonosítót.",
+                    "compatible_replies": "Megvárja a teljes választ, és üres szöveget mellékel a Chat eszközhívásaihoz. Kapcsolja ki a folyamatos átvitel engedélyezéséhez a támogatott modelleken."
+                }
+            },
+            "setup_model": {
+                "title": "Szöveges modell kiválasztása",
+                "description": "Mindkét ügynök ezt használja: `{origin}`. Az otthon vezérlése kezdetben ki van kapcsolva.\n\n**Az opcionális tesztek pénzbe kerülhetnek.** Kitalált adatokkal és kérésenként legfeljebb 128 kimeneti tokennel futnak. Nem használnak otthoni adatokat vagy valódi eszközöket.",
+                "data": {
+                    "chat_model": "Modellazonosító",
+                    "deployment": "Telepítés neve",
+                    "azure_model": "Mögöttes Azure-modell",
+                    "api_mode": "API-formátum",
+                    "test_reply": "Rövid válasz tesztelése",
+                    "test_tools": "Szimulált eszközhívás és válasz tesztelése"
+                },
+                "data_description": {
+                    "chat_model": "Írja be a pontos azonosítót, vagy válasszon egy javaslatot. A listán beszélgetésre nem alkalmas modellek is lehetnek.",
+                    "deployment": "Adja meg az Azure-telepítés nevét. Ez eltérhet a modell azonosítójától.",
+                    "azure_model": "Ha ismeri a telepített modell azonosítóját, adja meg a támogatott beállítások ellenőrzéséhez.",
+                    "api_mode": "Ha bizonytalan, kezdje a Chat Completions lehetőséggel. Az API nem vált automatikusan.",
+                    "test_reply": "Egy kérés, amely OK választ vár.",
+                    "test_tools": "Legfeljebb két kérés egy kitalált lámpa színének lekéréséhez és visszaadásához."
+                }
+            },
+            "setup_review": {
+                "title": "Csak szöveges beállítások ellenőrzése",
+                "description": "A(z) `{model}` mentése beszélgetésekhez és MI-feladatokhoz. API: **{mode}**, cím: `{origin}`.\n\n- Rövid válasz — nem tesztelt\n- Szimulált eszközhívás és válasz — nem tesztelt\n\nAz eszközlisták és eszközhívások kezdetben ki vannak kapcsolva. A folyamatos átvitel, a strukturált MI-kimenet és az otthon vezérlése nincs ellenőrizve.",
+                "data": {
+                    "decision": "Következő lépés"
+                }
+            },
+            "setup_review_tools": {
+                "title": "Csak szöveges beállítások ellenőrzése",
+                "description": "A(z) `{model}` mentése beszélgetésekhez és MI-feladatokhoz. API: **{mode}**, cím: `{origin}`.\n\n- Rövid válasz — nem tesztelt\n- Szimulált eszközhívás és válasz — sikeres\n\nAz eszközlisták és eszközhívások kezdetben ki vannak kapcsolva. A folyamatos átvitel, a strukturált MI-kimenet és az otthon vezérlése nincs ellenőrizve.",
+                "data": {
+                    "decision": "Következő lépés"
+                }
+            },
+            "setup_review_reply": {
+                "title": "Csak szöveges beállítások ellenőrzése",
+                "description": "A(z) `{model}` mentése beszélgetésekhez és MI-feladatokhoz. API: **{mode}**, cím: `{origin}`.\n\n- Rövid válasz — sikeres\n- Szimulált eszközhívás és válasz — nem tesztelt\n\nAz eszközlisták és eszközhívások kezdetben ki vannak kapcsolva. A folyamatos átvitel, a strukturált MI-kimenet és az otthon vezérlése nincs ellenőrizve.",
+                "data": {
+                    "decision": "Következő lépés"
+                }
+            },
+            "setup_review_reply_tools": {
+                "title": "Csak szöveges beállítások ellenőrzése",
+                "description": "A(z) `{model}` mentése beszélgetésekhez és MI-feladatokhoz. API: **{mode}**, cím: `{origin}`.\n\n- Rövid válasz — sikeres\n- Szimulált eszközhívás és válasz — sikeres\n\nAz eszközlisták és eszközhívások kezdetben ki vannak kapcsolva. A folyamatos átvitel, a strukturált MI-kimenet és az otthon vezérlése nincs ellenőrizve.",
+                "data": {
+                    "decision": "Következő lépés"
                 }
             }
         }
     },
     "config_subentries": {
         "conversation": {
-            "entry_type": "Conversation agent",
+            "entry_type": "Beszélgetési ügynök",
             "initiate_flow": {
-                "reconfigure": "Reconfigure conversation agent",
-                "user": "Add conversation agent"
+                "reconfigure": "Beszélgetési ügynök újrakonfigurálása",
+                "user": "Beszélgetési ügynök hozzáadása"
             },
             "step": {
                 "init": {
                     "data": {
-                        "max_tokens": "A válaszként viszaküldhető maximum tokenek száma",
-                        "model": "Model",
-                        "prompt": "Kiindulási szöveg sablon",
-                        "max_function_calls_per_conversation": "Beszélgetésenkénti maximum funkcióhívások száma",
-                        "skills": "Skills",
-                        "functions": "Funkciók",
-                        "attach_username": "Felhasználónév hozzácsatolása az üzenethez",
-                        "context_threshold": "Context Threshold",
-                        "context_truncate_strategy": "Context truncation strategy when exceeded threshold",
-                        "advanced_options": "Advanced Options",
-                        "knowledge_enabled": "Knowledge Library"
+                        "name": "Ügynök neve",
+                        "management_panel": "Beállítások megnyitása az oldalsávról",
+                        "max_tokens": "Válaszonkénti tokenkorlát",
+                        "model": "Válaszmodell",
+                        "api_mode": "API-mód",
+                        "web_search": "Webes keresés",
+                        "web_search_context": "Webes keresés terjedelme",
+                        "memory_mode": "Memória módja",
+                        "knowledge_enabled": "Tudástár",
+                        "archive_enabled": "Beszélgetésarchívum",
+                        "archive_retention_days": "Archívum megőrzése (nap)",
+                        "archive_model_search_enabled": "Keresés engedélyezése a modellnek az archívumban",
+                        "shared_archive_enabled": "Közös háztartási archívum engedélyezése",
+                        "archive_session_timeout_minutes": "Inaktivitási idő archiválás előtt (perc)",
+                        "voice_scope_policy": "Ismeretlen hang kezelése",
+                        "voice_unmapped_policy": "Hozzárendelés nélküli szatellit kezelése",
+                        "voice_default_user_id": "Hangvezérlés alapértelmezett felhasználója",
+                        "voice_device_mappings": "Szatellitek hozzárendelése felhasználókhoz",
+                        "shared_memory_mode": "Közös háztartási memória kezelése",
+                        "usage_request_retention_days": "Kérésrészletek megőrzése (nap)",
+                        "usage_run_retention_days": "Futási részletek megőrzése (nap)",
+                        "continue_conversation": "Beszélgetés folytatása",
+                        "prompt": "Utasítássablon",
+                        "max_function_calls_per_conversation": "Eszközhívások maximális száma kérésenként",
+                        "skills": "Készségek",
+                        "functions": "Függvények",
+                        "attach_username": "Felhasználónév hozzáadása az üzenethez",
+                        "context_threshold": "Kontextusküszöb",
+                        "context_truncate_strategy": "Kontextus rövidítése a küszöb felett",
+                        "advanced_options": "Speciális beállítások"
                     },
                     "data_description": {
-                        "knowledge_enabled": "Allow on-demand search and retrieval of this agent's locally stored Knowledge sources."
+                        "web_search": "Engedélyezi a modellnek az OpenAI beépített webes keresését friss vagy külső információkhoz. Közvetlen OpenAI Responses API szükséges.",
+                        "web_search_context": "Csak bekapcsolt webes keresésnél szabályozza a találatok körét. Rövid hangválaszokhoz az alacsony érték ajánlott.",
+                        "memory_mode": "Kikapcsolva nincs tartós memória. Kézi módban csak kifejezett kérésre ment. Automatikus módban a biztonsági szabályok szerint önállóan is menthet tartós, hasznos tényeket.",
+                        "knowledge_enabled": "Engedélyezi az ügynök helyi tudásforrásainak keresését és lekérését igény szerint.",
+                        "archive_enabled": "A felhasználó üzeneteinek és az asszisztens végső válaszainak helyi tárolása. Alapértelmezés szerint kikapcsolva.",
+                        "archive_model_search_enabled": "Korlátozott szöveges keresést enged a modellnek az archívum aktuális hatókörében. Nincs további modellhívás vagy beágyazás.",
+                        "voice_scope_policy": "Az ismeretlen hangú kérések hatókörét állítja be. Az adatvédelmi alapérték a megőrzés mellőzése.",
+                        "voice_device_mappings": "A Home Assistant eszközazonosítóit felhasználói azonosítókhoz, közös használathoz vagy megőrzés nélküli módhoz rendelheti.",
+                        "continue_conversation": "A HA alapértéke az írásjeleket követi. A Mindig sikeres válasz után újra figyel. Feltételes módban a nyelvi modell dönti el, hogy várható-e azonnali folytatás.",
+                        "max_function_calls_per_conversation": "A modell által kérhető eszközfuttatások felső határa egy felhasználói kérés megválaszolásakor.",
+                        "context_threshold": "A szolgáltató által jelzett bemeneti tokenszám, amely elindítja a kontextus kezelését.",
+                        "context_truncate_strategy": "A legutóbbi üzenetek megtartása ajánlott. A teljes törlés a régi működést követi. Az összegzés egy korlátozott kérést küld a modellnek, és hiba esetén megtartja a legutóbbi üzeneteket."
                     }
                 },
                 "advanced": {
-                    "title": "Advanced Options",
+                    "title": "Speciális beállítások",
                     "data": {
                         "temperature": "Hőmérséklet",
                         "top_p": "Top P",
-                        "reasoning_effort": "Reasoning effort",
-                        "service_tier": "Service tier",
-                        "shorten_tool_call_id": "Shorten tool call IDs"
+                        "reasoning_effort": "Következtetési erőfeszítés",
+                        "service_tier": "Szolgáltatási szint",
+                        "shorten_tool_call_id": "Eszközhívások azonosítóinak rövidítése",
+                        "memory_auto_retrieve_limit": "Emlékek automatikus bevonása",
+                        "memory_retrieval_mode": "Emlékek lekérése",
+                        "memory_embedding_model": "Beágyazási modell"
                     },
                     "data_description": {
-                        "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
+                        "shorten_tool_call_id": "A Mistral AI felhős API-jához szükséges. Csak akkor kapcsolja be, ha a szolgáltató rövid, 9 karakteres eszközhívás-azonosítókat kér. Az OpenAI és a legtöbb szolgáltató esetén hagyja kikapcsolva.",
+                        "memory_auto_retrieve_limit": "A beszélgetés elején legfeljebb ennyi kapcsolódó emléket választ ki. Ezek végig elérhetők maradnak. A 0 érték csak kérésre használja a memóriát.",
+                        "memory_retrieval_mode": "Egyszerű helyi szöveges rangsorolás vagy választható hibrid szemantikus keresés beágyazásokkal.",
+                        "memory_embedding_model": "Kizárólag hibrid szemantikus kereséshez használt beágyazási modell."
                     }
                 }
+            },
+            "abort": {
+                "entry_not_loaded": "Az integráció bejegyzése nincs betöltve. Engedélyezze vagy javítsa a szolgáltatói kapcsolatot, majd próbálja újra.",
+                "reconfigure_successful": "A beszélgetési ügynök újrakonfigurálva.",
+                "agent_configuration_managed_in_panel": "Nyissa meg az Extended OpenAI-t az oldalsávról, és válassza ki a módosítandó asszisztenst."
+            },
+            "error": {
+                "invalid_name": "Legfeljebb 255 karakteres ügynöknevet adjon meg."
             }
         },
         "ai_task_data": {
             "error": {
-                "task_changed": "Az AI-feladat vagy a szolgáltatója megváltozott, vagy nem érhető el. A módosítások nem lettek mentve. Jegyezze fel őket, zárja be az űrlapot, majd nyissa meg újra a feladatot a beállítások ellenőrzéséhez."
+                "task_changed": "Az MI-feladat vagy szolgáltatója megváltozott vagy nem érhető el. Semmit sem mentettünk. Jegyezze fel a módosításait, zárja be az űrlapot, majd nyissa meg újra a feladatot a beállítások ellenőrzéséhez.",
+                "invalid_request": "Ezekkel az MI-feladatbeállításokkal nem küldhető érvényes kérés a szolgáltatónak. {reason}"
             },
-            "entry_type": "AI Task agent",
+            "entry_type": "MI-feladatügynök",
             "initiate_flow": {
-                "reconfigure": "Reconfigure AI Task agent",
-                "user": "Add AI Task agent"
+                "reconfigure": "MI-feladatügynök újrakonfigurálása",
+                "user": "MI-feladatügynök hozzáadása"
             },
             "step": {
                 "init": {
                     "data": {
-                        "name": "[%key:common::config_flow::data::name%]",
-                        "chat_model": "Model",
-                        "max_tokens": "Maximum tokens to return in response",
+                        "name": "Ügynök neve",
+                        "chat_model": "Modell",
+                        "azure_model": "Mögöttes Azure-modell",
+                        "clear_azure_model": "Mentett mögöttes Azure-modell törlése",
+                        "api_mode": "API-mód",
+                        "max_tokens": "Válaszonkénti tokenkorlát",
                         "provider_timeout": "Feladat válaszidejének korlátja",
-                        "advanced_options": "Advanced options"
+                        "web_search": "Webes keresés",
+                        "advanced_options": "Speciális beállítások"
                     },
                     "data_description": {
-                        "provider_timeout": "A modell válaszaira és az eszközök használatára összesen 5–3600 másodperc adható. A Home Assistant korábban abbahagyhatja a várakozást. A már futó parancsok befejeződhetnek."
+                        "provider_timeout": "A modell válaszaira és az eszközökre együtt 5–3600 másodperc adható. A Home Assistant hamarabb befejezheti a várakozást. A futó parancsok még végrehajtódhatnak.",
+                        "azure_model": "Egyéni Azure-telepítésnévnél adja meg a modell azonosítóját, például gpt-4.1. A mentett társítást a törlési lehetőséggel távolíthatja el.",
+                        "clear_azure_model": "A képességeket a telepítés neve alapján határozza meg. Bejelölve figyelmen kívül hagyja a mögöttes modell szövegmezőjét.",
+                        "web_search": "Engedélyezi az MI-feladatügynöknek az OpenAI beépített webes keresését friss vagy külső információkhoz. Közvetlen OpenAI Responses API szükséges."
                     }
                 },
                 "advanced": {
-                    "title": "Advanced options",
+                    "title": "Speciális beállítások",
                     "data": {
-                        "temperature": "Temperature",
+                        "temperature": "Hőmérséklet",
                         "top_p": "Top P",
-                        "reasoning_effort": "Reasoning effort",
-                        "service_tier": "Service tier",
-                        "shorten_tool_call_id": "Shorten tool call IDs"
+                        "clear_temperature": "Egyéni hőmérséklet törlése",
+                        "clear_top_p": "Egyéni Top P törlése",
+                        "reasoning_effort": "Következtetési erőfeszítés",
+                        "service_tier": "Szolgáltatási szint",
+                        "shorten_tool_call_id": "Eszközhívások azonosítóinak rövidítése"
                     },
                     "data_description": {
-                        "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
+                        "clear_temperature": "A szolgáltató alapértelmezett hőmérsékletét használja. Bejelölve figyelmen kívül hagyja a számmezőt.",
+                        "clear_top_p": "A szolgáltató alapértelmezett Top P értékét használja. Bejelölve figyelmen kívül hagyja a számmezőt.",
+                        "shorten_tool_call_id": "A Mistral AI felhős API-jához szükséges. Csak akkor kapcsolja be, ha a szolgáltató rövid, 9 karakteres eszközhívás-azonosítókat kér. Az OpenAI és a legtöbb szolgáltató esetén hagyja kikapcsolva."
                     }
                 }
+            },
+            "abort": {
+                "entry_not_loaded": "Az integráció bejegyzése nincs betöltve. Engedélyezze vagy javítsa a szolgáltatói kapcsolatot, majd próbálja újra.",
+                "reconfigure_successful": "Az MI-feladatügynök újrakonfigurálva."
             }
         }
     },
-    "services": {
-        "query_image": {
-            "name": "Query image",
-            "description": "Take in images and answer questions about them",
-            "fields": {
-                "azure_model": {
-                    "name": "Mögöttes Azure-modell",
-                    "description": "Egyéni Azure-telepítési név esetén adja meg a mögöttes modell azonosítóját az API-formátum és az alapértelmezett kimeneti tokenkorlát meghatározásához."
-                },
-                "config_entry": {
-                    "name": "Config Entry",
-                    "description": "The config entry to use for this service"
-                },
-                "model": {
-                    "name": "Model",
-                    "description": "The model",
-                    "example": "gpt-4.1-mini"
-                },
-                "prompt": {
-                    "name": "Prompt",
-                    "description": "The text to ask about image",
-                    "example": "What’s in this image?"
-                },
-                "images": {
-                    "name": "Images",
-                    "description": "A list of images that would be asked"
-                },
-                "max_tokens": {
-                    "name": "Max Tokens",
-                    "description": "The maximum tokens",
-                    "example": "300"
-                }
-            }
-        },
-        "change_config": {
-            "name": "Change configuration",
-            "description": "Changes the configuration of the integration.",
-            "fields": {
-                "config_entry": {
-                    "name": "Config Entry",
-                    "description": "The config entry to update."
-                },
-                "api_key": {
-                    "name": "API Kulcs",
-                    "description": "The API key."
-                },
-                "base_url": {
-                    "name": "Base Url",
-                    "description": "The base URL."
-                },
-                "api_version": {
-                    "name": "API Verzió",
-                    "description": "The API version."
-                },
-                "organization": {
-                    "name": "Organization",
-                    "description": "The organization."
-                },
-                "skip_authentication": {
-                    "name": "Azonosítás átugrása",
-                    "description": "Skip authentication."
-                },
-                "api_provider": {
-                    "name": "Api Provider",
-                    "description": "The API provider. (OpenAI or Azure)"
-                }
-            }
-        },
-        "reload_skills": {
-            "name": "Reload skills",
-            "description": "Reload skills from the skills directory."
-        },
-    "broadcast": {
-      "name": "Hangüzenet közvetítése",
-      "description": "TTS-közlemény küldése a kiválasztott Assist-szatelliteknek a folyamatban lévő hangmunkamenetek megszakítása nélkül. A közvetítést előbb engedélyezni kell az Extended OpenAI felületén.",
-      "fields": {
-        "message": {
-          "name": "Üzenet",
-          "description": "A közlemény szövege."
-        },
-        "whole_home": {
-          "name": "Teljes otthon",
-          "description": "Küldés minden közleményfogadásra képes Assist-szatellitnek a kiinduló eszköz kivételével."
-        },
-        "entity_id": {
-          "name": "Assist-szatellitek",
-          "description": "Egy vagy több Assist-szatellit entitás."
-        },
-        "device_id": {
-          "name": "Eszközök",
-          "description": "Azok az eszközök, amelyek Assist-szatellitjei fogadják a közleményt."
-        },
-        "area_id": {
-          "name": "Területek",
-          "description": "Azok a területek, amelyek Assist-szatellitjei fogadják a közleményt."
-        },
-        "floor_id": {
-          "name": "Emeletek",
-          "description": "Azok az emeletek, amelyek Assist-szatellitjei fogadják a közleményt."
-        },
-        "label_id": {
-          "name": "Címkék",
-          "description": "Azok a címkék, amelyek Assist-szatellitjei fogadják a közleményt."
-        },
-        "ttl_seconds": {
-          "name": "Várólista lejárata",
-          "description": "A foglalt szatellitnek történő kézbesítés maximális várakozási ideje másodpercben."
-        }
-      }
-    },
-    "enable_quiet_hours": {
-      "name": "Csendes időszak ütemezésének engedélyezése",
-      "description": "A mentett csendesidőszak-ütemezés bekapcsolása. Ha most csendes időszak van ütemezve, az azonnal elkezdődik."
-    },
-    "disable_quiet_hours": {
-      "name": "Csendes időszak ütemezésének letiltása",
-      "description": "A mentett csendesidőszak-ütemezés kikapcsolása. A csendes időszak által módosított hangszóró- és ébresztőszó-beállítások visszaállnak, ha azóta nem módosították őket."
-    }
-  },
     "options": {
         "step": {
             "init": {
                 "menu_options": {
-                    "manage_knowledge": "Manage knowledge"
+                    "test_agent": "Ügynök tesztelése",
+                    "manage_memory": "Emlékek kezelése",
+                    "manage_knowledge": "Tudástár kezelése"
                 },
                 "menu_option_descriptions": {
-                    "manage_knowledge": "Open the per-agent Knowledge Library management panel."
+                    "test_agent": "Helyi ellenőrzéseket végez, és legfeljebb egy rövid kérést küld a modellnek. A szolgáltató ezért díjat számíthat fel.",
+                    "manage_memory": "Aktuális felhasználó emlékeinek kezelése.",
+                    "manage_knowledge": "Ügynökönkénti tudástár kezelése."
+                }
+            },
+            "test_agent": {
+                "data": {
+                    "agent_id": "Beszélgetési ügynök"
+                },
+                "description": "Helyi ellenőrzéseket végez, és legfeljebb egy rövid kérést küld a modellnek. A szolgáltató ezért díjat számíthat fel."
+            },
+            "test_result": {
+                "data": {
+                    "report": "Teszteredmény"
                 }
             },
             "manage_knowledge": {
-                "description": "Open this path from the Home Assistant sidebar or browser to manage Knowledge sources.",
+                "description": "A tudásforrások kezeléséhez nyissa meg ezt az útvonalat a Home Assistant oldalsávjáról vagy a böngészőből.",
                 "data": {
-                    "panel_path": "Knowledge Library panel path"
+                    "panel_path": "Tudástár elérési útja"
+                }
+            },
+            "manage_memory": {
+                "description": "Az emlékek kezeléséhez nyissa meg ezt az útvonalat a Home Assistant oldalsávjáról vagy a böngészőből.",
+                "data": {
+                    "panel_path": "Memóriapanel elérési útja"
                 }
             }
+        }
+    },
+    "selector": {
+        "web_search_context": {
+            "options": {
+                "low": "Alacsony",
+                "medium": "Közepes",
+                "high": "Magas"
+            }
+        },
+        "continue_conversation": {
+            "options": {
+                "ha_default": "HA alapértéke",
+                "always": "Mindig",
+                "conditional": "Feltételes"
+            }
+        },
+        "memory_mode": {
+            "options": {
+                "off": "Kikapcsolva",
+                "manual": "Kézi",
+                "automatic": "Automatikus"
+            }
+        },
+        "voice_scope_policy": {
+            "options": {
+                "unretained": "Nincs megőrzés",
+                "shared": "Közös háztartás",
+                "default_user": "Kiválasztott felhasználó",
+                "device_mapping": "Szatellitenkénti hozzárendelés"
+            }
+        },
+        "voice_unmapped_policy": {
+            "options": {
+                "unretained": "Nincs megőrzés",
+                "shared": "Közös háztartás",
+                "default_user": "Kiválasztott felhasználó",
+                "device_mapping": "Szatellitenkénti hozzárendelés"
+            }
+        },
+        "shared_memory_mode": {
+            "options": {
+                "disabled": "Letiltva",
+                "explicit": "Csak kifejezett kérésre",
+                "automatic": "Automatikus"
+            }
+        },
+        "setup_provider": {
+            "options": {
+                "openai": "OpenAI",
+                "compatible": "OpenAI-kompatibilis vagy helyi",
+                "azure": "Azure OpenAI"
+            }
+        },
+        "setup_decision": {
+            "options": {
+                "save": "Két csak szöveges ügynök mentése",
+                "edit": "Modell vagy tesztek módosítása",
+                "connection": "Újrakezdés másik kapcsolattal"
+            }
+        }
+    },
+    "entity": {
+        "sensor": {
+            "usage": {
+                "name": "Összesített használat"
+            },
+            "usage_today": {
+                "name": "Mai használat"
+            },
+            "usage_month": {
+                "name": "E havi használat"
+            },
+            "last_response_usage": {
+                "name": "Legutóbbi válasz használata"
+            },
+            "guest_mode": {
+                "name": "Vendég mód"
+            }
+        }
+    },
+    "services": {
+        "call_function": {
+            "name": "Beállított függvény hívása",
+            "description": "Engedélyezett Extended OpenAI-függvényt hív meg egy kérésszabály műveletsorából. A visszatérési érték a válaszváltozó result mezőjében található.",
+            "fields": {
+                "function": {
+                    "name": "Függvényeszköz"
+                },
+                "arguments": {
+                    "name": "Argumentumok"
+                }
+            }
+        },
+        "memory_list": {
+            "name": "Emlékek listázása",
+            "description": "A hívó Home Assistant-felhasználó tartós emlékeinek listázása vagy keresése.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat"
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök"
+                },
+                "query": {
+                    "name": "Keresőkifejezés"
+                },
+                "category": {
+                    "name": "Kategória"
+                },
+                "limit": {
+                    "name": "Találatok felső határa"
+                },
+                "offset": {
+                    "name": "Kihagyandó találatok"
+                }
+            }
+        },
+        "memory_delete": {
+            "name": "Emlékek törlése",
+            "description": "Végleg törli a hívó Home Assistant-felhasználó kijelölt tartós emlékeit.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat"
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök"
+                },
+                "memory_ids": {
+                    "name": "Emlékazonosítók"
+                }
+            }
+        },
+        "rebuild_memory_embeddings": {
+            "name": "Memóriabeágyazások újraépítése",
+            "description": "Törli az ügynök hibrid memóriájának származtatott vektorait. Kereséskor szükség szerint újra létrejönnek az olvasható emlékek vektorai. Az emlékek megmaradnak.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat",
+                    "description": "A beszélgetési ügynökhöz tartozó kapcsolat."
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök",
+                    "description": "Az ügynök, amelynek a származtatott memóriavektorait törölni kell."
+                }
+            }
+        },
+        "memory_clear": {
+            "name": "Memória ürítése",
+            "description": "Végleg törli a hívó Home Assistant-felhasználó minden emlékét vagy egy kategóriáját.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat"
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök"
+                },
+                "category": {
+                    "name": "Kategória"
+                },
+                "confirm": {
+                    "name": "Törlés megerősítése"
+                }
+            }
+        },
+        "enable_function_tools": {
+            "name": "Függvényeszközök engedélyezése",
+            "description": "Engedélyez egy vagy több beállított függvényeszközt a beszélgetési ügynöknek. Ez a rendszergazdai művelet nem érhető el automatikusan a modell számára.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat"
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök"
+                },
+                "functions": {
+                    "name": "Függvényeszközök"
+                }
+            }
+        },
+        "disable_function_tools": {
+            "name": "Függvényeszközök letiltása",
+            "description": "Letiltja a beállított eszközöket, elrejti a sémáikat és elutasítja a hívásaikat. Ez a rendszergazdai művelet nem érhető el automatikusan a modell számára.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat"
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök"
+                },
+                "functions": {
+                    "name": "Függvényeszközök"
+                }
+            }
+        },
+        "enable_function_groups": {
+            "name": "Függvénycsoportok engedélyezése",
+            "description": "Engedélyezi a beállított függvénycsoportokat az egyes eszközök engedélyezési állapotának módosítása nélkül.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat"
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök"
+                },
+                "function_groups": {
+                    "name": "Függvénycsoportok"
+                }
+            }
+        },
+        "disable_function_groups": {
+            "name": "Függvénycsoportok letiltása",
+            "description": "Elérhetetlenné teszi a csoportokat és eszközeiket, megtartva az egyes eszközök engedélyezési állapotát.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat"
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök"
+                },
+                "function_groups": {
+                    "name": "Függvénycsoportok"
+                }
+            }
+        },
+        "guest_mode_update": {
+            "name": "Vendég mód frissítése",
+            "description": "Lecseréli a vendég mód időszakát. Kezdés nélkül most indul. Befejezés nélkül korlátlan lesz, és törli a korábbi lejáratot is. Ez a rendszergazdai művelet rövidítheti vagy áthelyezheti az időszakot.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat"
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök"
+                },
+                "active_from": {
+                    "name": "Kezdés időpontja",
+                    "description": "Kezdés ISO 8601 formátumban. Azonnali kezdéshez hagyja üresen."
+                },
+                "active_until": {
+                    "name": "Befejezés időpontja",
+                    "description": "Befejezés ISO 8601 formátumban. Ha kimarad, indefinite=false esetén sem jár le. Ha indefinite=true, a rendszer figyelmen kívül hagyja."
+                },
+                "indefinite": {
+                    "name": "Határozatlan ideig",
+                    "description": "Bekapcsolva felülírja a megadott befejezést. Határozott időhöz kapcsolja ki, és adjon meg befejezést."
+                }
+            }
+        },
+        "guest_mode_disable": {
+            "name": "Vendég mód befejezése",
+            "description": "Azonnal befejezi a beszélgetési ügynök aktív vendég módját, vagy törli a jövőbeli ütemezést.",
+            "fields": {
+                "config_entry": {
+                    "name": "Szolgáltatói kapcsolat"
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök"
+                }
+            }
+        },
+        "query_image": {
+            "name": "Kérdés képekről",
+            "description": "Képeket küld a kiválasztott szolgáltatónak, és feltesz egy kérdést.",
+            "fields": {
+                "azure_model": {
+                    "name": "Mögöttes Azure-modell",
+                    "description": "Egyéni Azure-telepítésnévnél adja meg a modell azonosítóját az API-formátum és az alapértelmezett kimeneti tokenkorlát kiválasztásához."
+                },
+                "config_entry": {
+                    "name": "Konfigurációs bejegyzés",
+                    "description": "A művelethez használandó konfigurációs bejegyzés."
+                },
+                "model": {
+                    "name": "Modell",
+                    "description": "Ha kimarad, közvetlen OpenAI esetén gpt-6-luna, más kapcsolatoknál gpt-4.1-mini használatos. Az Azure telepítésnevet is elfogad.",
+                    "example": "gpt-6-luna"
+                },
+                "api_mode": {
+                    "name": "API-mód",
+                    "description": "Válasszon az Auto, Chat Completions és Responses közül"
+                },
+                "prompt": {
+                    "name": "Utasítás",
+                    "description": "A képekre vonatkozó kérdés.",
+                    "example": "Mi látható ezen a képen?"
+                },
+                "images": {
+                    "name": "Képek",
+                    "description": "A szolgáltatónak küldendő képek."
+                },
+                "max_tokens": {
+                    "name": "Maximális tokenszám",
+                    "description": "A válasz tokenjeinek felső határa.",
+                    "example": "300"
+                }
+            }
+        },
+        "process": {
+            "name": "Kérés közvetlen feldolgozása",
+            "description": "A szöveget az Extended OpenAI szokásos módon dolgozza fel, a Home Assistant beszélgetésirányításának újbóli használata nélkül.",
+            "fields": {
+                "text": {
+                    "name": "Szöveg",
+                    "description": "A feldolgozandó kérés."
+                },
+                "agent_id": {
+                    "name": "Beszélgetési ügynök",
+                    "description": "Nem kötelező, ha csak egy Extended OpenAI beszélgetési ügynök érhető el."
+                },
+                "conversation_id": {
+                    "name": "Beszélgetés azonosítója",
+                    "description": "Folytatandó meglévő beszélgetés, nem kötelező."
+                },
+                "device_id": {
+                    "name": "Eszközazonosító",
+                    "description": "A forráseszköz opcionális környezete."
+                },
+                "satellite_id": {
+                    "name": "Szatellitazonosító",
+                    "description": "Az Assist-szatellit opcionális környezete."
+                },
+                "language": {
+                    "name": "Nyelv",
+                    "description": "Opcionális nyelvkód."
+                }
+            }
+        },
+        "change_config": {
+            "name": "Konfiguráció módosítása",
+            "description": "Módosítja a megosztott szolgáltatói kapcsolatot. Ha nem ad meg kulcsot, az új végpont megkaphatja a mentett kulcsot. Először ellenőrizze a célt az Újrakonfigurálás funkcióval.",
+            "fields": {
+                "config_entry": {
+                    "name": "Konfigurációs bejegyzés",
+                    "description": "A módosítandó konfigurációs bejegyzés."
+                },
+                "api_key": {
+                    "name": "API-kulcs",
+                    "description": "Az API-kulcs."
+                },
+                "base_url": {
+                    "name": "Alap-URL",
+                    "description": "Az alap-URL."
+                },
+                "api_version": {
+                    "name": "API-verzió",
+                    "description": "Az API verziója."
+                },
+                "organization": {
+                    "name": "Szervezet",
+                    "description": "A szervezet."
+                },
+                "skip_authentication": {
+                    "name": "A modelllista ellenőrzésének kihagyása",
+                    "description": "Kihagyja a modelllista ellenőrzését. A kérések továbbra is használják a kulcsot."
+                },
+                "api_provider": {
+                    "name": "API-szolgáltató",
+                    "description": "Az API-szolgáltató (OpenAI vagy Azure)."
+                }
+            }
+        },
+        "reload_skills": {
+            "name": "Készségek újratöltése",
+            "description": "Újratölti a készségeket a készségek könyvtárából."
+        },
+        "broadcast": {
+            "name": "Hangüzenet közvetítése",
+            "description": "TTS-közlemény küldése a kiválasztott Assist-szatelliteknek a folyamatban lévő hangmunkamenetek megszakítása nélkül. A közvetítést előbb engedélyezni kell az Extended OpenAI felületén.",
+            "fields": {
+                "message": {
+                    "name": "Üzenet",
+                    "description": "A közlemény szövege."
+                },
+                "whole_home": {
+                    "name": "Teljes otthon",
+                    "description": "Küldés minden közleményfogadásra képes Assist-szatellitnek a kiinduló eszköz kivételével."
+                },
+                "entity_id": {
+                    "name": "Assist-szatellitek",
+                    "description": "Egy vagy több Assist-szatellit entitás."
+                },
+                "device_id": {
+                    "name": "Eszközök",
+                    "description": "Azok az eszközök, amelyek Assist-szatellitjei fogadják a közleményt."
+                },
+                "area_id": {
+                    "name": "Területek",
+                    "description": "Azok a területek, amelyek Assist-szatellitjei fogadják a közleményt."
+                },
+                "floor_id": {
+                    "name": "Emeletek",
+                    "description": "Azok az emeletek, amelyek Assist-szatellitjei fogadják a közleményt."
+                },
+                "label_id": {
+                    "name": "Címkék",
+                    "description": "Azok a címkék, amelyek Assist-szatellitjei fogadják a közleményt."
+                },
+                "ttl_seconds": {
+                    "name": "Várólista lejárata",
+                    "description": "A foglalt szatellitnek történő kézbesítés maximális várakozási ideje másodpercben."
+                }
+            }
+        },
+        "enable_quiet_hours": {
+            "name": "Csendes időszak ütemezésének engedélyezése",
+            "description": "A mentett csendesidőszak-ütemezés bekapcsolása. Ha most csendes időszak van ütemezve, az azonnal elkezdődik."
+        },
+        "disable_quiet_hours": {
+            "name": "Csendes időszak ütemezésének letiltása",
+            "description": "A mentett csendesidőszak-ütemezés kikapcsolása. A csendes időszak által módosított hangszóró- és ébresztőszó-beállítások visszaállnak, ha azóta nem módosították őket."
+        }
+    },
+    "issues": {
+        "assistant_storage_repair": {
+            "title": "Az Extended OpenAI-asszisztens tárhelyét ellenőrizni kell",
+            "description": "Helyre kell állítani a(z) **{assistant}** asszisztens **{store}** tárolóját. Őrizze meg a meglévő fájlokat és biztonsági mentéseket. Függőben lévő visszaállítás folytatásához indítsa újra a Home Assistantot. Egyébként ellenőrizze a Backup & Restore oldalt, és szükség esetén állítsa vissza az adatokat üres asszisztensbe."
+        },
+        "retired_model": {
+            "title": "Kivezetett modellek egy Extended OpenAI-asszisztensnél",
+            "description": "Az OpenAI a tervezett leállítás (**{shutdown_at}**) után elutasította a(z) **{model}** modellt a(z) **{assistant}** asszisztensnél. Beszélgetési asszisztensnél ellenőrizze az Assistant → Model & provider lapot és a Request Rules modellfelülírásait. MI-feladatügynöknél válassza az Újrakonfigurálás lehetőséget az ügynöknél a Home Assistantban."
         }
     }
 }

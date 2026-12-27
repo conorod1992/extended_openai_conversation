@@ -73,7 +73,7 @@ For an Azure deployment with a custom name, keep the deployment name in **Model*
 and enter its actual model ID in **Azure underlying model**. For example, use
 `ha-production` and `gpt-4.1`. Requests use the deployment name; capability checks
 use the underlying model. This setting is also available in the assistant's
-**Assistant → Basics → Advanced request settings**. Other providers do not use the Azure binding.
+**Assistant → Model & provider**. Other providers do not use the Azure binding.
 
 
 Azure's strict schema subset does not accept numeric bounds or several string

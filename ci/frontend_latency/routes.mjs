@@ -22,6 +22,7 @@ export const LATENCY_ROUTES = [
   {name: "usage-maintenance-backup-restore", path: "usage-maintenance/backup-restore"},
   {name: "usage-maintenance-retention", path: "usage-maintenance/retention"},
   {name: "usage-maintenance-request-debug", path: "usage-maintenance/request-debug"},
+  {name: "guide", path: "guide"},
 ];
 
 export function expectedRouteState(route) {

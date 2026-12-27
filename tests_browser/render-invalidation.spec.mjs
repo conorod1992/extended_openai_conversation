@@ -28,7 +28,10 @@ test("search debounces only results and preserves input, focus, page and styles"
     return {renders:window.renderProbe.renders, results:window.browserHarness.panel.shadowRoot.querySelectorAll(".settings-result").length};
   });
   expect(immediate).toEqual({renders:0, results:0});
-  await expect(panel.locator(".settings-result").first()).toContainText("Resume recent context for");
+  await expect(panel.locator(".settings-result").first()).toContainText("Model reply limit (seconds)");
+  await expect(panel.locator(".settings-result")).toContainText([
+    "Model reply limit (seconds)", "Satellite reply limit (seconds)", "Resume recent context for",
+  ]);
   const result = await page.evaluate(() => {
     const probe = window.renderProbe;
     const root = window.browserHarness.panel.shadowRoot;

@@ -209,7 +209,11 @@ async def main(
     await hass.async_block_till_done()
     entry = result["result"]
     assert entry.state.value == "loaded"
-    subentry = next(iter(entry.subentries.values()))
+    (subentry,) = (
+        item
+        for item in entry.subentries.values()
+        if item.subentry_type == "conversation"
+    )
     hass.config_entries.async_update_subentry(
         entry, subentry, title="Companion acceptance assistant"
     )
@@ -228,6 +232,7 @@ async def main(
                 "password": PASSWORD,
                 "url": "http://10.0.2.2:8123",
                 "entry_id": entry.entry_id,
+                "subentry_id": subentry.subentry_id,
             },
             indent=2,
         ),

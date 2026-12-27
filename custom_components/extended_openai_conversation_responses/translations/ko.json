@@ -1,238 +1,803 @@
 {
     "config": {
+        "abort": {
+            "provider_changed": "연결이 사용 중이거나 설정이 변경되었습니다. 설정 또는 복원이 끝나면 항목을 다시 열어 설정을 확인하세요.",
+            "provider_incompatible": "이 제공업체에서 ‘{agent}’을(를) 확인할 수 없습니다. 모델, 도구 및 요청 규칙을 확인한 후 다시 시도하세요.",
+            "provider_update_uncertain": "업데이트를 확인할 수 없습니다. 항목을 확인하고 진단을 실행한 다음 다시 시도하세요.",
+            "provider_updated": "Home Assistant가 연결 설정을 수락했습니다. 설정 후 항목 상태를 확인하고 각 어시스턴트의 진단을 실행하세요. 모델 접근 권한은 아직 확인되지 않았습니다.",
+            "reauth_successful": "Home Assistant가 키를 수락했습니다. 항목이 로드되는지 확인하고 진단을 실행해 접근 권한을 확인하세요.",
+            "reauth_failed": "제공업체 연결을 찾지 못했습니다. 설정을 다시 열고 시도하세요."
+        },
         "error": {
-            "cannot_connect": "Failed to connect",
-            "invalid_auth": "Invalid authentication",
-            "unknown": "Unexpected error"
+            "invalid_reconfigure_endpoint": "제공업체, 전체 HTTP 또는 HTTPS URL 및 Azure API 버전을 확인하세요. Azure 리소스에는 Azure를 선택하세요. URL에서 인증 정보와 프래그먼트를 제거하세요.",
+            "confirmation_required": "대상을 확인한 후 변경을 승인해 계속하세요.",
+            "cannot_connect": "연결 실패",
+            "invalid_auth": "인증 정보가 올바르지 않습니다",
+            "invalid_provider_endpoint": "제공업체의 기본 URL과 해당되는 경우 Azure API 버전을 확인하세요. 사용자 지정 기본 URL에는 HTTP 또는 HTTPS 절대 주소가 필요합니다.",
+            "unknown": "예기치 않은 오류",
+            "provider_forbidden": "제공업체가 접근을 거부했습니다. 인증 정보와 계정 권한을 확인하세요.",
+            "provider_rate_limited": "제공업체의 요청 속도 제한에 도달했습니다. 나중에 다시 시도하세요.",
+            "insufficient_quota": "제공업체가 할당량 또는 결제 한도를 알렸습니다. 계정 잔액과 프로젝트 지출 한도를 확인하세요.",
+            "provider_unavailable": "제공업체를 일시적으로 사용할 수 없습니다. 나중에 다시 시도하세요.",
+            "provider_error": "제공업체가 요청을 거부했습니다. 제공업체 설정과 Home Assistant 로그를 확인하세요.",
+            "config_changed": "확인 중 연결이 변경되었거나 끊어졌습니다. 대화 상자를 닫고 현재 항목을 확인한 후 다시 시도하세요.",
+            "setup_base_url": "호환 서버의 전체 HTTP 또는 HTTPS 기본 URL을 입력하세요. 인증 정보, 프래그먼트 및 리소스 이름을 제거하세요. OpenAI 또는 Azure는 해당 제공업체를 선택하세요.",
+            "setup_list_failed": "사용 가능한 모델 목록을 불러오지 못했습니다. 주소, 키 및 연결을 확인하거나 목록을 끄고 모델 ID를 직접 입력하세요.",
+            "setup_model_id": "출력 가능한 문자 1~256자를 사용하세요. 백틱과 앞뒤 공백은 허용되지 않습니다.",
+            "setup_unsupported": "이 모델과 API 형식은 함께 사용할 수 없습니다. ID를 확인하고 지원되는 형식을 선택하세요.",
+            "setup_reply_failed": "서버가 OK를 반환하지 않았습니다. ID와 API 형식을 확인하세요. 테스트를 다시 선택해 재시도하거나 선택하지 않고 확인 없이 계속하세요.",
+            "setup_tool_failed": "모델이 유효한 테스트 호출을 정확히 하나 반환하지 않았습니다. API 형식을 확인하거나 도구 테스트를 끈 채 텍스트만 사용하세요.",
+            "setup_result_failed": "테스트 호출은 도착했지만 모델의 결과가 올바르지 않습니다. 형식을 확인하거나 텍스트만 사용하세요.",
+            "setup_timed_out": "테스트 시간이 초과되었지만 요금이 청구될 수 있습니다. 다시 선택하거나 확인 없이 계속하세요.",
+            "setup_azure_environment": "날짜 버전의 Azure 엔드포인트는 이 키 대신 AZURE_OPENAI_AD_TOKEN을 사용할 수 있습니다. 해당 설정을 확인하거나 배포에서 지원하는 경우 v1 엔드포인트를 사용하세요.",
+            "setup_pending": "이미 테스트 중입니다. 결과를 기다려 주세요. 두 번째 요청은 보내지 않았습니다."
         },
         "step": {
-            "user": {
+            "reconfigure": {
+                "title": "공유 제공업체 연결 바꾸기",
+                "description": "**이 항목의 모든 대화 어시스턴트와 AI 작업**에 사용되는 연결이 변경됩니다. 새 설정을 모두 입력하세요. 다음 단계에서 대상을 확인하고 새 키를 입력합니다. 키만 바꾸려면 Extended OpenAI에서 **Change API key**를 사용하세요.",
                 "data": {
-                    "name": "Name",
-                    "api_key": "API Key",
-                    "base_url": "Base Url",
-                    "api_version": "Api Version",
-                    "organization": "Organization",
-                    "skip_authentication": "Skip Authentication",
-                    "api_provider": "Api Provider"
+                    "api_provider": "제공업체",
+                    "base_url": "기본 URL",
+                    "api_version": "Azure API 버전",
+                    "organization": "조직",
+                    "skip_authentication": "모델 목록 확인 건너뛰기"
+                },
+                "data_description": {
+                    "base_url": "경로를 포함한 전체 엔드포인트를 입력하세요. OpenAI에 직접 연결하려면 `{openai_base_url}`을 사용하세요. 사용자 이름, 비밀번호 및 URL 프래그먼트는 제외하세요.",
+                    "api_version": "이전 Azure 엔드포인트는 버전을 입력하거나 OPENAI_API_VERSION을 설정하세요. /openai/v1/의 경우 비워 두세요.",
+                    "organization": "비워 두면 SDK 기본값을 사용하며 항목에 저장된 조직이 삭제됩니다.",
+                    "skip_authentication": "모델 목록을 제공하지 않는 게이트웨이에만 사용하세요. 요청에는 키가 계속 사용됩니다."
+                }
+            },
+            "reconfigure_confirm": {
+                "title": "공유 대상 확인",
+                "description": "키를 입력하기 전에 대상 `{origin}`을 확인하세요. URL 경로와 쿼리는 숨겨져 있습니다. HTTP는 암호화 없이 데이터를 전송합니다.\n\n이 항목의 모든 어시스턴트와 AI 작업(총 {count}개)에 적용됩니다. 향후 요청에 대화 기록, 저장된 기억 및 카메라 이미지가 포함될 수 있습니다. 설정 후 모델 및 배포 이름을 확인하세요.",
+                "data": {
+                    "api_key": "이 대상의 API 키",
+                    "confirm": "이 제공업체에서 키 확인 후 연결 적용",
+                    "confirm_without_probe": "키 확인 없이 연결 적용",
+                    "compatible_replies": "완성된 응답 사용"
+                },
+                "data_description": {
+                    "api_key": "위 대상의 키를 입력하세요. 이전 키는 복사되지 않습니다.",
+                    "compatible_replies": "완성된 응답을 기다리고 Chat 도구 호출에 빈 텍스트를 포함합니다. 지원되는 모델에서 스트리밍하려면 끄세요."
+                }
+            },
+            "user": {
+                "title": "제공업체 연결",
+                "description": "요청을 보낼 대상을 선택하세요. 다른 제공업체, 게이트웨이 또는 자체 서버는 **OpenAI 호환 또는 로컬**을 선택하세요.",
+                "data": {
+                    "name": "이름",
+                    "api_provider": "API 제공업체"
+                },
+                "data_description": {
+                    "name": "선택 사항입니다. 어시스턴트를 선택할 때 알아보기 쉬운 이름을 지정하세요.",
+                    "api_provider": "Azure 리소스 및 배포에는 Azure OpenAI를 선택하세요."
+                }
+            },
+            "reauth_confirm": {
+                "title": "Extended OpenAI 다시 인증",
+                "description": "기존 제공업체의 키를 입력하세요. 이 항목을 공유하는 모든 어시스턴트와 AI 작업에 영향을 줍니다. 모델 목록 확인을 건너뛰면 키가 검증 없이 저장될 수 있습니다. 대상을 변경하려면 재구성을 사용하세요.",
+                "data": {
+                    "api_key": "API 키"
+                }
+            },
+            "openai_credentials": {
+                "title": "OpenAI 연결",
+                "description": "아래에 OpenAI API 키를 붙여 넣으세요. 아직 없다면 [간단한 안내서]({api_key_guide_url})를 읽거나 [OpenAI API 키]({openai_api_keys_url})로 이동하세요. API 사용료는 ChatGPT 구독과 별도로 청구됩니다.",
+                "data": {
+                    "api_key": "OpenAI API 키",
+                    "advanced_provider_settings": "제공업체 고급 설정 표시"
+                },
+                "data_description": {
+                    "api_key": "비밀 OpenAI API 키입니다. ChatGPT 비밀번호를 입력하지 마세요.",
+                    "advanced_provider_settings": "일반 OpenAI 설정에서는 꺼 두세요."
+                }
+            },
+            "openai_advanced": {
+                "title": "제공업체 고급 설정",
+                "description": "일반적으로 OpenAI 사용자는 변경할 필요가 없습니다. SDK 기본값을 사용하려면 기본 URL과 조직을 비워 두세요.",
+                "data": {
+                    "base_url": "기본 URL",
+                    "organization": "조직",
+                    "skip_authentication": "모델 목록 확인 건너뛰기",
+                    "api_key": "새 키"
+                },
+                "data_description": {
+                    "base_url": "비워 두면 OPENAI_BASE_URL이 설정된 경우 이를 포함한 SDK 기본값을 사용합니다. OpenAI를 명시적으로 선택하려면 {openai_base_url}을 입력하거나 호환 게이트웨이의 URL을 입력하세요.",
+                    "organization": "선택 사항입니다. 보통 비워 두면 됩니다.",
+                    "skip_authentication": "서버에서 모델 목록을 지원하지 않을 때만 건너뛰세요. 요청에는 키가 계속 사용됩니다.",
+                    "api_key": "비워 두면 기존 OpenAI 키를 OpenAI에서 계속 사용합니다. 새 대상에는 별도 키를 요청합니다."
+                }
+            },
+            "azure_credentials": {
+                "title": "Azure OpenAI 연결",
+                "description": "이 Azure 리소스의 엔드포인트와 키를 입력하세요. 이 연결은 환경에서 자동으로 지정되는 OpenAI 계정 헤더를 무시합니다.",
+                "data": {
+                    "api_key": "Azure OpenAI API 키",
+                    "base_url": "Azure OpenAI 엔드포인트",
+                    "api_version": "API 버전",
+                    "skip_authentication": "모델 목록 확인 건너뛰기"
+                },
+                "data_description": {
+                    "api_key": "Azure OpenAI 리소스의 API 키입니다.",
+                    "base_url": "Azure 리소스에 표시된 Azure OpenAI 엔드포인트입니다.",
+                    "api_version": "이전 Azure 엔드포인트는 날짜 버전을 입력하세요. OPENAI_API_VERSION이 설정되어 있으면 생략할 수 있습니다. /openai/v1/로 끝나는 경우 비워 두세요.",
+                    "skip_authentication": "배포만 제공하는 게이트웨이에서는 모델 목록 확인을 건너뛰세요. 요청에는 입력한 API 키가 계속 사용됩니다."
+                }
+            },
+            "compatible_endpoint": {
+                "title": "호환 서버 연결",
+                "description": "Home Assistant가 접근할 수 있는 주소를 입력하세요. 이 단계에서는 요청을 보내지 않습니다.",
+                "data": {
+                    "base_url": "서버 기본 URL"
+                },
+                "data_description": {
+                    "base_url": "API 경로를 포함하세요(예: `http://server.local:11434/v1`). `/chat/completions`, `/responses` 및 `/models`는 제외하세요. URL에 키를 넣지 마세요."
+                }
+            },
+            "compatible_credentials": {
+                "title": "대상 확인",
+                "description": "키를 입력하기 전에 `{origin}`을 확인하세요. HTTP는 암호화 없이 데이터를 전송합니다. 이 연결은 환경에 설정된 OpenAI 계정 헤더를 무시합니다.",
+                "data": {
+                    "api_key": "이 서버의 키",
+                    "list_models": "사용 가능한 모델 나열",
+                    "compatible_replies": "완성된 응답 사용"
+                },
+                "data_description": {
+                    "api_key": "키가 없는 서버는 비워 두세요. 클라이언트가 대신 `local-no-key`를 보냅니다.",
+                    "list_models": "지금과 통합 구성요소 로드 시 `/models`를 요청하여 키를 확인합니다. 서버가 목록을 지원하지 않으면 끄고 ID를 입력하세요.",
+                    "compatible_replies": "완성된 응답을 기다리고 Chat 도구 호출에 빈 텍스트를 포함합니다. 지원되는 모델에서 스트리밍하려면 끄세요."
+                }
+            },
+            "setup_model": {
+                "title": "텍스트 모델 선택",
+                "description": "두 에이전트가 모두 `{origin}`을 사용합니다. 처음에는 홈 제어가 꺼져 있습니다.\n\n**선택적 테스트에는 요금이 부과될 수 있습니다.** 가상 데이터와 요청당 최대 128개의 출력 토큰을 사용합니다. 집의 데이터나 실제 도구는 사용하지 않습니다.",
+                "data": {
+                    "chat_model": "모델 ID",
+                    "deployment": "배포 이름",
+                    "azure_model": "기반 Azure 모델",
+                    "api_mode": "API 형식",
+                    "test_reply": "짧은 응답 테스트",
+                    "test_tools": "모의 도구 호출 및 결과 테스트"
+                },
+                "data_description": {
+                    "chat_model": "정확한 ID를 입력하거나 추천 항목을 선택하세요. 목록에는 채팅을 지원하지 않는 모델도 있을 수 있습니다.",
+                    "deployment": "모델 ID와 다를 수 있는 Azure 배포 이름을 입력하세요.",
+                    "azure_model": "배포의 기반 모델 ID를 아는 경우 입력하면 지원되는 설정을 확인할 수 있습니다.",
+                    "api_mode": "확실하지 않으면 Chat Completions로 시작하세요. API는 자동으로 변경되지 않습니다.",
+                    "test_reply": "OK라고 답하도록 한 번 요청합니다.",
+                    "test_tools": "가상 조명의 색을 조회하고 반환하도록 최대 두 번 요청합니다."
+                }
+            },
+            "setup_review": {
+                "title": "텍스트 전용 설정 검토",
+                "description": "대화 및 AI 작업에 `{origin}`의 `{model}` 모델을 **{mode}** 형식으로 저장합니다.\n\n- 짧은 응답 — 테스트하지 않음\n- 모의 도구 호출 및 결과 — 테스트하지 않음\n\n기기 목록 및 도구는 처음에 꺼져 있습니다. 스트리밍, AI 작업의 구조화된 출력 및 홈 제어는 확인되지 않았습니다.",
+                "data": {
+                    "decision": "다음 단계"
+                }
+            },
+            "setup_review_tools": {
+                "title": "텍스트 전용 설정 검토",
+                "description": "대화 및 AI 작업에 `{origin}`의 `{model}` 모델을 **{mode}** 형식으로 저장합니다.\n\n- 짧은 응답 — 테스트하지 않음\n- 모의 도구 호출 및 결과 — 통과\n\n기기 목록 및 도구는 처음에 꺼져 있습니다. 스트리밍, AI 작업의 구조화된 출력 및 홈 제어는 확인되지 않았습니다.",
+                "data": {
+                    "decision": "다음 단계"
+                }
+            },
+            "setup_review_reply": {
+                "title": "텍스트 전용 설정 검토",
+                "description": "대화 및 AI 작업에 `{origin}`의 `{model}` 모델을 **{mode}** 형식으로 저장합니다.\n\n- 짧은 응답 — 통과\n- 모의 도구 호출 및 결과 — 테스트하지 않음\n\n기기 목록 및 도구는 처음에 꺼져 있습니다. 스트리밍, AI 작업의 구조화된 출력 및 홈 제어는 확인되지 않았습니다.",
+                "data": {
+                    "decision": "다음 단계"
+                }
+            },
+            "setup_review_reply_tools": {
+                "title": "텍스트 전용 설정 검토",
+                "description": "대화 및 AI 작업에 `{origin}`의 `{model}` 모델을 **{mode}** 형식으로 저장합니다.\n\n- 짧은 응답 — 통과\n- 모의 도구 호출 및 결과 — 통과\n\n기기 목록 및 도구는 처음에 꺼져 있습니다. 스트리밍, AI 작업의 구조화된 출력 및 홈 제어는 확인되지 않았습니다.",
+                "data": {
+                    "decision": "다음 단계"
                 }
             }
         }
     },
     "config_subentries": {
         "conversation": {
-            "entry_type": "Conversation agent",
+            "entry_type": "대화 에이전트",
             "initiate_flow": {
-                "reconfigure": "Reconfigure conversation agent",
-                "user": "Add conversation agent"
+                "reconfigure": "대화 에이전트 재구성",
+                "user": "대화 에이전트 추가"
             },
             "step": {
                 "init": {
                     "data": {
-                        "max_tokens": "Maximum tokens to return in response",
-                        "model": "Completion Model",
-                        "prompt": "Prompt Template",
-                        "max_function_calls_per_conversation": "Maximum function calls per conversation",
-                        "skills": "Skills",
-                        "functions": "Functions",
-                        "attach_username": "Attach Username to Message",
-                        "context_threshold": "Context Threshold",
-                        "context_truncate_strategy": "Context truncation strategy when exceeded threshold",
-                        "advanced_options": "Advanced Options",
-                        "knowledge_enabled": "Knowledge Library"
+                        "name": "에이전트 이름",
+                        "management_panel": "사이드바에서 설정 열기",
+                        "max_tokens": "응답당 최대 토큰 수",
+                        "model": "응답 생성 모델",
+                        "api_mode": "API 모드",
+                        "web_search": "웹 검색",
+                        "web_search_context": "웹 검색 범위",
+                        "memory_mode": "메모리 모드",
+                        "knowledge_enabled": "지식 라이브러리",
+                        "archive_enabled": "대화 보관함",
+                        "archive_retention_days": "대화 보관 기간(일)",
+                        "archive_model_search_enabled": "모델의 보관함 검색 허용",
+                        "shared_archive_enabled": "가정 공유 보관함 허용",
+                        "archive_session_timeout_minutes": "보관 전 비활성 시간(분)",
+                        "voice_scope_policy": "화자를 식별할 수 없을 때",
+                        "voice_unmapped_policy": "매핑되지 않은 위성의 기본 동작",
+                        "voice_default_user_id": "기본 음성 사용자",
+                        "voice_device_mappings": "위성별 사용자 매핑",
+                        "shared_memory_mode": "가정 공유 메모리 동작",
+                        "usage_request_retention_days": "요청 세부 정보 보관 기간(일)",
+                        "usage_run_retention_days": "실행 세부 정보 보관 기간(일)",
+                        "continue_conversation": "대화 계속하기",
+                        "prompt": "프롬프트 템플릿",
+                        "max_function_calls_per_conversation": "요청당 최대 도구 호출 수",
+                        "skills": "스킬",
+                        "functions": "함수",
+                        "attach_username": "메시지에 사용자 이름 추가",
+                        "context_threshold": "컨텍스트 임계값",
+                        "context_truncate_strategy": "임계값 초과 시 컨텍스트 축소 방식",
+                        "advanced_options": "고급 옵션"
                     },
                     "data_description": {
-                        "knowledge_enabled": "Allow on-demand search and retrieval of this agent's locally stored Knowledge sources."
+                        "web_search": "모델이 최신 또는 외부 정보에 OpenAI 내장 웹 검색을 사용하도록 허용합니다. OpenAI Responses API에 직접 연결해야 합니다.",
+                        "web_search_context": "웹 검색이 켜진 경우에만 검색 범위를 조정합니다. 간결한 음성 응답에는 ‘낮음’을 권장합니다.",
+                        "memory_mode": "끄면 영구 메모리가 비활성화됩니다. 수동 모드는 명시적으로 요청할 때만 저장합니다. 자동 모드는 기존 안전 규칙에 따라 지속적이고 유용한 사실을 스스로 저장할 수 있습니다.",
+                        "knowledge_enabled": "필요할 때 이 에이전트의 로컬 지식 소스를 검색하고 가져올 수 있도록 허용합니다.",
+                        "archive_enabled": "사용자 메시지와 어시스턴트의 최종 응답을 로컬에 저장합니다. 기본적으로 꺼져 있습니다.",
+                        "archive_model_search_enabled": "모델에 현재 범위 내의 제한된 보관함 어휘 검색을 허용합니다. 추가 모델 호출이나 임베딩은 사용하지 않습니다.",
+                        "voice_scope_policy": "화자를 식별할 수 없는 요청의 데이터 범위를 정합니다. 개인 정보 보호를 위해 기본적으로 보관하지 않습니다.",
+                        "voice_device_mappings": "Home Assistant 기기 ID에 사용자 ID, 공유 또는 보관 안 함을 지정하세요.",
+                        "continue_conversation": "HA 기본값은 문장 부호를 따릅니다. ‘항상’은 응답이 성공하면 다시 듣습니다. ‘조건부’에서는 바로 이어질 대화를 기다릴지 언어 모델이 결정합니다.",
+                        "max_function_calls_per_conversation": "사용자 요청에 한 번 응답하는 동안 모델이 요청할 수 있는 최대 도구 실행 횟수입니다.",
+                        "context_threshold": "컨텍스트 관리를 시작하는 제공업체 보고 입력 토큰 수입니다.",
+                        "context_truncate_strategy": "최근 메시지 유지를 권장합니다. 모두 지우기는 이전 방식입니다. 요약은 모델에 제한된 요청을 한 번 보내며, 실패하면 최근 메시지를 유지합니다."
                     }
                 },
                 "advanced": {
-                    "title": "Advanced Options",
+                    "title": "고급 옵션",
                     "data": {
-                        "temperature": "Temperature",
+                        "temperature": "온도",
                         "top_p": "Top P",
-                        "reasoning_effort": "Reasoning effort",
-                        "service_tier": "Service tier",
-                        "shorten_tool_call_id": "Shorten tool call IDs"
+                        "reasoning_effort": "추론 수준",
+                        "service_tier": "서비스 등급",
+                        "shorten_tool_call_id": "도구 호출 ID 단축",
+                        "memory_auto_retrieve_limit": "기억 자동 포함",
+                        "memory_retrieval_mode": "기억 검색",
+                        "memory_embedding_model": "임베딩 모델"
                     },
                     "data_description": {
-                        "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
+                        "shorten_tool_call_id": "Mistral AI 클라우드 API에 필요합니다. 제공업체가 짧은 도구 호출 ID(9자)를 요구할 때만 켜세요. OpenAI와 대부분의 제공업체에서는 꺼 두세요.",
+                        "memory_auto_retrieve_limit": "새 대화를 시작할 때 이 개수까지 관련 기억을 선택합니다. 같은 기억이 해당 대화에서 계속 사용됩니다. 필요할 때만 검색하려면 0으로 설정하세요.",
+                        "memory_retrieval_mode": "간단한 로컬 어휘 순위 또는 선택적 임베딩 기반 하이브리드 의미 검색을 사용합니다.",
+                        "memory_embedding_model": "하이브리드 의미 검색에만 사용하는 임베딩 모델입니다."
                     }
                 }
+            },
+            "abort": {
+                "entry_not_loaded": "통합 구성 항목이 로드되지 않았습니다. 제공업체 연결을 활성화하거나 복구한 후 다시 시도하세요.",
+                "reconfigure_successful": "대화 에이전트를 재구성했습니다.",
+                "agent_configuration_managed_in_panel": "사이드바에서 Extended OpenAI를 열고 어시스턴트를 선택해 설정을 변경하세요."
+            },
+            "error": {
+                "invalid_name": "에이전트 이름을 255자 이내로 입력하세요."
             }
         },
         "ai_task_data": {
             "error": {
-                "task_changed": "이 AI 작업 또는 제공자가 변경되었거나 사용할 수 없습니다. 변경 사항이 저장되지 않았습니다. 변경 내용을 메모한 후 이 양식을 닫고 작업을 다시 열어 설정을 확인하세요."
+                "task_changed": "AI 작업이나 제공업체가 변경되었거나 사용할 수 없습니다. 아무것도 저장되지 않았습니다. 변경 사항을 기록한 후 이 양식을 닫고 작업을 다시 열어 설정을 확인하세요.",
+                "invalid_request": "이 AI 작업 설정으로는 제공업체에 유효한 요청을 보낼 수 없습니다. {reason}"
             },
-            "entry_type": "AI Task agent",
+            "entry_type": "AI 작업 에이전트",
             "initiate_flow": {
-                "reconfigure": "Reconfigure AI Task agent",
-                "user": "Add AI Task agent"
+                "reconfigure": "AI 작업 에이전트 재구성",
+                "user": "AI 작업 에이전트 추가"
             },
             "step": {
                 "init": {
                     "data": {
-                        "name": "[%key:common::config_flow::data::name%]",
-                        "chat_model": "Model",
-                        "max_tokens": "Maximum tokens to return in response",
-                        "provider_timeout": "작업 응답 제한 시간",
-                        "advanced_options": "Advanced options"
+                        "name": "에이전트 이름",
+                        "chat_model": "모델",
+                        "azure_model": "기반 Azure 모델",
+                        "clear_azure_model": "저장된 기반 Azure 모델 지우기",
+                        "api_mode": "API 모드",
+                        "max_tokens": "응답당 최대 토큰 수",
+                        "provider_timeout": "작업 응답 시간 제한",
+                        "web_search": "웹 검색",
+                        "advanced_options": "고급 옵션"
                     },
                     "data_description": {
-                        "provider_timeout": "모델 응답과 도구 사용에 허용할 전체 시간을 5~3600초로 설정하세요. Home Assistant가 더 일찍 대기를 중단할 수 있습니다. 이미 실행 중인 명령은 완료될 수 있습니다."
+                        "provider_timeout": "모델 응답과 도구에 총 5~3600초를 허용합니다. Home Assistant가 먼저 대기를 끝낼 수 있습니다. 이미 실행 중인 명령은 완료될 수 있습니다.",
+                        "azure_model": "Azure 배포 이름을 따로 지정한 경우 gpt-4.1 같은 기반 모델 ID를 입력하세요. 기존 에이전트의 저장된 연결을 지우려면 지우기 옵션을 사용하세요.",
+                        "clear_azure_model": "대신 배포 이름으로 지원 기능을 판단합니다. 선택하면 기반 모델 텍스트 입력란의 값은 무시됩니다.",
+                        "web_search": "AI 작업 에이전트가 최신 또는 외부 정보에 OpenAI 내장 웹 검색을 사용하도록 허용합니다. OpenAI Responses API에 직접 연결해야 합니다."
                     }
                 },
                 "advanced": {
-                    "title": "Advanced options",
+                    "title": "고급 옵션",
                     "data": {
-                        "temperature": "Temperature",
+                        "temperature": "온도",
                         "top_p": "Top P",
-                        "reasoning_effort": "Reasoning effort",
-                        "service_tier": "Service tier",
-                        "shorten_tool_call_id": "Shorten tool call IDs"
+                        "clear_temperature": "온도 재정의 제거",
+                        "clear_top_p": "Top P 재정의 제거",
+                        "reasoning_effort": "추론 수준",
+                        "service_tier": "서비스 등급",
+                        "shorten_tool_call_id": "도구 호출 ID 단축"
                     },
                     "data_description": {
-                        "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
+                        "clear_temperature": "제공업체의 기본 온도를 사용합니다. 선택하면 숫자 입력란의 값은 무시됩니다.",
+                        "clear_top_p": "제공업체의 기본 Top P를 사용합니다. 선택하면 숫자 입력란의 값은 무시됩니다.",
+                        "shorten_tool_call_id": "Mistral AI 클라우드 API에 필요합니다. 제공업체가 짧은 도구 호출 ID(9자)를 요구할 때만 켜세요. OpenAI와 대부분의 제공업체에서는 꺼 두세요."
                     }
                 }
+            },
+            "abort": {
+                "entry_not_loaded": "통합 구성 항목이 로드되지 않았습니다. 제공업체 연결을 활성화하거나 복구한 후 다시 시도하세요.",
+                "reconfigure_successful": "AI 작업 에이전트를 재구성했습니다."
             }
         }
     },
-    "services": {
-        "query_image": {
-            "name": "Query image",
-            "description": "Take in images and answer questions about them",
-            "fields": {
-                "azure_model": {
-                    "name": "기본 Azure 모델",
-                    "description": "사용자 지정 Azure 배포 이름을 사용하는 경우, API 형식과 기본 출력 토큰 한도를 결정할 모델 ID를 입력하세요."
-                },
-                "config_entry": {
-                    "name": "Config Entry",
-                    "description": "The config entry to use for this service"
-                },
-                "model": {
-                    "name": "Model",
-                    "description": "The model",
-                    "example": "gpt-4.1-mini"
-                },
-                "prompt": {
-                    "name": "Prompt",
-                    "description": "The text to ask about image",
-                    "example": "What’s in this image?"
-                },
-                "images": {
-                    "name": "Images",
-                    "description": "A list of images that would be asked"
-                },
-                "max_tokens": {
-                    "name": "Max Tokens",
-                    "description": "The maximum tokens",
-                    "example": "300"
-                }
-            }
-        },
-        "change_config": {
-            "name": "Change configuration",
-            "description": "Changes the configuration of the integration.",
-            "fields": {
-                "config_entry": {
-                    "name": "Config Entry",
-                    "description": "The config entry to update."
-                },
-                "api_key": {
-                    "name": "API Key",
-                    "description": "The API key."
-                },
-                "base_url": {
-                    "name": "Base Url",
-                    "description": "The base URL."
-                },
-                "api_version": {
-                    "name": "Api Version",
-                    "description": "The API version."
-                },
-                "organization": {
-                    "name": "Organization",
-                    "description": "The organization."
-                },
-                "skip_authentication": {
-                    "name": "Skip Authentication",
-                    "description": "Skip authentication."
-                },
-                "api_provider": {
-                    "name": "Api Provider",
-                    "description": "The API provider. (OpenAI or Azure)"
-                }
-            }
-        },
-        "reload_skills": {
-            "name": "Reload skills",
-            "description": "Reload skills from the skills directory."
-        },
-    "broadcast": {
-      "name": "음성 메시지 방송",
-      "description": "진행 중인 음성 세션을 중단하지 않고 선택한 Assist 위성에 TTS 안내를 보냅니다. 먼저 Extended OpenAI에서 방송을 활성화해야 합니다.",
-      "fields": {
-        "message": {
-          "name": "메시지",
-          "description": "안내할 텍스트입니다."
-        },
-        "whole_home": {
-          "name": "집 전체",
-          "description": "안내를 지원하는 모든 Assist 위성에 발신 위성을 제외하고 보냅니다."
-        },
-        "entity_id": {
-          "name": "Assist 위성",
-          "description": "하나 이상의 Assist 위성 엔터티입니다."
-        },
-        "device_id": {
-          "name": "기기",
-          "description": "안내를 받을 Assist 위성이 있는 기기입니다."
-        },
-        "area_id": {
-          "name": "구역",
-          "description": "안내를 받을 Assist 위성이 있는 구역입니다."
-        },
-        "floor_id": {
-          "name": "층",
-          "description": "안내를 받을 Assist 위성이 있는 층입니다."
-        },
-        "label_id": {
-          "name": "레이블",
-          "description": "안내를 받을 Assist 위성에 지정된 레이블입니다."
-        },
-        "ttl_seconds": {
-          "name": "대기열 만료 시간",
-          "description": "사용 중인 위성에 전달하기 위해 기다리는 최대 시간(초)입니다."
-        }
-      }
-    },
-    "enable_quiet_hours": {
-      "name": "방해 금지 시간 일정 활성화",
-      "description": "저장된 방해 금지 시간 일정을 켭니다. 현재가 예정된 방해 금지 시간이면 즉시 시작합니다."
-    },
-    "disable_quiet_hours": {
-      "name": "방해 금지 시간 일정 비활성화",
-      "description": "저장된 방해 금지 시간 일정을 끕니다. 방해 금지 시간에 의해 변경된 스피커 및 호출어 설정은 이후에 다시 변경되지 않은 경우 복원됩니다."
-    }
-  },
     "options": {
         "step": {
             "init": {
                 "menu_options": {
-                    "manage_knowledge": "Manage knowledge"
+                    "test_agent": "에이전트 테스트",
+                    "manage_memory": "기억 관리",
+                    "manage_knowledge": "지식 관리"
                 },
                 "menu_option_descriptions": {
-                    "manage_knowledge": "Open the per-agent Knowledge Library management panel."
+                    "test_agent": "로컬 검사를 실행하고 모델에 짧은 요청을 최대 한 번 보냅니다. 제공업체가 요금을 부과할 수 있습니다.",
+                    "manage_memory": "현재 사용자의 기억 관리 패널을 엽니다.",
+                    "manage_knowledge": "에이전트별 지식 라이브러리 관리 패널을 엽니다."
+                }
+            },
+            "test_agent": {
+                "data": {
+                    "agent_id": "대화 에이전트"
+                },
+                "description": "로컬 검사를 실행하고 모델에 짧은 요청을 최대 한 번 보냅니다. 제공업체가 요금을 부과할 수 있습니다."
+            },
+            "test_result": {
+                "data": {
+                    "report": "테스트 결과"
                 }
             },
             "manage_knowledge": {
-                "description": "Open this path from the Home Assistant sidebar or browser to manage Knowledge sources.",
+                "description": "Home Assistant 사이드바나 브라우저에서 이 경로를 열어 지식 소스를 관리하세요.",
                 "data": {
-                    "panel_path": "Knowledge Library panel path"
+                    "panel_path": "지식 라이브러리 경로"
+                }
+            },
+            "manage_memory": {
+                "description": "Home Assistant 사이드바나 브라우저에서 이 경로를 열어 기억을 관리하세요.",
+                "data": {
+                    "panel_path": "메모리 패널 경로"
                 }
             }
+        }
+    },
+    "selector": {
+        "web_search_context": {
+            "options": {
+                "low": "낮음",
+                "medium": "중간",
+                "high": "높음"
+            }
+        },
+        "continue_conversation": {
+            "options": {
+                "ha_default": "HA 기본값",
+                "always": "항상",
+                "conditional": "조건부"
+            }
+        },
+        "memory_mode": {
+            "options": {
+                "off": "끔",
+                "manual": "수동",
+                "automatic": "자동"
+            }
+        },
+        "voice_scope_policy": {
+            "options": {
+                "unretained": "보관 안 함",
+                "shared": "가정 공유",
+                "default_user": "선택한 사용자",
+                "device_mapping": "위성별 매핑"
+            }
+        },
+        "voice_unmapped_policy": {
+            "options": {
+                "unretained": "보관 안 함",
+                "shared": "가정 공유",
+                "default_user": "선택한 사용자",
+                "device_mapping": "위성별 매핑"
+            }
+        },
+        "shared_memory_mode": {
+            "options": {
+                "disabled": "비활성화",
+                "explicit": "명시적으로 요청할 때만",
+                "automatic": "자동"
+            }
+        },
+        "setup_provider": {
+            "options": {
+                "openai": "OpenAI",
+                "compatible": "OpenAI 호환 또는 로컬",
+                "azure": "Azure OpenAI"
+            }
+        },
+        "setup_decision": {
+            "options": {
+                "save": "텍스트 전용 에이전트 두 개 저장",
+                "edit": "모델 또는 테스트 변경",
+                "connection": "다른 연결로 다시 시작"
+            }
+        }
+    },
+    "entity": {
+        "sensor": {
+            "usage": {
+                "name": "누적 사용량"
+            },
+            "usage_today": {
+                "name": "오늘 사용량"
+            },
+            "usage_month": {
+                "name": "이번 달 사용량"
+            },
+            "last_response_usage": {
+                "name": "마지막 응답 사용량"
+            },
+            "guest_mode": {
+                "name": "게스트 모드"
+            }
+        }
+    },
+    "services": {
+        "call_function": {
+            "name": "구성된 함수 호출",
+            "description": "요청 규칙의 동작 순서에서 활성화된 Extended OpenAI 함수를 호출합니다. 응답 변수의 result에 반환값이 들어 있습니다.",
+            "fields": {
+                "function": {
+                    "name": "함수 도구"
+                },
+                "arguments": {
+                    "name": "인수"
+                }
+            }
+        },
+        "memory_list": {
+            "name": "기억 목록 보기",
+            "description": "호출한 Home Assistant 사용자의 영구 기억을 나열하거나 검색합니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결"
+                },
+                "agent_id": {
+                    "name": "대화 에이전트"
+                },
+                "query": {
+                    "name": "검색어"
+                },
+                "category": {
+                    "name": "카테고리"
+                },
+                "limit": {
+                    "name": "최대 결과 수"
+                },
+                "offset": {
+                    "name": "건너뛸 결과 수"
+                }
+            }
+        },
+        "memory_delete": {
+            "name": "기억 삭제",
+            "description": "호출한 Home Assistant 사용자가 선택한 영구 기억을 복구할 수 없도록 삭제합니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결"
+                },
+                "agent_id": {
+                    "name": "대화 에이전트"
+                },
+                "memory_ids": {
+                    "name": "기억 ID"
+                }
+            }
+        },
+        "rebuild_memory_embeddings": {
+            "name": "기억 임베딩 다시 만들기",
+            "description": "에이전트의 하이브리드 메모리에서 파생 벡터를 지웁니다. 검색 시 필요에 따라 읽을 수 있는 기억의 벡터를 다시 생성합니다. 기억 자체는 유지됩니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결",
+                    "description": "대화 에이전트가 속한 연결입니다."
+                },
+                "agent_id": {
+                    "name": "대화 에이전트",
+                    "description": "파생 기억 벡터를 지울 에이전트입니다."
+                }
+            }
+        },
+        "memory_clear": {
+            "name": "기억 모두 지우기",
+            "description": "호출한 Home Assistant 사용자의 기억 전체 또는 한 카테고리를 영구 삭제합니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결"
+                },
+                "agent_id": {
+                    "name": "대화 에이전트"
+                },
+                "category": {
+                    "name": "카테고리"
+                },
+                "confirm": {
+                    "name": "삭제 확인"
+                }
+            }
+        },
+        "enable_function_tools": {
+            "name": "함수 도구 활성화",
+            "description": "대화 에이전트의 구성된 함수 도구를 하나 이상 활성화합니다. 이 관리자 동작은 모델에 자동으로 공개되지 않습니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결"
+                },
+                "agent_id": {
+                    "name": "대화 에이전트"
+                },
+                "functions": {
+                    "name": "함수 도구"
+                }
+            }
+        },
+        "disable_function_tools": {
+            "name": "함수 도구 비활성화",
+            "description": "구성된 도구를 비활성화하여 스키마를 숨기고 호출을 거부합니다. 이 관리자 동작은 모델에 자동으로 공개되지 않습니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결"
+                },
+                "agent_id": {
+                    "name": "대화 에이전트"
+                },
+                "functions": {
+                    "name": "함수 도구"
+                }
+            }
+        },
+        "enable_function_groups": {
+            "name": "함수 그룹 활성화",
+            "description": "구성된 함수 그룹을 활성화합니다. 각 도구의 개별 활성화 상태는 유지합니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결"
+                },
+                "agent_id": {
+                    "name": "대화 에이전트"
+                },
+                "function_groups": {
+                    "name": "함수 그룹"
+                }
+            }
+        },
+        "disable_function_groups": {
+            "name": "함수 그룹 비활성화",
+            "description": "그룹과 소속 도구를 사용할 수 없게 합니다. 각 도구의 개별 활성화 상태는 유지합니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결"
+                },
+                "agent_id": {
+                    "name": "대화 에이전트"
+                },
+                "function_groups": {
+                    "name": "함수 그룹"
+                }
+            }
+        },
+        "guest_mode_update": {
+            "name": "게스트 모드 업데이트",
+            "description": "게스트 모드 기간을 바꿉니다. 시작을 생략하면 지금 시작합니다. 종료를 생략하면 기존 만료 시각도 삭제하고 무기한 유지합니다. 이 관리자 동작은 기간을 줄이거나 이동할 수 있습니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결"
+                },
+                "agent_id": {
+                    "name": "대화 에이전트"
+                },
+                "active_from": {
+                    "name": "시작 시각",
+                    "description": "ISO 8601 시작 시각입니다. 생략하면 지금 시작합니다."
+                },
+                "active_until": {
+                    "name": "종료 시각",
+                    "description": "ISO 8601 종료 시각입니다. 생략하면 indefinite=false여도 만료되지 않습니다. indefinite=true이면 무시됩니다."
+                },
+                "indefinite": {
+                    "name": "무기한",
+                    "description": "켜면 지정된 종료 시각을 무시합니다. 기간을 제한하려면 끄고 종료 시각을 입력하세요."
+                }
+            }
+        },
+        "guest_mode_disable": {
+            "name": "게스트 모드 종료",
+            "description": "대화 에이전트의 현재 게스트 모드를 즉시 종료하거나 예약된 일정을 취소합니다.",
+            "fields": {
+                "config_entry": {
+                    "name": "제공업체 연결"
+                },
+                "agent_id": {
+                    "name": "대화 에이전트"
+                }
+            }
+        },
+        "query_image": {
+            "name": "이미지에 관해 질문하기",
+            "description": "선택한 제공업체에 이미지를 보내고 질문합니다.",
+            "fields": {
+                "azure_model": {
+                    "name": "기반 Azure 모델",
+                    "description": "Azure 배포 이름을 따로 지정했다면 API 형식과 기본 출력 토큰 한도를 정할 수 있도록 기반 모델 ID를 입력하세요."
+                },
+                "config_entry": {
+                    "name": "구성 항목",
+                    "description": "이 동작에 사용할 구성 항목입니다."
+                },
+                "model": {
+                    "name": "모델",
+                    "description": "생략하면 OpenAI 직접 연결은 gpt-6-luna, 다른 연결은 gpt-4.1-mini를 사용합니다. Azure는 배포 이름을 허용합니다.",
+                    "example": "gpt-6-luna"
+                },
+                "api_mode": {
+                    "name": "API 모드",
+                    "description": "Auto, Chat Completions 또는 Responses 선택"
+                },
+                "prompt": {
+                    "name": "프롬프트",
+                    "description": "이미지에 관해 물어볼 내용입니다.",
+                    "example": "이 이미지에 무엇이 있나요?"
+                },
+                "images": {
+                    "name": "이미지",
+                    "description": "제공업체에 보낼 이미지입니다."
+                },
+                "max_tokens": {
+                    "name": "최대 토큰 수",
+                    "description": "응답의 최대 토큰 수입니다.",
+                    "example": "300"
+                }
+            }
+        },
+        "process": {
+            "name": "요청 직접 처리",
+            "description": "Home Assistant 대화 라우팅을 다시 거치지 않고 일반 Extended OpenAI 처리 절차로 텍스트를 보냅니다.",
+            "fields": {
+                "text": {
+                    "name": "텍스트",
+                    "description": "처리할 요청입니다."
+                },
+                "agent_id": {
+                    "name": "대화 에이전트",
+                    "description": "Extended OpenAI 대화 에이전트가 하나뿐이면 생략할 수 있습니다."
+                },
+                "conversation_id": {
+                    "name": "대화 ID",
+                    "description": "이어서 진행할 기존 대화입니다. 선택 사항입니다."
+                },
+                "device_id": {
+                    "name": "기기 ID",
+                    "description": "선택적 원본 기기 컨텍스트입니다."
+                },
+                "satellite_id": {
+                    "name": "위성 ID",
+                    "description": "선택적 Assist 위성 컨텍스트입니다."
+                },
+                "language": {
+                    "name": "언어",
+                    "description": "선택적 언어 코드입니다."
+                }
+            }
+        },
+        "change_config": {
+            "name": "구성 변경",
+            "description": "공유 제공업체 연결을 업데이트합니다. 키를 생략하면 새 엔드포인트에 저장된 키가 전송될 수 있습니다. 먼저 재구성에서 대상을 확인하세요.",
+            "fields": {
+                "config_entry": {
+                    "name": "구성 항목",
+                    "description": "업데이트할 구성 항목입니다."
+                },
+                "api_key": {
+                    "name": "API 키",
+                    "description": "API 키입니다."
+                },
+                "base_url": {
+                    "name": "기본 URL",
+                    "description": "기본 URL입니다."
+                },
+                "api_version": {
+                    "name": "API 버전",
+                    "description": "API 버전입니다."
+                },
+                "organization": {
+                    "name": "조직",
+                    "description": "조직입니다."
+                },
+                "skip_authentication": {
+                    "name": "모델 목록 확인 건너뛰기",
+                    "description": "모델 목록 확인을 건너뜁니다. 요청에는 키가 계속 사용됩니다."
+                },
+                "api_provider": {
+                    "name": "API 제공업체",
+                    "description": "API 제공업체(OpenAI 또는 Azure)입니다."
+                }
+            }
+        },
+        "reload_skills": {
+            "name": "스킬 다시 로드",
+            "description": "스킬 디렉터리에서 스킬을 다시 불러옵니다."
+        },
+        "broadcast": {
+            "name": "음성 메시지 방송",
+            "description": "진행 중인 음성 세션을 중단하지 않고 선택한 Assist 위성에 TTS 안내를 보냅니다. 먼저 Extended OpenAI에서 방송을 활성화해야 합니다.",
+            "fields": {
+                "message": {
+                    "name": "메시지",
+                    "description": "안내할 텍스트입니다."
+                },
+                "whole_home": {
+                    "name": "집 전체",
+                    "description": "안내를 지원하는 모든 Assist 위성에 발신 위성을 제외하고 보냅니다."
+                },
+                "entity_id": {
+                    "name": "Assist 위성",
+                    "description": "하나 이상의 Assist 위성 엔터티입니다."
+                },
+                "device_id": {
+                    "name": "기기",
+                    "description": "안내를 받을 Assist 위성이 있는 기기입니다."
+                },
+                "area_id": {
+                    "name": "구역",
+                    "description": "안내를 받을 Assist 위성이 있는 구역입니다."
+                },
+                "floor_id": {
+                    "name": "층",
+                    "description": "안내를 받을 Assist 위성이 있는 층입니다."
+                },
+                "label_id": {
+                    "name": "레이블",
+                    "description": "안내를 받을 Assist 위성에 지정된 레이블입니다."
+                },
+                "ttl_seconds": {
+                    "name": "대기열 만료 시간",
+                    "description": "사용 중인 위성에 전달하기 위해 기다리는 최대 시간(초)입니다."
+                }
+            }
+        },
+        "enable_quiet_hours": {
+            "name": "방해 금지 시간 일정 활성화",
+            "description": "저장된 방해 금지 시간 일정을 켭니다. 현재가 예정된 방해 금지 시간이면 즉시 시작합니다."
+        },
+        "disable_quiet_hours": {
+            "name": "방해 금지 시간 일정 비활성화",
+            "description": "저장된 방해 금지 시간 일정을 끕니다. 방해 금지 시간에 의해 변경된 스피커 및 호출어 설정은 이후에 다시 변경되지 않은 경우 복원됩니다."
+        }
+    },
+    "issues": {
+        "assistant_storage_repair": {
+            "title": "Extended OpenAI 어시스턴트 저장소 확인 필요",
+            "description": "**{assistant}**의 **{store}** 복구가 필요합니다. 기존 파일과 백업은 보존하세요. 복원이 대기 중이면 Home Assistant를 다시 시작해 이어서 진행하세요. 그렇지 않으면 Backup & Restore를 확인하고 필요한 경우 빈 어시스턴트에 복원하세요."
+        },
+        "retired_model": {
+            "title": "Extended OpenAI 어시스턴트의 지원 종료 모델",
+            "description": "종료 예정일(**{shutdown_at}**) 이후 OpenAI가 **{assistant}**의 **{model}** 모델을 거부했습니다. 대화 어시스턴트는 Assistant → Model & provider와 Request Rules의 모델 재정의를 확인하세요. AI 작업 에이전트는 Home Assistant에서 해당 에이전트의 재구성을 선택하세요."
         }
     }
 }

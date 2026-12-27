@@ -417,6 +417,24 @@ function updateOverviewAroundBroadcast(main, markup) {
   return true;
 }
 
+export function observeTable(panel, view) {
+  const region = (view === "guide" || view === "usage-maintenance/usage")
+    && panel.shadowRoot.querySelector("main :is(.table,.comparison-table)[aria-labelledby]");
+  if (region && panel._eocTable?.region === region) return;
+  panel._eocTable?.observer.disconnect();
+  panel._eocTable = null;
+  if (!region) return;
+  // Observe both sides. A new row or a font change can resize just the table.
+  if (typeof ResizeObserver === "undefined") { region.tabIndex = 0; return; }
+  const observer = new ResizeObserver(() => {
+    if (region.scrollWidth > region.clientWidth) region.tabIndex = 0;
+    else region.removeAttribute("tabindex");
+  });
+  observer.observe(region);
+  observer.observe(region.querySelector("table"));
+  panel._eocTable = {region, observer};
+}
+
 // The host calls this directly; feature decorators cannot own shell lifetime.
 export function renderManagement(panel) {
   const navigation = navigationFor(panel);

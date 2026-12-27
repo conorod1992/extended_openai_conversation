@@ -11,10 +11,58 @@ test("HA native components and actual Assist path remain compatible", async ({co
   const primary = await panel.locator("#agent").inputValue();
   const options = await panel.locator("#agent option").evaluateAll(nodes => nodes.map(node => node.value));
   expect(options).toHaveLength(2);
-  await panel.locator("#agent").selectOption(options.find(value => value !== primary));
-  await expect(panel.locator("#agent")).not.toHaveValue(primary);
-  await panel.locator("#agent").selectOption(primary);
-  await waitForManagementRouteReady(page, {name:"voice", path:"assistant/voice"}, 30000);
+  const activate = element => testInfo.project.use.hasTouch ? element.tap() : element.click();
+  const chooseAssistant = async value => {
+    const picker = panel.locator(".mobile-scope-picker");
+    const mobile = await picker.isVisible();
+    if (mobile) {
+      await activate(picker.locator("summary"));
+      await activate(picker.locator(`[data-mobile-assistant="${value}"]`));
+      await expect(picker).not.toHaveAttribute("open");
+      await expect(picker.locator('[aria-current="true"]')).toHaveAttribute("data-mobile-assistant", value);
+    } else {
+      await panel.locator("#agent").selectOption(value);
+    }
+    await expect(panel.locator("#agent")).toHaveValue(value);
+    await waitForManagementRouteReady(page, {name:"voice", path:"assistant/voice"}, 30000);
+  };
+  await chooseAssistant(options.find(value => value !== primary));
+  await chooseAssistant(primary);
+  // Exercise the controls used by the native app probes on every HA version.
+  const originalViewport = page.viewportSize();
+  await page.setViewportSize({width:390, height:844});
+  const navigate = async name => {
+    await activate(panel.locator(".mobile-destinations summary").filter({hasText:"Navigate"}));
+    await activate(panel.getByRole("link", {name, exact:true}));
+  };
+  await navigate("General");
+  const name = panel.getByRole("textbox", {name:"Assistant name", exact:true});
+  await expect(name).toBeInViewport();
+  // WebKit can report the HA shadow host as a pointer interceptor even
+  // when the input owns the hit. Require delivery to this exact control.
+  const touch = testInfo.project.use.hasTouch;
+  await name.evaluate((input, touch) => input.addEventListener(touch ? "touchstart" : "mousedown", event => {
+    input.__trustedNameTap = event.isTrusted && (touch ? event.touches.length === 1 : event.button === 0);
+  }, {once:true}), touch);
+  const box = await name.boundingBox();
+  const centre = [box.x + box.width / 2, box.y + box.height / 2];
+  if (touch) await page.touchscreen.tap(...centre);
+  else await page.mouse.click(...centre);
+  await expect(name).toHaveJSProperty("__trustedNameTap", true);
+  await expect(name).toBeFocused();
+  await name.fill("A renamed assistant");
+  const review = panel.getByRole("button", {name:"Review changes", exact:true});
+  await expect(review).toBeInViewport();
+  await activate(review);
+  const save = panel.getByRole("button", {name:"Save changes", exact:true});
+  await expect(save).toBeInViewport();
+  await activate(save);
+  await expect(review).toHaveCount(0);
+  await page.reload();
+  await expect(name).toHaveValue("A renamed assistant");
+  await expect(panel.locator("#agent")).toHaveValue(primary);
+  await navigate("Voice & identity");
+  await page.setViewportSize(originalViewport);
   const picker = panel.locator("#config-voice_default_user_picker");
   await panel.locator('[data-config="voice_scope_policy"]').selectOption("device_mapping");
   await panel.locator('[data-config="voice_unmapped_policy"]').selectOption("default_user");
@@ -132,11 +180,13 @@ test("HA native components and actual Assist path remain compatible", async ({co
     try {
       await download.saveAs(path);
       await panel.locator("#backup-file-transfer").setInputFiles(path);
+      // Selecting the file starts an asynchronous chunked upload. WebKit
+      // still needs the file after the initial transfer handshake.
+      await expect(panel.locator("#restore-dialog")).toHaveJSProperty("open", true);
+      await expect(panel.locator("#restore-transfer-apply")).toBeEnabled();
     } finally {
       await rm(path, {force: true});
     }
-    await expect(panel.locator("#restore-dialog")).toHaveJSProperty("open", true);
-    await expect(panel.locator("#restore-transfer-apply")).toBeEnabled();
     // The dialog and its actions must fit the narrow viewport.
     const geometry = await panel.evaluate(host => {
       const dialog = host.shadowRoot.querySelector("#restore-dialog");

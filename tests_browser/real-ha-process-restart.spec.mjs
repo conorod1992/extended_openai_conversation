@@ -188,7 +188,7 @@ test("open Home Assistant page survives a real backend process death and restart
       ? "revision-conflict" : "pending";
   }, {timeout: 30_000}).toMatch(/^(saved|revision-conflict)$/);
   if (await unsaved.isVisible()) {
-    await save.click();
+    await panel.getByRole("button", {name:"Refresh settings", exact:true}).click();
     await expect(status).toContainText("Configuration refreshed");
     await expect(title).toHaveValue(afterRestartTitle);
     await expect(unsaved).toBeVisible();

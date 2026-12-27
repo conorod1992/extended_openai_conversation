@@ -28,7 +28,7 @@ A function entry has two main parts:
 1. **`spec`** — the tool schema given to the model: its name, description, parameters, and required fields.
 2. **`function`** — how Home Assistant should implement the tool call.
 
-In **Extended OpenAI → Capabilities → Functions → + Add → Function Tool**, paste one object with `spec:` and `function:` at the top level. The single-tool editor does not accept a surrounding YAML list.
+In **Extended OpenAI → Capabilities → Function Tools → + Add → Function Tool**, paste one object with `spec:` and `function:` at the top level. The single-tool editor does not accept a surrounding YAML list.
 
 A minimal template example:
 
@@ -69,7 +69,7 @@ If a Function Tool is edited, disabled, deleted, or removed from an available Fu
 
 ## Optional function groups
 
-Large function collections can be organized into **Always available** and **Load when needed** groups from **Capabilities → Functions**. On-demand groups initially send only a compact name and description; the model loads their complete schemas through the existing tool loop when a task needs them. Function YAML remains unchanged, and ungrouped functions keep the previous always-available behaviour.
+Large function collections can be organized into **Always available** and **Load when needed** groups from **Capabilities → Function Tools**. On-demand groups initially send only a compact name and description; the model loads their complete schemas through the existing tool loop when a task needs them. Function YAML remains unchanged, and ungrouped functions keep the previous always-available behaviour.
 
 See [Function groups](../features/function-groups.md) for lifecycle, compatibility, UI, diagnostics, and token-use details.
 
@@ -80,7 +80,7 @@ runs the calls one at a time in the order requested. It sends the results
 together in the next model request. This applies to built-in retrieval tools,
 custom Function Tools, and tools supplied by Home Assistant.
 
-**Assistant → Basics → Advanced request settings → Tool-call limit per request** limits executable tool calls during one conversation turn. The allowance resets on the next turn. A Function Group load has its own bound and does not use this allowance; reading a Skill file does.
+**Assistant → General → Advanced request settings → Tool-call limit per request** limits executable tool calls during one conversation turn. The allowance resets on the next turn. A Function Group load has its own bound and does not use this allowance; reading a Skill file does.
 
 Chat Completions requests to OpenAI and Azure OpenAI can advertise up to 128 Function Tools, including built-in tools. Other OpenAI-compatible endpoints enforce their own limits. Function Groups can keep larger catalogues available on demand when the tools loaded for any one request fit within the endpoint's limit.
 

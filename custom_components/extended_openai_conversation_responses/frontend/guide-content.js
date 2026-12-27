@@ -168,8 +168,8 @@ export const GUIDE_TOPICS = [
     terms: "expose expose entities permissions read control aliases device state sensor extra attributes prompt automatic context",
     body: [
       paragraph("Start at Settings → Voice assistants → Expose and expose only the entities you want Assist to use. For example, expose the kitchen light and try ‘Is the kitchen light on?’ The signed-in caller still needs permission to read or control it. Guest Mode can narrow access further."),
-      paragraph("In Assistant → Prompt & context, Include current date & time and Include exposed devices start on for direct OpenAI and off for guided local, compatible and Azure setups. Use Preview effective request to review the context sent to the model."),
-      paragraph("Use Additional entity attributes under Include exposed devices to select a few useful values, such as a thermostat’s target temperature. Select attributes only for entities already exposed to Assist."),
+      paragraph("In Assistant → Prompt & context, Include current date & time and Include exposed entity context start on for direct OpenAI and off for guided local, compatible and Azure setups. Use Preview effective request to review the context sent to the model."),
+      paragraph("Use Additional entity attributes under Include exposed entity context to select a few useful values, such as a thermostat’s target temperature. Select attributes only for entities already exposed to Assist."),
       {type: "docs-link", path: "features/home-assistant-access/", text: "Home Assistant access and permissions"},
       {type: "docs-link", path: "features/exposed-entity-attributes/#configure-attributes", text: "Configure additional entity attributes"},
     ],

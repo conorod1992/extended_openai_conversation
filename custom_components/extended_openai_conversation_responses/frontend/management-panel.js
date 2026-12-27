@@ -1,6 +1,6 @@
 import {syncOverviewBroadcastDestination} from "./overview-destination.js";
 import {MANAGEMENT_THEME} from "./management-theme.js";
-import {globalManagementView, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
+import {globalManagementView, mobileDestinations, mobileReviews, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {showFrontendAssetFailure} from "./frontend-assets-ui.js";
 import {functionUncertainty, requireFunctionAcknowledgement, markFunctionUncertainty, settleFunctionRead} from "./function-acknowledgement.js";
 import {clearRequestRuleUncertainty, requestRuleUncertainty, requireRequestRuleAcknowledgement, markUncertainRuleMutation} from "./request-rule-acknowledgement.js";
@@ -28,7 +28,7 @@ import {
 import {invalidateUsageWindows, cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline, dialogState} from "./management-dialogs.js";
 import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
-import {bindManagementNavigation, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
+import {bindManagementNavigation, observeTable, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
@@ -155,10 +155,12 @@ const CRITICAL_STYLE = `${MANAGEMENT_THEME}
   input,select,textarea,button{font:inherit}
   input,select,textarea{width:100%;min-height:42px;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:9px;padding:10px 12px}
   button{min-height:42px;border:0;border-radius:9px;padding:9px 16px;cursor:pointer;background:var(--eoc-action-background,var(--primary-color));color:var(--eoc-action-text,var(--card-background-color))}
-  .mobile-destinations,.mobile-search-toggle,.mobile-product-title,[data-mobile-scope]{display:none}
+  .mobile-review,.mobile-destinations,.mobile-search-toggle,.mobile-product-title,[data-mobile-scope]{display:none}
   .eoc-agent-context-row{display:flex;align-items:end;gap:12px;margin:0 0 14px}
   .eoc-agent-context-row .agent-picker{width:min(390px,100%);min-width:0;margin:0}
   .eoc-agent-context-row .agent-picker.eoc-agent-context{min-width:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+  .agent-picker.eoc-agent-context>span{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--eoc-muted-text)}
+  .agent-picker.eoc-agent-context select{font-weight:700;font-size:15px}
   .eoc-agent-actions{display:grid;justify-items:end;gap:5px;margin-left:auto}
   .top-nav{display:flex;overflow:visible;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
   .header-navigation,.ha-sidebar-control,.ha-sidebar-control ha-menu-button:not(:defined),
@@ -560,6 +562,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    observeTable(this, null);
     this._eocGutterStyle?.remove();
     this._eocGutterStyle = null;
     this._interruptInitialAgents();
@@ -2226,11 +2229,14 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const view = this._viewKey();
     if (!this._canAccessView(this._page, this._subsection) || this._eocRemovedAssistant) {
       renderManagement(this);
+      observeTable(this, null);
+      syncSharedConfigurationBar(this);
       return;
     }
     const ownsPageDraft = ["capabilities/guest-mode", "capabilities/quiet-hours", "capabilities/request-rules"].includes(view);
     if (ownsPageDraft) initializePageDraft(this);
     renderManagement(this);
+    observeTable(this, view);
     this._eocRenderedFeatureReady = routeFeaturesReady(view);
     const main = this.shadowRoot?.querySelector?.("[data-eoc-main]") || this.shadowRoot?.querySelector?.("main");
     const routeTitle = main?.querySelector?.(".page-intro h1");
@@ -2301,6 +2307,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         </div>
         <nav class="top-nav" aria-label="Management sections">${navigation.map((item) => `<button type="button" data-page="${item.id}" class="${item.id === this._page ? "active" : ""}" ${item.id === this._page ? 'aria-current="page"' : ""}>${item.label}</button>`).join("")}</nav>
         <nav class="subsection-nav" aria-label="${this._e(pageMetadata(this._page).label)} sections" ${local.length > 1 ? "" : "hidden"}>${local.length > 1 ? local.map((item) => `<button type="button" data-subsection="${this._e(item.id)}" class="${item.id === this._subsection ? "active" : ""}" ${item.id === this._subsection ? 'aria-current="page"' : ""}>${this._e(item.label)}</button>`).join("") : ""}</nav>
+        ${mobileReviews()}
         <div id="eoc-memories-intro-host">${renderMemoriesIntro(this)}</div>
         <div id="eoc-scope-host">${["data-memory/conversations", "data-memory/memories"].includes(this._viewKey()) ? this._scopePicker() : ""}</div>
         <div class="section-layout">
@@ -3444,23 +3451,13 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     return query ? items.filter((item) => value(item).toLocaleLowerCase().includes(query)) : items;
   }
 
-  _retentionOptions(selected) { return [0,7,30,90,180,365].map((value) => `<option value="${value}" ${value === selected ? "selected" : ""}>${value ? `${formatUsageNumber(value)} days` : "Disabled"}</option>`).join(""); }
   _metric(title, value, detail = "") { const display = typeof value === "number" && Number.isFinite(value) ? formatUsageNumber(value) : String(value); return `<article class="metric"><span>${this._e(title)}</span><strong>${this._e(display)}</strong>${detail ? `<small>${this._e(String(detail))}</small>` : ""}</article>`; }
   _toggle(id, label, checked) { return `<label class="toggle"><span>${this._e(label)}</span><input id="${id}" type="checkbox" role="switch" ${checked ? "checked" : ""}></label>`; }
-  _table(headers, rows) { return `<div class="table"><table><thead><tr>${headers.map((header) => `<th>${this._e(header)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((value) => `<td>${this._e(typeof value === "number" && Number.isFinite(value) ? formatUsageNumber(value) : String(value))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`; }
   _loading() { return `<div class="loading" role="status"><span class="spinner"></span>Loading…</div>`; }
   _routeError(message) { return `<section class="route-error-state" role="alert"><div><strong>Unable to load this section</strong><p>${this._e(message)}</p></div><button type="button" class="secondary" id="retry-route">Retry</button>${this._eocFrontendFailureView === this._viewKey() ? '<button type="button" class="secondary" id="reload-frontend">Reload panel</button>' : ""}</section>`; }
   _empty(message) { return `<div class="empty">${this._e(message)}</div>`; }
   _label(value) { return value[0].toUpperCase() + value.slice(1); }
   _titleCase(value) { return String(value || "").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
-  _temporaryOwner(scopeId) {
-    const known = (this._data?.scopes || []).find((scope) => scope.scope_id === scopeId);
-    if (known) return known.display_name;
-    if (String(scopeId || "").startsWith("device:")) return "Assist device";
-    if (String(scopeId || "").startsWith("conversation:")) return "Current Assist conversation";
-    return "Current user";
-  }
-
   _formatDate(value, timeZoneName) {
     return formatManagementTimestamp(value, this._hass?.config?.time_zone, timeZoneName);
   }

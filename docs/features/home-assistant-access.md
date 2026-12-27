@@ -8,7 +8,7 @@ An entity being visible to Assist does not by itself mean that every user may co
 
 Home Assistant's Assist exposure controls which normal entities are available to conversation agents. Extended OpenAI uses that exposure boundary for entity discovery and normal Home Assistant tool access.
 
-The separate **Include exposed devices** setting under **Assistant → Prompt & context** only decides whether exposed entity names and current states are automatically added to the model prompt. Turning that prompt option off does not revoke access to entities that remain available through Home Assistant tools.
+The separate **Include exposed entity context** setting under **Assistant → Prompt & context** only decides whether exposed entity names and current states are automatically added to the model prompt. Turning that prompt option off does not revoke access to entities that remain available through Home Assistant tools.
 
 ## 2. Home Assistant permissions: what this user may control
 

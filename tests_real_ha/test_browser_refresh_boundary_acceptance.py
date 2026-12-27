@@ -10,11 +10,11 @@ import pytest
 from homeassistant.core import HomeAssistant
 
 from tests_real_ha.test_browser_backend_acceptance import (
+    _lazy_browser_client,
     _run_playwright,
     _start_ws_bridge,
 )
 from tests_real_ha.test_management_backend_acceptance import (
-    _admin_client,
     _entry,
     _setup_entry,
 )
@@ -33,7 +33,7 @@ async def test_hard_refresh_after_committed_mutation_does_not_replay(
     """A page reload must not duplicate an already committed management mutation."""
     entry = _entry("Browser Refresh Boundary Acceptance")
     await _setup_entry(hass, entry)
-    client = await _admin_client(hass, hass_ws_client)
+    client = _lazy_browser_client(hass, hass_ws_client)
     runner, backend_url = await _start_ws_bridge(client)
 
     repo_root = Path(__file__).resolve().parent.parent

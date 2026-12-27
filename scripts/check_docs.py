@@ -10,6 +10,11 @@ from urllib.parse import unquote, urlsplit
 from markdown import Markdown
 import yaml
 
+if __package__:
+    from .panel_navigation import check_panel_docs
+else:
+    from panel_navigation import check_panel_docs
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 COMPONENT = ROOT / "custom_components" / "extended_openai_conversation_responses"
@@ -23,6 +28,13 @@ def check_guide_links(failures: list[str]) -> None:
     if not links or len(links) != source.count('"docs-link"'):
         failures.append("Guide documentation links must declare a literal path")
     check_pages_links(links, "Guide", failures)
+    help_source = (COMPONENT / "frontend" / "agent-config-help-content.js").read_text(
+        encoding="utf-8"
+    )
+    help_links = re.findall(r"href: `\$\{DOCS_ROOT\}/([^`]+)`", help_source)
+    if not help_links or len(help_links) != help_source.count("href:"):
+        failures.append("Settings help links must use the documentation site")
+    check_pages_links(help_links, "Settings help", failures)
 
 
 def check_pages_links(links: list[str], source: str, failures: list[str]) -> None:
@@ -124,6 +136,7 @@ def main() -> int:
         failures,
     )
     check_documented_defaults(failures)
+    failures.extend(check_panel_docs(ROOT))
 
     for page in DOCS.rglob("*.md"):
         source = page.read_text(encoding="utf-8")

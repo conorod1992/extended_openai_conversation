@@ -538,7 +538,7 @@ async def test_conversation_subentry_handler_covers_all_lifecycle_paths() -> Non
 
     handler._is_new = False
     shown = await ExtendedOpenAISubentryFlowHandler.async_step_init(handler)
-    assert shown["data_schema"]({})["management_panel"].startswith("Open Extended")
+    assert shown["data_schema"]({})["management_panel"] == "Extended OpenAI"
     aborted = await ExtendedOpenAISubentryFlowHandler.async_step_init(handler, {})
     assert aborted == {"reason": "agent_configuration_managed_in_panel"}
 

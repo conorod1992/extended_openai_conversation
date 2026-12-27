@@ -86,7 +86,7 @@ nav:
       - Discover and install: skills/discover-skills.md
       - Create a Skill: skills/creating-skills.md
   - Reference:
-      - Upcoming 7.0.0 release notes: release-notes.md
+      - 7.0.0 release notes: release-notes.md
       - Compatibility: reference/compatibility.md
       - Credentials and privacy: features/credential-security.md
       - Maintainer reference — Request context ownership: development/request-context-ownership.md

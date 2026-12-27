@@ -700,7 +700,11 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         model = data[CONF_SETUP_MODEL]
         verified = data.get(CONF_SETUP_CHECK, {})
         return self.async_show_form(
-            step_id="setup_review",
+            step_id=(
+                "setup_review"
+                + ("_reply" if verified.get("text") else "")
+                + ("_tools" if verified.get("tools") else "")
+            ),
             last_step=True,
             description_placeholders={
                 "origin": self._origin,
@@ -708,8 +712,6 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                 "mode": "Chat Completions"
                 if model[CONF_API_MODE] == API_MODE_CHAT_COMPLETIONS
                 else "Responses",
-                "text": "✓" if verified.get("text") else "—",
-                "tools": "✓" if verified.get("tools") else "—",
             },
             data_schema=schema_for_ha(
                 vol.Schema(
@@ -718,13 +720,19 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                             SelectSelectorConfig(
                                 options=["save", "edit", "connection"],
                                 translation_key="setup_decision",
-                                mode=SelectSelectorMode.DROPDOWN,
+                                mode=SelectSelectorMode.LIST,
                             )
                         ),
                     }
                 )
             ),
         )
+
+    # The HA client chooses the language. Each outcome needs its own
+    # translated description, while the review action is always the same.
+    async_step_setup_review_reply = async_step_setup_review
+    async_step_setup_review_tools = async_step_setup_review
+    async_step_setup_review_reply_tools = async_step_setup_review
 
     async def async_step_openai_credentials(
         self, user_input: dict[str, Any] | None = None
@@ -1189,7 +1197,7 @@ class ExtendedOpenAISubentryFlowHandler(ConfigSubentryFlow):
                     {
                         vol.Optional(
                             "management_panel",
-                            default="Open Extended OpenAI in the sidebar to configure this agent.",
+                            default="Extended OpenAI",
                         ): TextSelector(TextSelectorConfig(read_only=True))
                     }
                 )

@@ -90,7 +90,7 @@ assert.deepEqual(
 assert.equal(config.function_groups.length, 2, "group helpers must not mutate the saved draft");
 
 assert.equal(saveBar({_configDirty:false}), "");
-assert.match(saveBar({_configDirty:true}), /<strong id="dirty-state" class="dirty-state">Unsaved changes<\/strong>/);
+assert.match(saveBar({_configDirty:true}), /<strong id="dirty-state" class="dirty-state" tabindex="-1">Unsaved changes<\/strong>/);
 assert.doesNotMatch(saveBar({_configDirty:true}), /All changes saved/);
 
 const panel = {
