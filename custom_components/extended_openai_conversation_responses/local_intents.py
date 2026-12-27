@@ -111,14 +111,13 @@ async def async_try_handle_local_intent(
             DEFAULT_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
         )
     )
-    accepted_intent: str | None = None
+    accepted_intents: set[str] = set()
     entity_reads_allowed = local_execution and await async_local_entity_reads_allowed(
         hass, getattr(user_input, "context", None)
     )
 
     def intent_filter(result: RecognizeResult) -> bool:
         """Return True when Home Assistant should reject this local intent match."""
-        nonlocal accepted_intent
         if (
             on_delayed_action is not None
             and result.intent.name == ha_intent.INTENT_START_TIMER
@@ -137,11 +136,13 @@ async def async_try_handle_local_intent(
             return True
         if not should_handle_locally(result, excluded, delayed_commands_to_ai):
             return True
-        accepted_intent = result.intent.name
+        accepted_intents.add(result.intent.name)
         return False
 
     existing_content = tuple(getattr(chat_log, "content", ()))
     existing_content_ids = {id(item) for item in existing_content}
+    from .tool_exchange import append_unresolved_tool_results, retained_tool_calls_since
+
     try:
         response = await handle_intents(
             hass,
@@ -150,11 +151,6 @@ async def async_try_handle_local_intent(
             intent_filter=intent_filter,
         )
     except BaseException as err:
-        from .tool_exchange import (
-            append_unresolved_tool_results,
-            retained_tool_calls_since,
-        )
-
         # HA can complete an action before rendering its reply. Close only newly
         # retained, unanswered calls; never rerun the intent or replace results.
         append_unresolved_tool_results(
@@ -166,8 +162,19 @@ async def async_try_handle_local_intent(
         raise
     if response is None:
         return None
+    if len(accepted_intents) > 1:
+        # HA filters candidates before choosing a handler. Only newly recorded
+        # external calls identify which eligible intent actually ran.
+        accepted_intents = {
+            call.tool_name
+            for call in retained_tool_calls_since(chat_log, existing_content_ids)
+            if call.external and call.tool_name in accepted_intents
+        }
     return LocalIntentResult(
-        response=response, intent_name=accepted_intent or "unknown"
+        response=response,
+        intent_name=next(iter(accepted_intents))
+        if len(accepted_intents) == 1
+        else "unknown",
     )
 
 

@@ -3344,7 +3344,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 if content_value:
                     answer_seen = True
                     cutoff_fragments.append(content_value)
-                    yield {"content": content_value}
+                    # A length terminal can carry an incomplete sentence. Let
+                    # cutoff recovery publish only its complete, unspoken text.
+                    if finish_reason != "length":
+                        yield {"content": content_value}
                 elif not isinstance(delta_content, str):
                     _LOGGER.warning(
                         "Ignoring non-string content without typed answer text; type=%s",

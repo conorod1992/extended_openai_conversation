@@ -837,6 +837,44 @@ async def test_namespaced_tools_are_preview_filtered_but_allowed_for_caller_api(
     assert caller_tools[0]["ha_available"] is True
 
 
+async def test_single_mcp_uses_native_identity_and_current_wrapper(hass, monkeypatch):
+    class MCP(TestAPI):
+        pass
+
+    monkeypatch.setitem(
+        sys.modules, "homeassistant.components.mcp",
+        SimpleNamespace(ModelContextProtocolAPI=MCP),
+    )
+    api = register(hass, MCP(hass, "one"))
+    register(hass, MCP(hass, "two", tools=[llm.NamespacedTool("same", Echo())]))
+    preview = await ha_llm_tools.async_discover(hass, context())
+    assert len(preview.tools) == 2
+    saved, = [v.reference for v in preview.tools.values() if v.reference["api_id"] == "one"]
+    assert saved["tool_name"] == "echo"
+
+    native = Echo()
+    native.parameters = vol.Schema({vol.Required("value"): int})
+    for label in ("same", "renamed"):
+        wrapper = llm.NamespacedTool(label, native)
+        api.tools = [wrapper]
+        fresh = await ha_llm_tools.async_discover(hass, context("bob"), [saved])
+        live, = fresh.tools.values()
+        assert live.reference == saved
+        assert live.tool is wrapper
+        assert live.spec["parameters"]["properties"]["value"]["type"] == "integer"
+    await live.async_call(llm.ToolInput(tool_name="alias", tool_args={"value": 4}))
+    call, caller = native.calls[0]
+    assert call.tool_name == "echo"
+    assert caller.context.user_id == "bob"
+
+    api.tools.append(llm.NamespacedTool("other", Echo()))
+    assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools
+    api.tools = [llm.NamespacedTool("outer", wrapper)]
+    assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools
+    api.fail = True
+    assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools
+
+
 async def test_bad_tool_schema_is_isolated_from_other_tools(hass, monkeypatch, caplog):
     """One converter failure must not make a sibling HA tool unavailable."""
     broken = Echo()

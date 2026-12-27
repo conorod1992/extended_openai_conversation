@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import logging
+import sys
 from types import ModuleType
 from typing import Any
 
@@ -541,20 +542,38 @@ def _add_tools(
     source_label: str,
     prompt: str,
     api_id: str | None = None,
+    single_mcp: bool = False,
 ) -> None:
-    tools = [(tool, getattr(tool, "name", None)) for tool in instance.tools]
-    names = Counter(name for _, name in tools if isinstance(name, str))
-    for tool, name in tools:
+    # Core now namespaces even a single MCP server. Persist the original
+    # implementation and name, but keep the live wrapper for schema and dispatch.
+    tools = []
+    for tool in instance.tools:
+        native = tool
         if not snapshot.caller_provided and isinstance(tool, llm.NamespacedTool):
-            # Core's merged names use display labels. They are useful within an
-            # AI Task exchange but must never become saved external identities.
-            continue
-        if not isinstance(name, str) or names[name] != 1:
+            if not single_mcp or type(tool) is not llm.NamespacedTool:
+                continue
+            native = tool.tool
+            if isinstance(native, llm.NamespacedTool):
+                continue
+        tools.append((tool, native, getattr(native, "name", None)))
+
+    names = Counter(name for _, _, name in tools if isinstance(name, str))
+    dispatch_names = Counter(
+        name
+        for tool in instance.tools
+        if isinstance(name := getattr(tool, "name", None), str)
+    )
+    for tool, native, name in tools:
+        if (
+            not isinstance(name, str)
+            or names[name] != 1
+            or dispatch_names[tool.name] != 1
+        ):
             continue
         reference = {
             "type": TOOL_TYPE,
             "source_type": source_type,
-            "source_id": source_id or _implementation(tool),
+            "source_id": source_id or _implementation(native),
             "api_id": api_id if api_id is not None else instance.api.id,
             "tool_name": name,
         }
@@ -675,6 +694,15 @@ async def async_discover(
                 source_label=f"{api.name} ({api.id})",
                 prompt=instance.api_prompt,
                 api_id=api.id,
+                # The registered API's module is already loaded. Avoid importing
+                # an optional integration for other sources.
+                single_mcp=instance.api is api
+                and type(api)
+                is getattr(
+                    sys.modules.get("homeassistant.components.mcp"),
+                    "ModelContextProtocolAPI",
+                    None,
+                ),
             )
         except Exception:
             snapshot.unavailable_sources.append(api.id)

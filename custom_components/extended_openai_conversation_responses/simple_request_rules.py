@@ -31,6 +31,7 @@ from .shortcut_actions import (
     MAX_SHORTCUT_ACTIONS,
     SHORTCUT_ACTIONS,
     async_prepare_shortcut,
+    require_shortcut_capabilities,
     require_shortcut_exposure,
     shortcut_records,
 )
@@ -284,6 +285,7 @@ async def async_create_simple_request_rule(
             if not rules.routing_available:
                 raise HomeAssistantError(REQUEST_RULES_UNAVAILABLE)
             require_shortcut_exposure(hass, entity_ids)
+            require_shortcut_capabilities(hass, records)
             for item in prepared.actions:
                 require_current_action(hass, item)
 

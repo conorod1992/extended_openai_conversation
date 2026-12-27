@@ -2931,13 +2931,13 @@ class ExtendedOpenAIAgentEntity(
             manager = getattr(self, "skill_manager", None)
             if not isinstance(manager, SkillManager):
                 manager = SkillManager.get_loaded_instance()
+            session = _ACTIVE_TURN.get().function_group_session
             with effective_tool_runtime_scope(
-                self.subentry.data, configured_tools, manager, groups
+                self.subentry.data, configured_tools, manager, groups, session=session
             ):
                 configured_tools, groups = self._filter_guest_tools_and_groups(
                     configured_tools, groups, policy
                 )
-                session = _ACTIVE_TURN.get().function_group_session
                 snapshot = current_snapshot()
                 assembly = assemble_function_tools(
                     tools_for_available_skills(
@@ -3063,7 +3063,7 @@ class ExtendedOpenAIAgentEntity(
         if not isinstance(manager, SkillManager):
             manager = SkillManager.get_loaded_instance()
         with effective_tool_runtime_scope(
-            self.subentry.data, configured_tools, manager, groups
+            self.subentry.data, configured_tools, manager, groups, session=session
         ):
             configured_tools, groups = self._filter_guest_tools_and_groups(
                 configured_tools, groups, policy

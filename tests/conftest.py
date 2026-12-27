@@ -105,6 +105,7 @@ def hass(tmp_path: Path, monkeypatch) -> Iterator[MagicMock]:
         return func(*args)
 
     hass.async_add_executor_job = AsyncMock(side_effect=run_executor_job)
+    hass.async_add_import_executor_job = AsyncMock(side_effect=run_executor_job)
 
     # Set hass in thread-local storage for cv.template validation
     cv._hass.hass = hass

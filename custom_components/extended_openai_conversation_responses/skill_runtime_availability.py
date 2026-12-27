@@ -9,11 +9,19 @@ from typing import Any
 
 from .agent_config import normalized_function_call_budget
 from .const import CONF_FUNCTION_GROUPS, CONF_SKILLS, DEFAULT_FUNCTION_GROUPS
-from .function_groups import function_tool_runtime_scope
+from .function_groups import (
+    FunctionGroupSession,
+    function_tool_runtime_available,
+    function_tool_runtime_scope,
+)
 from .function_tool_quarantine import (
     _runtime_validate_function_groups as validate_function_groups,
 )
-from .skill_availability import effective_skill_loader_status, is_canonical_skill_loader
+from .skill_availability import (
+    effective_skill_loader_status,
+    is_canonical_skill_loader,
+    skill_loader_configuration_status,
+)
 from .skills import Skill, SkillManager
 
 _ACTIVE_SELECTED_SKILLS: ContextVar[frozenset[str] | None] = ContextVar(
@@ -44,6 +52,8 @@ def effective_tool_runtime_scope(
     configured_tools: list[dict[str, Any]],
     manager: SkillManager | None,
     groups: list[dict[str, Any]] | None = None,
+    *,
+    session: FunctionGroupSession | None = None,
 ) -> Iterator[list[Skill]]:
     """Resolve one coherent configured-tool availability snapshot."""
     if groups is None:
@@ -69,6 +79,27 @@ def effective_tool_runtime_scope(
         function_tools_supported=function_tools_supported,
         group_loader_supported=group_loader_supported,
     )
+
+    if session is not None:
+        session.skill_dependency = None
+        if skill_status.available and skill_status.on_demand and skill_status.group_id:
+            group_id = skill_status.group_id
+            members = next(g["functions"] for g in groups if g["id"] == group_id)
+            if not any(
+                tool["spec"]["name"] in members
+                and not is_canonical_skill_loader(tool)
+                and function_tool_runtime_available(tool)
+                for tool in configured_tools
+            ):
+                # A second permitted Skill may appear before the first disappears.
+                # Track the configuration, independent of today's installed subset.
+                permitted = skill_loader_configuration_status(
+                    configured_tools,
+                    groups,
+                    selected_skills=tuple(selected_names),
+                    require_all_selected=False,
+                ).loadable_skills
+                session.skill_dependency = group_id, frozenset(permitted)
 
     def tool_available(tool: dict[str, Any]) -> bool:
         return not is_canonical_skill_loader(tool) or skill_status.available

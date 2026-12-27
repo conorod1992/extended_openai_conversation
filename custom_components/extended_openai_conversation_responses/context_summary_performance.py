@@ -134,7 +134,12 @@ async def schedule_context_summary(
         ) -> asyncio.Future[ContextSummaryResult]:
             return cast(
                 asyncio.Future[ContextSummaryResult],
-                self.entry.async_create_task(self.hass, coroutine),
+                self.entry.async_create_background_task(
+                    self.hass,
+                    coroutine,
+                    "EOAI deferred context summary",
+                    eager_start=False,
+                ),
             )
 
         if await _manager(self).async_schedule(

@@ -58,7 +58,7 @@ def _entity(mode, response, options=None, entry_data=None):
             responses=SimpleNamespace(create=create),
             chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
         ),
-        async_create_task=lambda _hass, coro: asyncio.create_task(coro),
+        async_create_background_task=lambda _hass, coro, name, eager_start: asyncio.create_task(coro),
     )
     entity.hass = object()
     entity._usage = SimpleNamespace(async_record_request=AsyncMock())
@@ -378,7 +378,7 @@ async def test_live_provider_loop_hands_effective_options_to_compaction(
                 prompt_tokens=5000, completion_tokens=5, total_tokens=5005
             )
     entity = fixture._entity(hass, [stream])
-    entity.entry.async_create_task = lambda _hass, coroutine: asyncio.create_task(
+    entity.entry.async_create_background_task = lambda _hass, coroutine, name, eager_start: asyncio.create_task(
         coroutine
     )
     entity._async_summarize_history = AsyncMock(return_value="Celsius retained")
@@ -451,7 +451,7 @@ async def test_parent_summary_retries_on_captured_provider(
         "api_provider": "azure",
         "base_url": "https://azure.invalid/openai/v1",
     }
-    entity.entry.async_create_task = lambda _hass, coroutine: asyncio.create_task(
+    entity.entry.async_create_background_task = lambda _hass, coroutine, name, eager_start: asyncio.create_task(
         coroutine
     )
     original_catalogue = request.get_model_capabilities
