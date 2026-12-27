@@ -36,7 +36,7 @@ from .const import (
     TEMPORARY_MEMORY_OPTIONS,
 )
 from .memory import ANONYMOUS_USER_ID
-from .scope import SHARED_HOUSEHOLD_SCOPE_ID
+from .scope import SHARED_HOUSEHOLD_SCOPE_ID, recipient_labels
 
 _FUNCTION_HEALTH_MESSAGE = "Some Function Tools are unavailable. Ask an administrator to review the configuration."
 _PROVIDER_KEYS = {provider["key"] for provider in API_PROVIDERS}
@@ -362,9 +362,9 @@ async def async_scope_catalog_projection(
         ]
 
     users = await hass.auth.async_get_users()
-    current_user_ids = {str(user.id) for user in users}
+    labels = recipient_labels({str(user.id): user.name or user.id for user in users})
     scopes = [
-        scope_item(f"user:{user.id}", "user", user.name or user.id) for user in users
+        scope_item(f"user:{owner}", "user", label) for owner, label in labels.items()
     ]
 
     retained_user_ids: set[str] = set()
@@ -376,7 +376,7 @@ async def async_scope_catalog_projection(
         if scope_id.startswith("user:") and len(scope_id) > len("user:"):
             retained_user_ids.add(scope_id.removeprefix("user:"))
 
-    for orphaned_user_id in sorted(retained_user_ids - current_user_ids):
+    for orphaned_user_id in sorted(retained_user_ids - labels.keys()):
         scopes.append(
             scope_item(
                 f"user:{orphaned_user_id}",

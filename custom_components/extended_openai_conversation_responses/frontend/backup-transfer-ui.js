@@ -315,11 +315,13 @@ function restoreRetentionNotice(preview) {
   ].filter(Boolean).join(" ");
 }
 
-function ownershipMergeNotice(preview) {
-  const count = preview?.user_scope_mapping?.merged_personal_data_destinations;
-  return count > 0
+function ownershipNoticeFor(preview) {
+  const plan = preview?.user_scope_mapping;
+  const count = plan?.merged_personal_data_destinations;
+  const merge = count > 0
     ? `These mappings combine personal data from different source users under ${count === 1 ? "one destination user" : `${count} destination users`}. Each destination user can access the data assigned to them.`
     : "";
+  return [plan?.assignment_summary, merge].filter(Boolean).join(" ");
 }
 
 function usageClearNotice(preview) {
@@ -389,7 +391,7 @@ export function restorePreviewSummaryLines(preview = {}) {
   if (retentionNotice) summary.push(retentionNotice);
   for (const issue of preview.destination_references?.issues || []) summary.push(issue.summary);
   for (const issue of preview.compatibility_warnings || []) summary.push(issue.summary);
-  const ownershipNotice = ownershipMergeNotice(preview);
+  const ownershipNotice = ownershipNoticeFor(preview);
   if (ownershipNotice) summary.push(ownershipNotice);
   const access = restoreAccessNotice(preview);
   if (sections.has("configuration") && access) summary.push(access);
@@ -732,7 +734,7 @@ export function bindBackupTransfer(panel) {
     if (!serverPreviewToken || (referenceAcknowledgement && !panel._confirm)) return;
     const restoredDraft = captureConfigurationSubmission(panel);
     const retentionNotice = restoreRetentionNotice(panel._backupTransferPreview);
-    const ownershipNotice = ownershipMergeNotice(panel._backupTransferPreview);
+    const ownershipNotice = ownershipNoticeFor(panel._backupTransferPreview);
     const usageNotice = usageClearNotice(panel._backupTransferPreview);
     const access = sections.includes("configuration") && restoreAccessNotice(panel._backupTransferPreview);
     if (panel._confirm) {

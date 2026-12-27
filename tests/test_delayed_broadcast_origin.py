@@ -73,7 +73,7 @@ async def test_delayed_broadcast_origin_survives_queue_reload(
     original = delayed.DelayedToolManager(hass)
     original._store = store
     original._setup_complete = True
-    with bind_request_satellite("assist_satellite.kitchen"):
+    with bind_request_satellite(hass, "assist_satellite.kitchen"):
         record = await original.async_schedule(
             SimpleNamespace(entry=entry, subentry=subentry),
             "broadcast",
@@ -127,7 +127,7 @@ async def test_delayed_broadcast_origin_survives_queue_reload(
         lambda *_: SimpleNamespace(_execute_function_tool=execute),
     )
     # An unrelated request must not supply the resumed job's origin.
-    with bind_request_satellite("assist_satellite.unrelated"):
+    with bind_request_satellite(hass, "assist_satellite.unrelated"):
         assert not await manager._async_execute_due(record.call_id)
         assert get_request_satellite() == "assist_satellite.unrelated"
     sent = intercom.history()[0]

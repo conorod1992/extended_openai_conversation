@@ -7,15 +7,20 @@ from contextvars import ContextVar
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-_REQUEST_SATELLITE: ContextVar[str | None] = ContextVar(
-    "extended_openai_request_satellite", default=None
+_REQUEST_SATELLITE: ContextVar[tuple[str | None, tuple[str, str] | None]] = ContextVar(
+    "extended_openai_request_satellite", default=(None, None)
 )
 
 
 @contextmanager
-def bind_request_satellite(satellite_id: str | None) -> Iterator[None]:
+def bind_request_satellite(
+    hass: HomeAssistant, satellite_id: str | None
+) -> Iterator[None]:
     """Bind each invocation, including absent origins, and restore its caller."""
-    token = _REQUEST_SATELLITE.set(satellite_id)
+    # Capture both values together. The entity ID can be reassigned while
+    # waiting for admission, provider output or tool authorization.
+    identity = satellite_registry_identity(hass, satellite_id)
+    token = _REQUEST_SATELLITE.set((satellite_id, identity))
     try:
         yield
     finally:
@@ -24,7 +29,12 @@ def bind_request_satellite(satellite_id: str | None) -> Iterator[None]:
 
 def get_request_satellite() -> str | None:
     """Return the trusted invocation's satellite, never model-supplied arguments."""
-    return _REQUEST_SATELLITE.get()
+    return _REQUEST_SATELLITE.get()[0]
+
+
+def get_request_satellite_identity() -> tuple[str, str] | None:
+    """Return the registry identity at invocation, including an absent binding."""
+    return _REQUEST_SATELLITE.get()[1]
 
 
 def registered_satellite(

@@ -57,6 +57,7 @@ from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
 )
+from .request_origin import registered_satellite
 from .strict_store import STORE_ENVELOPE_ERRORS, PropagatingWriteStore
 
 DOMAIN = "extended_openai_conversation_responses"
@@ -143,12 +144,23 @@ class BroadcastMessageSnapshot(BroadcastAdmission):
     deliveries: dict[str, DeliverySnapshot]
 
 
+def _recipient_binding(
+    hass: HomeAssistant, entity_id: str
+) -> tuple[str, str | None] | None:
+    """Track a registry row and its device across entity renames."""
+    entry = registered_satellite(hass, entity_id)
+    if entry is None:
+        return None
+    return entry.id, entry.device_id
+
+
 @dataclass(slots=True)
 class Delivery:
     entity_id: str
     status: str = "pending"
     detail: str | None = None
     updated_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    binding: tuple[str, str | None] | None = field(default=None, repr=False)
 
     def set(self, status: str, detail: str | None = None) -> None:
         if self.status in _TERMINAL:
@@ -770,6 +782,7 @@ class IntercomManager:
                 origin_entity_id=origin_entity_id,
                 origin_device_id=origin_device_id,
             )
+            bindings = {key: _recipient_binding(self.hass, key) for key in authorized}
             user = await async_broadcast_user(self.hass, context)
         else:
             user = await async_broadcast_user(self.hass, context)
@@ -798,6 +811,7 @@ class IntercomManager:
                 origin_entity_id=origin_entity_id,
                 origin_device_id=origin_device_id,
             )
+            bindings = {key: _recipient_binding(self.hass, key) for key in authorized}
         if not authorized:
             raise HomeAssistantError(NO_BROADCAST_TARGETS)
         require_broadcast_targets(user, authorized)
@@ -815,7 +829,10 @@ class IntercomManager:
             origin_device_id=origin_device_id,
             strict_entity_ids=bool(selection.get("entity_ids")),
         )
-        if not targets:
+        if not targets or any(
+            key not in bindings or _recipient_binding(self.hass, key) != bindings[key]
+            for key in targets
+        ):
             raise HomeAssistantError(NO_BROADCAST_TARGETS)
         # No awaits between admission and insertion: a multi-target send is atomic.
         if len(targets) > MAX_BROADCAST_TARGETS:
@@ -843,7 +860,7 @@ class IntercomManager:
             origin_entity_id=origin_entity_id,
             origin_device_id=origin_device_id,
             targets=targets,
-            deliveries={entity_id: Delivery(entity_id) for entity_id in targets},
+            deliveries={key: Delivery(key, binding=bindings[key]) for key in targets},
             deadline=time.monotonic() + bounded_ttl,
             context=context,
         )
@@ -1042,6 +1059,13 @@ class IntercomManager:
                 if not self._state_announce_capable(state):
                     self._finish_delivery(
                         item, entity_id, "failed", "satellite_unavailable"
+                    )
+                    continue
+                # The last permission lookup can yield. Do not follow a reused
+                # entity ID to a new recipient, even when it is also authorized.
+                if _recipient_binding(self.hass, entity_id) != delivery.binding:
+                    self._finish_delivery(
+                        item, entity_id, "failed", "satellite_changed"
                     )
                     continue
                 await self._async_announce(item, delivery)

@@ -78,7 +78,7 @@ from .record_timestamps import parse_datetime
 from .request_origin import (
     bind_request_satellite,
     get_request_satellite,
-    satellite_registry_identity,
+    get_request_satellite_identity,
 )
 from .scheduled_action_summary import (
     describe_native_action,
@@ -1143,7 +1143,7 @@ class DelayedToolManager:
                 user_id=getattr(context, "user_id", None),
                 device_id=getattr(llm_context, "device_id", None),
                 satellite_id=satellite_id,
-                satellite_identity=satellite_registry_identity(self.hass, satellite_id),
+                satellite_identity=get_request_satellite_identity(),
                 native_plan=native_plan.plan if native_plan is not None else None,
             )
             if function_tool is not None:
@@ -2175,7 +2175,7 @@ class DelayedToolManager:
                 )
                 with (
                     bind_active_ha_context(execution_context),
-                    bind_request_satellite(satellite_id),
+                    bind_request_satellite(self.hass, satellite_id),
                     bind_delayed_origin(recheck_origin),
                     local_function_results(),
                 ):

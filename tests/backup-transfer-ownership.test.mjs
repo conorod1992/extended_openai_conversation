@@ -100,6 +100,26 @@ function harness(bind = bindBackupTransfer) {
   };
 }
 
+test("confirmation repeats the previewed resident and keeps the merge warning", async () => {
+  const h = harness();
+  await h.upload();
+  h.panel._eocBackupTransferCleanup();
+  h.panel._backupTransferSession = {session_id:"agent-A", owner:{entry_id:"entry-A", subentry_id:"agent-A"}};
+  h.panel._backupTransferPreviewToken = "validated";
+  const assignment = "Source user old → Sam (HA user ID two).";
+  h.panel._backupTransferPreview = {user_scope_mapping:{
+    assignment_summary:assignment, merged_personal_data_destinations:1,
+  }};
+  let message;
+  h.panel._confirm = async (_title, warning) => { message = warning; return false; };
+  const apply = h.nodes.get("#restore-transfer-apply");
+  apply.disabled = false;
+  await apply.handlers.click();
+  assert.ok(message.includes(assignment));
+  assert.match(message, /combine personal data/);
+  assert.ok(!h.calls.some(call => call.action === "import_restore"));
+});
+
 test("restore sends destination reference acknowledgement only after explicit confirmation", async () => {
   const h = harness();
   await h.upload();

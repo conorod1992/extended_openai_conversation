@@ -91,6 +91,7 @@ async def test_restore_keeps_dormant_shortcut_selection_without_activating_it(
     mapped = await transfer.async_apply_user_scope_mappings(
         prepared, selected, plan["resolved"]
     )
+    assert mapped.reassigned_user_ids == (set() if same_install else {target_id})
     for saved in (mapped.config, mapped.raw_configuration):
         assert saved == {**config, "shortcut_creators": [target_id]}
         assert not shortcut_creator_ids(saved)
@@ -240,6 +241,25 @@ async def test_restore_requires_mapping_for_source_user_missing_on_destination()
     assert plan["destination_users"] == [
         {"user_id": "destination-a", "name": "Destination user"}
     ]
+
+
+@pytest.mark.parametrize("recipient", ["one", "two"])
+async def test_restore_identifies_same_name_recipients_through_preview(recipient):
+    users = [SimpleNamespace(id=key, name="Sam") for key in ("one", "two")]
+    hass = SimpleNamespace(auth=_Auth(users))
+    prepared = _prepared()
+    sections = [transfer.SECTION_PERSISTENT_MEMORY]
+    supplied = {"source-a": recipient}
+    plan = await transfer.async_user_scope_mapping_plan(hass, prepared, sections, supplied)
+    assert plan["destination_users"] == [
+        {"user_id": key, "name": f"Sam — HA user ID {key}"} for key in ("one", "two")
+    ]
+    assert plan["assignment_summary"] == f"Source user source-a → Sam (HA user ID {recipient})."
+    users[0].name = "Sally"
+    refreshed = await transfer.async_user_scope_mapping_plan(hass, prepared, sections, supplied)
+    assert refreshed["resolved"] == supplied
+    assert f"HA user ID {recipient}" in refreshed["assignment_summary"]
+    assert {row["name"] for row in refreshed["destination_users"]} == {"Sam", "Sally"}
 
 
 async def test_restore_uses_same_user_id_without_prompting_for_mapping() -> None:

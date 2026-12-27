@@ -101,6 +101,24 @@ async def test_scope_catalog_adds_counts_and_hides_empty_legacy_scope() -> None:
     assert "__anonymous__" not in by_id
 
 
+async def test_duplicate_memory_names_are_distinct_even_with_equal_counts():
+    class Family(_Auth):
+        async def async_get_users(self):
+            return [
+                SimpleNamespace(id="one", name="Sam"),
+                SimpleNamespace(id="two", name="Sam"),
+                SimpleNamespace(id="three", name="Sally"),
+            ]
+
+    hass = SimpleNamespace(auth=Family())
+    scopes = await async_scope_catalog_projection(hass, "admin", True, {"one": 1, "two": 1})
+    labels = {row["scope_id"]: row["display_name"] for row in scopes}
+    assert labels["user:one"] == "Sam — HA user ID one"
+    assert labels["user:two"] == "Sam — HA user ID two"
+    assert labels["user:three"] == "Sally"
+    assert labels["shared:household"] == "Shared household"
+
+
 async def test_scope_catalog_retains_legacy_scope_only_when_it_has_data() -> None:
     hass = SimpleNamespace(auth=_Auth())
     scopes = await async_scope_catalog_projection(hass, "current", True, {"__anonymous__": 2})

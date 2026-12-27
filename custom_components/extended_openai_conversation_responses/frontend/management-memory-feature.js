@@ -38,18 +38,15 @@ export function populateMemoryMetadata(panel, memory) {
     (panel._data?.is_admin && (panel._scopeId === "shared:household" ? scope.scope_type === "user" : panel._scopeId.startsWith("user:") && scope.scope_id === "shared:household")));
   if (!scopes.some(scope => scope.scope_id === panel._scopeId)) scopes.unshift({scope_id: panel._scopeId, display_name: panel._scopeId});
   const owner = root.querySelector("#memory-owner");
-  owner.innerHTML = scopes.map(scope => `<option value="${panel._e(scope.scope_id)}">${panel._e(scope.display_name)}</option>`).join("");
-  owner.value = panel._memoryEditorScope;
   const type = root.querySelector("#memory-type");
   type.value = memory ? "persistent" : panel._memoryKind;
   type.disabled = Boolean(memory);
   const advanced = root.querySelector("#memory-advanced");
   advanced.open = false;
   root.querySelector("#memory-expiry").value = "";
-  const updateType = () => {
+  const updateType = (selectedOwner) => {
     const temporary = type.value === "temporary";
     advanced.hidden = temporary;
-    const selectedOwner = owner.value;
     const available = temporary ? (panel._data?.scopes || []).filter(scope =>
       ["user", "shared"].includes(scope.scope_type) && !scope.orphaned && (panel._data?.is_admin || scope.scope_id === panel._scopeId)) : scopes;
     owner.innerHTML = available.map(scope => `<option value="${panel._e(scope.scope_id)}">${panel._e(scope.display_name)}</option>`).join("");
@@ -59,8 +56,8 @@ export function populateMemoryMetadata(panel, memory) {
     root.querySelector("#memory-expiry").required = temporary;
     root.querySelector("#memory-expiry").disabled = !temporary;
   };
-  type.onchange = updateType;
-  updateType();
+  type.onchange = () => updateType(owner.value);
+  updateType(panel._memoryEditorScope);
 }
 
 export function memoryMetadataValues(panel) {

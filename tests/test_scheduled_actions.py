@@ -455,7 +455,7 @@ async def test_cancel_and_claim_share_the_execution_boundary(
 async def test_scope_checks_capacity_expiry_and_legacy_ids(
     manager, owner, agent, monkeypatch
 ):
-    with bind_request_satellite("assist_satellite.kitchen"):
+    with bind_request_satellite(agent.hass, "assist_satellite.kitchen"):
         voice_job = await _schedule(manager, agent, user=None, device="kitchen-device")
     user_job = await _schedule(manager, agent)
     for wrong_owner in (
@@ -513,6 +513,49 @@ async def test_scope_checks_capacity_expiry_and_legacy_ids(
     await _schedule(manager, agent)
 
 
+@pytest.mark.parametrize("reuse_old_id", [False, True])
+async def test_satellite_ownership_is_fixed_before_provider_wait(
+    manager, hass, agent, monkeypatch, reuse_old_id
+):
+    from custom_components.extended_openai_conversation_responses import request_origin
+
+    old, new = "assist_satellite.kitchen", "assist_satellite.renamed"
+    aliases = {old: SimpleNamespace(platform="test", unique_id="kitchen")}
+    monkeypatch.setattr(
+        request_origin.er, "async_get", lambda _: SimpleNamespace(async_get=aliases.get)
+    )
+    voice = SimpleNamespace(context=Context(), device_id="kitchen-device")
+    with bind_request_satellite(hass, old):
+        aliases[new] = aliases.pop(old)
+        if reuse_old_id:
+            aliases[old] = SimpleNamespace(platform="test", unique_id="patio")
+        job = await _schedule(manager, agent, user=None, device=voice.device_id)
+        assert job.satellite_identity == ("test", "kitchen")
+        assert conversation_scheduled_action_owner(agent, voice).allows(job)
+
+    with bind_request_satellite(hass, new):
+        original = conversation_scheduled_action_owner(agent, voice)
+    with bind_request_satellite(hass, old):
+        replacement = conversation_scheduled_action_owner(
+            agent, SimpleNamespace(context=Context(), device_id="patio-device")
+        )
+
+    recovered = DelayedToolManager(hass)
+    await recovered.async_setup()
+    try:
+        for scheduler in (manager, recovered):
+            assert (await scheduler.async_list_scheduled_actions(replacement))["actions"] == []
+            denied = await scheduler.async_cancel_scheduled_action(replacement, job.call_id)
+            assert denied["status"] == "not_pending"
+            listed = await scheduler.async_list_scheduled_actions(original)
+            assert [row["action_id"] for row in listed["actions"]] == [job.call_id]
+        cancelled = await recovered.async_cancel_scheduled_action(original, job.call_id)
+        assert cancelled["status"] == "cancelled"
+    finally:
+        recovered._handle_stop()
+        await asyncio.gather(*recovered._tasks.values(), return_exceptions=True)
+
+
 async def test_unsigned_scheduled_job_follows_registry_identity_after_rename(
     manager, hass, agent, monkeypatch
 ):
@@ -525,7 +568,7 @@ async def test_unsigned_scheduled_job_follows_registry_identity_after_rename(
     monkeypatch.setattr(
         request_origin.er, "async_get", lambda _: SimpleNamespace(async_get=aliases.get)
     )
-    with bind_request_satellite("assist_satellite.kitchen"):
+    with bind_request_satellite(agent.hass, "assist_satellite.kitchen"):
         job = await _schedule(manager, agent, user=None, device="device-kitchen")
     assert job.satellite_identity == ("test", "original")
     aliases["assist_satellite.kitchen"] = SimpleNamespace(
@@ -968,7 +1011,7 @@ async def test_execution_rechecks_guest_and_uses_physical_origin(
         )
         is None
     )
-    with bind_request_satellite("assist_satellite.kitchen"):
+    with bind_request_satellite(agent.hass, "assist_satellite.kitchen"):
         source = conversation_scheduled_action_owner(agent, voice)
     assert source.user_id is None
     assert (await async_execute_scheduled_action_tool(agent, source, "list", {}))[

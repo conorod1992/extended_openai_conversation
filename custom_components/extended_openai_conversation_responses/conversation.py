@@ -960,8 +960,13 @@ class ExtendedOpenAIAgentEntity(
         surround debug capture, request caches, Voice Identity and reconciliation.
         No installer may replace this method or any of its request-entry owners.
         """
-        with chat_log_admission_scope(
-            current_chat_log.get(), user_input.conversation_id, user_input.text
+        with (
+            bind_request_satellite(
+                self.hass, getattr(user_input, "satellite_id", None)
+            ),
+            chat_log_admission_scope(
+                current_chat_log.get(), user_input.conversation_id, user_input.text
+            ),
         ):
             registration = current_agent_registration(self)
             ready = registration.ready if registration is not None else None
@@ -982,7 +987,6 @@ class ExtendedOpenAIAgentEntity(
 
             with (
                 bind_active_ha_context(user_input.context),
-                bind_request_satellite(getattr(user_input, "satellite_id", None)),
                 tool_snapshot_scope(ToolSnapshot()),
                 agent_registration_scope(self, registration),
             ):
