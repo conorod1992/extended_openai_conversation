@@ -377,6 +377,61 @@ async def test_basic_ai_task_model_round_trip_cleans_incompatible_sampling(
         await _unload_entry(hass, entry)
 
 
+@pytest.mark.parametrize(
+    "advanced,concurrent_field,conflict",
+    [
+        (False, "temperature", False),
+        (False, "max_tokens", True),
+        (True, "temperature", True),
+        (True, "max_tokens", False),
+    ],
+)
+async def test_ai_task_concurrent_form_edits(
+    hass, advanced, concurrent_field, conflict
+):
+    """Both save paths preserve independent changes and reject conflicting ones."""
+    original = {
+        "chat_model": "gpt-4.1",
+        "api_mode": "chat_completions",
+        "max_tokens": 500,
+        "temperature": 0.2,
+    }
+    entry = _make_entry(ai_task_data=original)
+    await _setup_entry(hass, entry)
+    try:
+        task = _subentry_id(entry, "ai_task_data")
+        form = await entry.start_subentry_reconfigure_flow(hass, task)
+        submit = hass.config_entries.subentries.async_configure
+        if advanced:
+            step = await submit(
+                form["flow_id"], {"advanced_options": True, "max_tokens": 500}
+            )
+            assert step["step_id"] == "advanced"
+        current = dict(original)
+        if concurrent_field == "temperature":
+            current.pop("temperature")
+        else:
+            current["max_tokens"] = 900
+        hass.config_entries.async_update_subentry(
+            entry, entry.subentries[task], data=current
+        )
+        await _settle_entry(hass, entry)
+        edits = {"temperature": 0.6} if advanced else {"max_tokens": 1371}
+        result = await submit(form["flow_id"], edits)
+        assert result["reason"] == (
+            "ai_task_changed" if conflict else "reconfigure_successful"
+        )
+        await _settle_entry(hass, entry)
+        saved = entry.subentries[task].data
+        if conflict:
+            assert saved == current
+        else:
+            assert saved["max_tokens"] == (900 if advanced else 1371)
+            assert saved.get("temperature") == (0.6 if advanced else None)
+    finally:
+        await _unload_entry(hass, entry)
+
+
 async def _unload_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     """Explicitly tear down an acceptance entry and its scheduled callbacks."""
     await hass.async_block_till_done()

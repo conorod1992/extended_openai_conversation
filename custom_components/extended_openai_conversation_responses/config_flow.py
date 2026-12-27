@@ -21,6 +21,7 @@ from homeassistant.config_entries import (
     ConfigSubentryFlow,
     OptionsFlow,
     SubentryFlowResult,
+    UnknownSubEntry,
 )
 from homeassistant.const import CONF_API_KEY, CONF_NAME
 from homeassistant.core import HomeAssistant, callback
@@ -993,6 +994,50 @@ def _ai_task_clean_sampling(
     return removed
 
 
+def _save_ai_task_edits(
+    flow: ExtendedOpenAIAITaskSubentryFlowHandler, candidate: dict[str, Any]
+) -> SubentryFlowResult:
+    """Apply edits to the live subentry without replaying stale form values."""
+    from .request import build_provider_request_snapshot
+
+    try:
+        subentry = flow._get_reconfigure_subentry()
+    except UnknownSubEntry:
+        return flow.async_abort(reason="ai_task_changed")
+    current = subentry.data
+    opened = flow.options
+    if current != opened:
+        missing = object()
+        changed = {
+            key
+            for key in opened.keys() | candidate.keys()
+            if opened.get(key, missing) != candidate.get(key, missing)
+        }
+        concurrent = {
+            key
+            for key in opened.keys() | current.keys()
+            if opened.get(key, missing) != current.get(key, missing)
+        }
+        # The advanced switch navigates the form. It is not a provider setting.
+        if CONF_ADVANCED_OPTIONS in concurrent:
+            changed.discard(CONF_ADVANCED_OPTIONS)
+        # Model changes can invalidate dependent sampling and reasoning fields.
+        route = {CONF_CHAT_MODEL, "azure_model", CONF_API_MODE, CONF_REASONING_EFFORT}
+        if (changed | concurrent) & route or any(
+            current.get(key, missing) != candidate.get(key, missing)
+            for key in changed & concurrent
+        ):
+            return flow.async_abort(reason="ai_task_changed")
+        candidate = project_agent_config_fields(current, changed, candidate)
+        try:
+            build_provider_request_snapshot(
+                candidate, flow._get_entry().data, tools_required=False
+            )
+        except HomeAssistantError:
+            return flow.async_abort(reason="ai_task_changed")
+    return flow.async_update_and_abort(flow._get_entry(), subentry, data=candidate)
+
+
 class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
     """Flow for managing AI Task subentries."""
 
@@ -1082,11 +1127,7 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
                         title = candidate.get(CONF_NAME, DEFAULT_AI_TASK_NAME)
                         candidate.pop(CONF_NAME, None)
                         return self.async_create_entry(title=title, data=candidate)
-                    return self.async_update_and_abort(
-                        self._get_entry(),
-                        self._get_reconfigure_subentry(),
-                        data=candidate,
-                    )
+                    return _save_ai_task_edits(self, candidate)
             if advanced and not errors:
                 self._editing_advanced_draft = False
                 self._temp_data = submitted
@@ -1257,11 +1298,7 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
                         title=title,
                         data=final_data,
                     )
-                return self.async_update_and_abort(
-                    self._get_entry(),
-                    self._get_reconfigure_subentry(),
-                    data=final_data,
-                )
+                return _save_ai_task_edits(self, final_data)
 
         schema: dict[Any, Any] = {}
         if parameter_is_allowed(capability_model, CONF_TOP_P, display_effort):

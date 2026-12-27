@@ -247,6 +247,7 @@
             },
             "abort": {
                 "entry_not_loaded": "The integration entry is not loaded. Enable or repair the provider connection and try again.",
+                "ai_task_changed": "This AI Task changed or was removed while the form was open. Your changes were not saved. Reopen the task to review its current settings.",
                 "reconfigure_successful": "AI Task agent reconfigured successfully."
             }
         }

@@ -649,6 +649,7 @@ async def test_ai_task_handler_covers_basic_and_advanced_lifecycle_paths() -> No
     assert created["title"] == DEFAULT_AI_TASK_NAME
 
     handler._is_new = False
+    existing.data = handler.options.copy()
     shown = await ExtendedOpenAIAITaskSubentryFlowHandler.async_step_init(handler)
     assert CONF_NAME not in {str(key) for key in shown["data_schema"].schema}
     updated = await ExtendedOpenAIAITaskSubentryFlowHandler.async_step_init(
@@ -726,6 +727,7 @@ async def test_ai_task_handler_covers_basic_and_advanced_lifecycle_paths() -> No
 
     handler._is_new = False
     handler.options = {CONF_CHAT_MODEL: "reasoning-model"}
+    existing.data = handler.options.copy()
     handler._temp_data = {CONF_CHAT_MODEL: "reasoning-model"}
     metadata = {"reasoning": {"supported": False, "efforts": []}, "service_tiers": []}
     with (
