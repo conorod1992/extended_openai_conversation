@@ -137,7 +137,12 @@ def _render_template(
     """Render a prompt template without reparsing stable/static templates."""
     if not _template_requires_render(raw):
         return raw
-    if raw == DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE:
+    # The device-context setting is stripped before rendering. The shipped
+    # legacy template ends with a newline, including in older saved entries.
+    if raw == DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE or (
+        field == CONF_EXPOSED_ENTITIES_TEMPLATE
+        and raw == DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE.strip()
+    ):
         return _render_legacy_default(
             hass,
             exposed_entities,
