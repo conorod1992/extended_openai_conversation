@@ -21,11 +21,12 @@ from tests.skill_transaction_fixtures import write_legacy_transaction
 
 
 @pytest.mark.asyncio
-async def test_agent_initialization_failure_returns_not_ready_result() -> None:
+async def test_agent_initialization_failure_returns_not_ready_result(hass) -> None:
     ready = asyncio.Event()
     ready.set()
     expected = object()
     entity = SimpleNamespace(
+        hass=hass,
         _agent_registration=conversation.AgentRegistration(ready=ready, failed=True),
         _agent_not_ready_result=Mock(return_value=expected),
     )

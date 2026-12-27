@@ -18,7 +18,6 @@ from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import logging
-import sys
 from types import ModuleType
 from typing import Any
 
@@ -681,6 +680,19 @@ async def async_discover(
                 # The public entry point enforces API-level authorization on
                 # newer HA, and is also available on our oldest supported HA.
                 instance = await llm.async_get_api(hass, api.id, context)
+                # Resolve the optional integration only for a registered Core
+                # MCP API. A display prefix alone cannot establish provenance.
+                single_mcp = False
+                if (
+                    instance.api is api
+                    and type(api).__module__ == "homeassistant.components.mcp"
+                ):
+                    mcp = await async_import_module(
+                        hass, "homeassistant.components.mcp"
+                    )
+                    single_mcp = type(api) is getattr(
+                        mcp, "ModelContextProtocolAPI", None
+                    )
             # Some third-party APIs reuse an instance. Never mutate it or accept a
             # cached administrator context as the authority for this request.
             instance = replace(
@@ -694,15 +706,7 @@ async def async_discover(
                 source_label=f"{api.name} ({api.id})",
                 prompt=instance.api_prompt,
                 api_id=api.id,
-                # The registered API's module is already loaded. Avoid importing
-                # an optional integration for other sources.
-                single_mcp=instance.api is api
-                and type(api)
-                is getattr(
-                    sys.modules.get("homeassistant.components.mcp"),
-                    "ModelContextProtocolAPI",
-                    None,
-                ),
+                single_mcp=single_mcp,
             )
         except Exception:
             snapshot.unavailable_sources.append(api.id)

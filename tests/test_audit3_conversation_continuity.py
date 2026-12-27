@@ -72,7 +72,9 @@ async def test_preflight_applies_summary_before_pruning(hass):
         data={"context_truncate_strategy": "summarize", "context_threshold": 100}
     )
     entity.entry = SimpleNamespace(
-        async_create_task=lambda _, coroutine: asyncio.create_task(coroutine)
+        async_create_background_task=lambda _, coroutine, name, eager_start: asyncio.create_task(
+            coroutine, name=name
+        )
     )
     entity._async_summarize_history = AsyncMock(return_value="Preserved older fact")
     content = [conversation.SystemContent(content="system")]

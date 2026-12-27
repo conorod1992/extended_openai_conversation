@@ -839,7 +839,7 @@ async def test_namespaced_tools_are_preview_filtered_but_allowed_for_caller_api(
 
 async def test_single_mcp_uses_native_identity_and_current_wrapper(hass, monkeypatch):
     class MCP(TestAPI):
-        pass
+        __module__ = "homeassistant.components.mcp"
 
     monkeypatch.setitem(
         sys.modules, "homeassistant.components.mcp",
@@ -886,6 +886,8 @@ async def test_single_mcp_uses_native_identity_and_current_wrapper(hass, monkeyp
 async def test_saved_mcp_source_cannot_borrow_a_sibling_or_caller_instance(hass, monkeypatch):
     """Losing access or unregistering a server never redirects its saved tool."""
     class MCP(TestAPI):
+        __module__ = "homeassistant.components.mcp"
+
         async def async_get_api_instance(self, context):
             if context.context.user_id != "owner":
                 raise HomeAssistantError("Access denied")
