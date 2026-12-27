@@ -74,7 +74,7 @@ test("Request debugging browses retained fields and downloads the full capture",
         if (!message.path.length) return {entries:[{index:0, name:"payload", kind:"text", key_truncated:true}]};
         if (message.key) return {text:"Complete payload key"};
         return message.offset
-          ? {text:"<private payload>", previous_offset:0}
+          ? {text:"\n<private payload>\r\n&\u{1F34E}", previous_offset:0}
           : {text:"First part", next_offset:4096};
       }
       if (message.action === "download") return {path: message.include_camera_frame && !panel.omitFrame ? path + "/with_camera_frame" : path};
@@ -104,7 +104,8 @@ test("Request debugging browses retained fields and downloads the full capture",
   await debug.getByRole("button", {name:"payload…", exact:true}).click();
   await expect(debug.locator("#debug-inspect")).toContainText("First part");
   await debug.getByRole("button", {name:"Next part"}).click();
-  await expect(debug.locator("#debug-inspect")).toContainText("<private payload>");
+  const value = debug.locator("#debug-inspect pre");
+  await expect.poll(() => value.textContent()).toBe("\n<private payload>\r\n&\u{1F34E}");
   await debug.getByRole("button", {name:"Previous part"}).click();
   await expect(debug.locator("#debug-inspect")).toContainText("First part");
   const downloaded = page.waitForEvent("download");
