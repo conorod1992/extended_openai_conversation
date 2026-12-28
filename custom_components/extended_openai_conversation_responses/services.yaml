@@ -154,6 +154,10 @@ process:
         language:
 change_config:
   fields:
+    reuse_saved_key_for:
+      example: https://gateway.example:8443
+      selector:
+        text:
     config_entry:
       required: true
       selector:

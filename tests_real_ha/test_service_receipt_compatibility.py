@@ -1064,3 +1064,38 @@ async def test_staged_arguments_cannot_reach_a_replacement_service(hass):
     assert effects == []
     await hass.services.async_call("probe", "apply", raw, blocking=True)
     assert effects == ["007"]
+
+
+async def test_repeat_guard_stops_second_native_dispatch_across_calls(hass):
+    from types import SimpleNamespace
+    from homeassistant.helpers import llm
+    from custom_components.extended_openai_conversation_responses import repeat_protection as rp
+    observed = []
+
+    async def apply(call):
+        observed.append(call.context.user_id)
+
+    hass.services.async_register("lock", "unlock", apply)
+    entity, _, _ = exchange_owner(hass, {"type":"native", "name":"execute_service_single"})
+    entity.entry = SimpleNamespace(entry_id="entry", options={"lock_unlock":True})
+    entity.subentry = SimpleNamespace(subentry_id="agent")
+    context = Context(user_id="receipt-user")
+
+    async def invoke(identifier):
+        call = llm.ToolInput(tool_name="probe", tool_args={}, id=identifier)
+        data = {"entity_id": "lock.front"}
+        with execution_attempt(entity, call, {"function":{"type":"native","name":"execute_service_single"}}):
+            with outcomes.execution_operation("ha_service",data):
+                await _async_call_ha_action_unchecked(
+                    hass,"lock","unlock",data=data,blocking=True,context=context
+                )
+
+    await invoke("first")
+    with pytest.raises(HomeAssistantError, match="Repeat held"):
+        await invoke("second")
+    assert observed == ["receipt-user"]
+    token = rp.pending(hass,"entry")[0].token
+    assert rp.approve(hass,"entry",token)
+    await invoke("third")
+    assert observed == ["receipt-user","receipt-user"]
+    rp.forget(hass,"entry")

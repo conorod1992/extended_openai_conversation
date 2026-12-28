@@ -57,11 +57,13 @@
                     "api_key": "API-kulcs ehhez a célhoz",
                     "confirm": "Kulcs ellenőrzése ennél a szolgáltatónál és a kapcsolat alkalmazása",
                     "confirm_without_probe": "Kapcsolat alkalmazása a kulcs ellenőrzése nélkül",
-                    "compatible_replies": "Teljes válaszok használata"
+                    "compatible_replies": "Teljes válaszok használata",
+                    "connection_headers_only": "Csak a kapcsolat saját fiókfejlécei"
                 },
                 "data_description": {
                     "api_key": "Adja meg a fenti cél kulcsát. A korábbi kulcs nem lesz átmásolva.",
-                    "compatible_replies": "Megvárja a teljes választ, és üres szöveget mellékel a Chat eszközhívásaihoz. Kapcsolja ki a folyamatos átvitel engedélyezéséhez a támogatott modelleken."
+                    "compatible_replies": "Megvárja a teljes választ, és üres szöveget mellékel a Chat eszközhívásaihoz. Kapcsolja ki a folyamatos átvitel engedélyezéséhez a támogatott modelleken.",
+                    "connection_headers_only": "Figyelmen kívül hagyja az örökölt szervezeti, projekt- és egyéni fejléceket. Adja meg a kívánt beállításokat, és mentés előtt hagyja bekapcsolva a modellellenőrzést."
                 }
             },
             "user": {
@@ -346,12 +348,16 @@
                 "menu_options": {
                     "test_agent": "Ügynök tesztelése",
                     "manage_memory": "Emlékek kezelése",
-                    "manage_knowledge": "Tudástár kezelése"
+                    "manage_knowledge": "Tudástár kezelése",
+                    "repeat_protection": "Ismétlésvédelem",
+                    "review_repeat": "Ismételt művelet ellenőrzése"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Helyi ellenőrzéseket végez, és legfeljebb egy rövid kérést küld a modellnek. A szolgáltató ezért díjat számíthat fel.",
                     "manage_memory": "Aktuális felhasználó emlékeinek kezelése.",
-                    "manage_knowledge": "Ügynökönkénti tudástár kezelése."
+                    "manage_knowledge": "Ügynökönkénti tudástár kezelése.",
+                    "repeat_protection": "Azonos felhasználó, asszisztens és célok esetén 60 másodpercig visszatartja az ismételt natív műveletet. Ellenőrizze az eredményt. Mentéskor újratöltődik a kapcsolat.",
+                    "review_repeat": "Ellenőrizze az asszisztenst, a műveletet, a célokat, a felhasználóazonosítót és a megnyitáskor hátralévő másodperceket. A jóváhagyás egy próbát engedélyez végrehajtás nélkül."
                 }
             },
             "test_agent": {
@@ -376,7 +382,30 @@
                 "data": {
                     "panel_path": "Memóriapanel elérési útja"
                 }
+            },
+            "repeat_protection": {
+                "title": "Ismétlésvédelem",
+                "description": "Azonos felhasználó, asszisztens és célok esetén 60 másodpercig visszatartja az ismételt natív műveletet. Ellenőrizze az eredményt. Mentéskor újratöltődik a kapcsolat.",
+                "data": {
+                    "lock_unlock": "Zár nyitása",
+                    "cover_open_cover": "Ajtó, kapu vagy redőny nyitása",
+                    "script_turn_on": "Parancsfájl indítása"
+                }
+            },
+            "review_repeat": {
+                "title": "Ismételt művelet ellenőrzése",
+                "description": "Ellenőrizze az asszisztenst, a műveletet, a célokat, a felhasználóazonosítót és a megnyitáskor hátralévő másodperceket. A jóváhagyás egy próbát engedélyez végrehajtás nélkül.",
+                "data": {
+                    "operation": "Visszatartott művelet",
+                    "approve": "Egy próba engedélyezése lejárat előtt"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Jóváhagyva. Ismételje meg lejárat előtt.",
+            "repeat_not_approved": "Elutasítva vagy lejárt. Ellenőrizze az eredményt.",
+            "no_repeats": "Nincs függő ismétlés.",
+            "options_changed": "A beállítások módosultak. Nyissa meg újra."
         }
     },
     "selector": {
@@ -707,7 +736,7 @@
         },
         "change_config": {
             "name": "Konfiguráció módosítása",
-            "description": "Módosítja a megosztott szolgáltatói kapcsolatot. Ha nem ad meg kulcsot, az új végpont megkaphatja a mentett kulcsot. Először ellenőrizze a célt az Újrakonfigurálás funkcióval.",
+            "description": "Új cél? Adjon meg másik kulcsot, vagy erősítse meg a pontos címet a modellellenőrzés kihagyásakor is.",
             "fields": {
                 "config_entry": {
                     "name": "Konfigurációs bejegyzés",
@@ -736,6 +765,10 @@
                 "api_provider": {
                     "name": "API-szolgáltató",
                     "description": "Az API-szolgáltató (OpenAI vagy Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Mentett kulcs újbóli használata itt",
+                    "description": "Csak megbízható címet adjon meg protokollal és szükség esetén porttal. Új kulcshoz hagyja üresen."
                 }
             }
         },
@@ -798,6 +831,14 @@
         "retired_model": {
             "title": "Kivezetett modellek egy Extended OpenAI-asszisztensnél",
             "description": "Az OpenAI a tervezett leállítás (**{shutdown_at}**) után elutasította a(z) **{model}** modellt a(z) **{assistant}** asszisztensnél. Beszélgetési asszisztensnél ellenőrizze az Assistant → Model & provider lapot és a Request Rules modellfelülírásait. MI-feladatügynöknél válassza az Újrakonfigurálás lehetőséget az ügynöknél a Home Assistantban."
+        },
+        "shared_assistant": {
+            "title": "Válasszon konkrét asszisztenst",
+            "description": "A(z) {connection} több asszisztenst használ. Ellenőrizze a következőket és a sablonokat: {items}. Közös azonosító helyett válasszon beszélgetési entitást. Külön ellenőrizze a helyi parancsok elsőbbségét, majd töltse újra az integrációt."
+        },
+        "reselect_mcp": {
+            "title": "Kiszolgáló eszközeinek ellenőrzése",
+            "description": "A(z) {connection} kiszolgálóazonosítója megváltozott vagy hiányzik. Ellenőrizze a kiszolgálót és ezeket: {items}. Távolítsa el, majd válassza ki újra az érintett függvényeszközöket."
         }
     }
 }

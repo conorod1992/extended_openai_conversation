@@ -36,8 +36,25 @@ The response includes `response`, `conversation_id` and `handled_locally`. A loc
 
 For interactive changes use [Reconfigure](getting-started/manage-connection.md#change-provider-or-endpoint).
 The action below is intended for automations. It merges the fields you supply
-with the existing connection. Changing the base URL alone can send the saved
-key to that destination. Check the endpoint and credentials together.
+with the existing connection.
+
+!!! warning "Update provider-switching automations before upgrading"
+    Search automations, scripts and templates for `extended_openai_conversation_responses.change_config`.
+    A change of scheme, host or effective port now stops before contacting the
+    new destination unless you supply a different key or explicitly approve
+    reuse. **Skip model-list validation** does not bypass this check.
+
+To reuse the key, enter the exact trusted origin in **Reuse saved key for**.
+For example, for `https://gateway.example:8443/v1` enter
+`https://gateway.example:8443`. Use lowercase, omit a default port, and leave
+out paths, trailing slashes, credentials and query parameters. Use a fixed
+trusted value independent of the address template. The approval applies to
+that call only. A path change on the same origin can still route to another
+application. Use a different key when the receiving service changes.
+
+For a new origin the action isolates account headers and clears the previous
+organization unless you supply it again. A blank base URL can select the SDK
+environment address. Prefer an explicit HTTPS URL. HTTP sends data unencrypted.
 
 `change_config` accepts the config entry and any connection fields to update, such as `api_key`, `base_url`, `api_version`, `organization`, `skip_authentication`, or `api_provider`. EOAI checks the candidate configuration before updating the entry. If `skip_authentication` is enabled, it skips the model list probe. Select the config entry from the action UI to avoid copying an ID.
 

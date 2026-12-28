@@ -57,11 +57,13 @@
                     "api_key": "Clé API pour cette destination",
                     "confirm": "Vérifier la clé auprès de ce fournisseur et appliquer la connexion",
                     "confirm_without_probe": "Appliquer la connexion sans vérifier la clé",
-                    "compatible_replies": "Utiliser des réponses complètes"
+                    "compatible_replies": "Utiliser des réponses complètes",
+                    "connection_headers_only": "Utiliser uniquement les en-têtes de compte de cette connexion"
                 },
                 "data_description": {
                     "api_key": "Saisissez la clé de la destination ci-dessus. L’ancienne clé ne sera pas copiée.",
-                    "compatible_replies": "Attendre la réponse complète et joindre un texte vide aux appels d’outils Chat. Désactivez cette option pour autoriser la diffusion en continu sur les modèles compatibles."
+                    "compatible_replies": "Attendre la réponse complète et joindre un texte vide aux appels d’outils Chat. Désactivez cette option pour autoriser la diffusion en continu sur les modèles compatibles.",
+                    "connection_headers_only": "Ignore les en-têtes hérités d’organisation, de projet et personnalisés. Saisissez les paramètres voulus et gardez la vérification des modèles avant l’enregistrement."
                 }
             },
             "user": {
@@ -346,12 +348,16 @@
                 "menu_options": {
                     "test_agent": "Tester l’agent",
                     "manage_memory": "Gérer les souvenirs",
-                    "manage_knowledge": "Gérer les connaissances"
+                    "manage_knowledge": "Gérer les connaissances",
+                    "repeat_protection": "Protection contre les répétitions",
+                    "review_repeat": "Examiner une répétition"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Effectuer des vérifications locales et envoyer au plus une courte requête au modèle. Le fournisseur peut la facturer.",
                     "manage_memory": "Ouvrir la gestion des souvenirs de l’utilisateur actuel.",
-                    "manage_knowledge": "Ouvrir la gestion de la bibliothèque de connaissances de chaque agent."
+                    "manage_knowledge": "Ouvrir la gestion de la bibliothèque de connaissances de chaque agent.",
+                    "repeat_protection": "Suspend les actions natives répétées pendant 60 secondes pour le même utilisateur, assistant et les mêmes cibles. Vérifiez le résultat. Enregistrer recharge la connexion.",
+                    "review_repeat": "Vérifiez l’assistant, l’action, les cibles, l’identifiant de l’utilisateur et les secondes restantes à l’ouverture. L’accord autorise un nouvel essai sans exécuter l’action."
                 }
             },
             "test_agent": {
@@ -376,7 +382,30 @@
                 "data": {
                     "panel_path": "Chemin du panneau de mémoire"
                 }
+            },
+            "repeat_protection": {
+                "title": "Protection contre les répétitions",
+                "description": "Suspend les actions natives répétées pendant 60 secondes pour le même utilisateur, assistant et les mêmes cibles. Vérifiez le résultat. Enregistrer recharge la connexion.",
+                "data": {
+                    "lock_unlock": "Déverrouiller une serrure",
+                    "cover_open_cover": "Ouvrir une porte, un portail ou un volet",
+                    "script_turn_on": "Lancer un script"
+                }
+            },
+            "review_repeat": {
+                "title": "Examiner une répétition",
+                "description": "Vérifiez l’assistant, l’action, les cibles, l’identifiant de l’utilisateur et les secondes restantes à l’ouverture. L’accord autorise un nouvel essai sans exécuter l’action.",
+                "data": {
+                    "operation": "Action suspendue",
+                    "approve": "Autoriser un essai avant expiration"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Accordé. Répétez la demande avant expiration.",
+            "repeat_not_approved": "Refus ou expiration. Vérifiez le résultat.",
+            "no_repeats": "Aucune répétition en attente.",
+            "options_changed": "Paramètres modifiés. Rouvrez et vérifiez."
         }
     },
     "selector": {
@@ -707,7 +736,7 @@
         },
         "change_config": {
             "name": "Modifier la configuration",
-            "description": "Modifie la connexion partagée au fournisseur. Si vous omettez la clé, un nouveau point de terminaison peut recevoir la clé enregistrée. Utilisez Reconfigurer pour vérifier d’abord la destination.",
+            "description": "Nouvelle destination ? Indiquez une autre clé ou confirmez l’adresse exacte, même sans vérifier les modèles.",
             "fields": {
                 "config_entry": {
                     "name": "Entrée de configuration",
@@ -736,6 +765,10 @@
                 "api_provider": {
                     "name": "Fournisseur d’API",
                     "description": "Fournisseur d’API (OpenAI ou Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Réutiliser la clé enregistrée pour",
+                    "description": "Indiquez uniquement une origine fiable avec protocole et port éventuel. Laissez vide pour une nouvelle clé."
                 }
             }
         },
@@ -798,6 +831,14 @@
         "retired_model": {
             "title": "Modèles retirés pour un assistant Extended OpenAI",
             "description": "OpenAI a refusé **{model}** pour **{assistant}** après la date de retrait prévue (**{shutdown_at}**). Pour un assistant de conversation, vérifiez Assistant → Model & provider et les remplacements de modèle dans Request Rules. Pour un agent de tâches d’IA, choisissez Reconfigurer sur cet agent dans Home Assistant."
+        },
+        "shared_assistant": {
+            "title": "Choisir un assistant précis",
+            "description": "{connection} possède plusieurs assistants. Vérifiez {items} et les modèles. Choisissez une entité de conversation plutôt que l’identifiant partagé. Vérifiez séparément le traitement local prioritaire et rechargez l’intégration."
+        },
+        "reselect_mcp": {
+            "title": "Vérifier les outils du serveur",
+            "description": "L’identité du serveur de {connection} a changé ou est indisponible. Vérifiez {items} et le serveur, puis supprimez et resélectionnez les outils concernés dans les outils de fonction."
         }
     }
 }

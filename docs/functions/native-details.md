@@ -131,7 +131,27 @@ Explicit windows are limited to 31 elapsed days. A query reads up to 4,096 in-wi
 
 `add_automation` can create real Home Assistant automations, but **requires an active, authenticated Home Assistant administrator** as the request's user. A userless request (including a typical satellite request without a linked HA user), an unauthenticated request or a non-administrator cannot use this function, even when the tool is configured. Restrict access to a trusted agent, use a complete valid configuration, and review what was registered. Do not grant this capability casually.
 
-Home Assistant resolves `!secret` values from the configured `automations.yaml` location. The written YAML and automation-registration event retain the references.
+In the built-in Function Tool picker, choose how to handle automation YAML.
+An existing tool keeps its current mode. To change it, edit the tool YAML,
+set `automation_mode` under `function` and review the description before saving.
+
+- **Propose an automation for review** (`propose`) validates the YAML and returns
+  the proposal as a tool result. It does not write or reload automations. Use
+  this when another editor manages the file. Check triggers, conditions and
+  actions before applying the proposal yourself. Tool results may reach the
+  provider. Keep secrets out of the request.
+- **Create an automation in eoai_automations.yaml** (`managed`) uses a dedicated
+  file. Back up your configuration. Create a regular file named
+  `eoai_automations.yaml` containing `[]` beside `configuration.yaml`. Add
+  `automation eoai: !include eoai_automations.yaml` as a separate top-level
+  entry in `configuration.yaml`. Keep your existing automation include.
+  Check the configuration and restart Home Assistant. Reserve this file for
+  EOAI. It rejects symlinks and files with multiple hard links at the initial
+  ownership check. No existing automations are moved.
+- **Create an automation in shared automations.yaml** (`shared`, also used
+  when the field is omitted) retains the original write behaviour.
+
+Home Assistant resolves `!secret` references for validation. Written YAML and the automation-registration event retain the references.
 
 **Before enabling Add automation**, make sure one editor can own the file while the assistant saves and Home Assistant reloads. Avoid simultaneous edits in Home Assistant, scripts and file editors. EOAI serializes its own writes, checks for intervening edits and refuses to replace a file another writer just created. Its lock does not cover an independent program that renames a file over the same path. A replacement at the final instant can still be lost.
 

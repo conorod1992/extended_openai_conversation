@@ -196,7 +196,7 @@ assert.doesNotMatch(requestRulesDialog(panel), /<textarea[^>]*id="rule-condition
 }
 
 assert.match(requestRulesDialog(panel), /This and subsequent requests in the conversation/);
-assert.match(requestRulesDialog(panel), /Send the request after actions complete normally/);
+assert.match(requestRulesDialog(panel), /Leave off for a local reply.*answer only or allow tools/);
 assert.match(requestRulesDialog(panel), /Sentence pattern/);
 assert.doesNotMatch(requestRulesDialog(panel), /Home Assistant sentence pattern/);
 const sentenceDialog = requestRulesDialog(panel);

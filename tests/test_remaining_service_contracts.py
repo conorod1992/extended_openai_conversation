@@ -188,3 +188,49 @@ async def test_unavailable_rules_block_endpoint_change_but_permit_key_repair(
     hass.config_entries.async_update_entry.assert_called_once_with(
         entry, data={CONF_API_KEY: "replacement"}
     )
+
+
+def test_change_config_binds_reuse_to_effective_origin(monkeypatch):
+    from custom_components.extended_openai_conversation_responses.connection_review import review_change
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://internal.example/key?token=hidden")
+    original = {"api_key": "private", "organization": "old"}
+    candidate = {**original, "base_url": "https://INTERNAL.example:443/other"}
+    review_change(original, candidate, None)
+    assert candidate["organization"] == "old"
+    for url in ("http://internal.example", "https://internal.example:444", "https://elsewhere.test/v1?token=hidden", "https://user:private@elsewhere.test"):
+        for consent in (None, "https://wrong.test"):
+            with pytest.raises(HomeAssistantError) as err:
+                review_change(original, {**original, "base_url":url}, consent)
+            assert all(x not in str(err.value) for x in ("private","hidden"))
+    candidate["base_url"] = "https://elsewhere.test/v1"
+    review_change(original, candidate, "https://elsewhere.test")
+    assert candidate == {"api_key":"private", "base_url":"https://elsewhere.test/v1", "connection_headers_only": True}
+    candidate = {**original,"base_url":"", "api_key":"other"}
+    review_change({"base_url":"https://old.test","api_key":"private"}, candidate, None)
+    assert candidate["base_url"] == "https://internal.example/key?token=hidden"
+
+
+async def test_change_config_refuses_implicit_reuse_before_probe_or_save(hass, monkeypatch):
+    from homeassistant.config_entries import ConfigEntryState
+    entry = SimpleNamespace(
+        entry_id="entry", subentries={}, domain=DOMAIN, disabled_by=None,
+        state=ConfigEntryState.LOADED,
+        data={"base_url": "https://old.test/v1", "api_key": "existing", "organization": "old"},
+    )
+    hass.config_entries.async_get_entry.return_value = entry
+    probe = AsyncMock()
+    monkeypatch.setattr(services,"get_authenticated_client",probe)
+    handler = (await _handlers(hass))["change_config"]
+    message = {"config_entry":"entry", "base_url":"https://new.test:8443/path?token=hidden", "skip_authentication":True}
+    for fields in ({}, {"api_key":"existing"}, {"reuse_saved_key_for":"https://new.test"}):
+        with pytest.raises(HomeAssistantError, match="https://new.test:8443") as err:
+            await handler(_call(services.CHANGE_CONFIG_SCHEMA({**message, **fields})))
+        assert "hidden" not in str(err.value)
+        assert "existing" not in str(err.value)
+    probe.assert_not_awaited()
+    hass.config_entries.async_update_entry.assert_not_called()
+    await handler(_call(services.CHANGE_CONFIG_SCHEMA({**message, "reuse_saved_key_for":"https://new.test:8443"})))
+    assert probe.await_args.kwargs["connection_headers_only"] is True
+    assert probe.await_args.kwargs["api_key"] == "existing"
+    saved = hass.config_entries.async_update_entry.call_args.kwargs["data"]
+    assert "reuse_saved_key_for" not in saved and "organization" not in saved

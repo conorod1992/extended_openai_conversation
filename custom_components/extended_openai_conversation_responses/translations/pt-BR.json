@@ -57,11 +57,13 @@
                     "api_key": "Chave de API para este destino",
                     "confirm": "Verificar a chave com este provedor e aplicar a conexão",
                     "confirm_without_probe": "Aplicar a conexão sem testar a chave",
-                    "compatible_replies": "Usar respostas completas"
+                    "compatible_replies": "Usar respostas completas",
+                    "connection_headers_only": "Usar apenas cabeçalhos da conta desta conexão"
                 },
                 "data_description": {
                     "api_key": "Indique a chave do destino acima. A chave anterior não será copiada.",
-                    "compatible_replies": "Aguarda a resposta completa e inclui texto vazio nas chamadas de ferramentas do Chat. Desative para permitir streaming nos modelos compatíveis."
+                    "compatible_replies": "Aguarda a resposta completa e inclui texto vazio nas chamadas de ferramentas do Chat. Desative para permitir streaming nos modelos compatíveis.",
+                    "connection_headers_only": "Ignora cabeçalhos herdados de organização, projeto e personalizados. Insira os dados desejados e mantenha a verificação de modelos antes de salvar."
                 }
             },
             "user": {
@@ -346,12 +348,16 @@
                 "menu_options": {
                     "test_agent": "Testar agente",
                     "manage_memory": "Gerenciar memórias",
-                    "manage_knowledge": "Gerenciar conhecimento"
+                    "manage_knowledge": "Gerenciar conhecimento",
+                    "repeat_protection": "Proteção contra repetições",
+                    "review_repeat": "Revisar ação repetida"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Executa verificações locais e envia no máximo uma solicitação curta ao modelo. O provedor pode cobrar por ela.",
                     "manage_memory": "Abrir o painel de gerenciamento de memórias do usuário atual.",
-                    "manage_knowledge": "Abrir o gerenciamento da biblioteca de conhecimento de cada agente."
+                    "manage_knowledge": "Abrir o gerenciamento da biblioteca de conhecimento de cada agente.",
+                    "repeat_protection": "Suspende por 60 segundos ações nativas repetidas para o mesmo usuário, assistente e alvos. Verifique o resultado. Salvar recarrega a conexão.",
+                    "review_repeat": "Verifique assistente, ação, alvos, ID do usuário e segundos restantes ao abrir. A aprovação permite uma tentativa sem executar a ação."
                 }
             },
             "test_agent": {
@@ -376,7 +382,30 @@
                 "data": {
                     "panel_path": "Caminho do painel de memória"
                 }
+            },
+            "repeat_protection": {
+                "title": "Proteção contra repetições",
+                "description": "Suspende por 60 segundos ações nativas repetidas para o mesmo usuário, assistente e alvos. Verifique o resultado. Salvar recarrega a conexão.",
+                "data": {
+                    "lock_unlock": "Destrancar fechadura",
+                    "cover_open_cover": "Abrir porta, portão ou persiana",
+                    "script_turn_on": "Executar um script"
+                }
+            },
+            "review_repeat": {
+                "title": "Revisar ação repetida",
+                "description": "Verifique assistente, ação, alvos, ID do usuário e segundos restantes ao abrir. A aprovação permite uma tentativa sem executar a ação.",
+                "data": {
+                    "operation": "Ação suspensa",
+                    "approve": "Permitir uma tentativa antes de expirar"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Aprovado. Repita o pedido antes de expirar.",
+            "repeat_not_approved": "Recusado ou expirado. Verifique o resultado.",
+            "no_repeats": "Sem repetições pendentes.",
+            "options_changed": "As definições mudaram. Reabra e verifique."
         }
     },
     "selector": {
@@ -707,7 +736,7 @@
         },
         "change_config": {
             "name": "Alterar configuração",
-            "description": "Atualiza a conexão compartilhada com o provedor. Se omitir a chave, um novo endpoint poderá receber a chave salva. Use Reconfigurar para conferir o destino antes.",
+            "description": "Novo destino? Indique uma chave diferente ou confirme o endereço exato mesmo sem verificar os modelos.",
             "fields": {
                 "config_entry": {
                     "name": "Entrada de configuração",
@@ -736,6 +765,10 @@
                 "api_provider": {
                     "name": "Provedor da API",
                     "description": "Provedor da API (OpenAI ou Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Reutilizar a chave salva para",
+                    "description": "Indique apenas uma origem de confiança com protocolo e porta se necessário. Deixe em branco para uma nova chave."
                 }
             }
         },
@@ -798,6 +831,14 @@
         "retired_model": {
             "title": "Modelos descontinuados de um assistente Extended OpenAI",
             "description": "A OpenAI rejeitou **{model}** para **{assistant}** após a data prevista de desativação (**{shutdown_at}**). Para um assistente de conversa, confira Assistant → Model & provider e as substituições de modelo em Request Rules. Para um agente de tarefas de IA, escolha Reconfigurar nesse agente no Home Assistant."
+        },
+        "shared_assistant": {
+            "title": "Escolher um assistente específico",
+            "description": "{connection} tem vários assistentes. Verifique {items} e os modelos. Selecione uma entidade de conversação em vez do ID compartilhado. Verifique separadamente a preferência por comandos locais e recarregue a integração."
+        },
+        "reselect_mcp": {
+            "title": "Verificar ferramentas do servidor",
+            "description": "A identidade do servidor para {connection} mudou ou está indisponível. Verifique {items} e o servidor. Remova e selecione novamente as ferramentas de função afetadas."
         }
     }
 }

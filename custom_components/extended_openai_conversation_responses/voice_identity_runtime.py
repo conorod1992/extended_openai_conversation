@@ -22,6 +22,7 @@ from .const import (
     VOICE_POLICY_DEVICE_MAPPING,
     VOICE_POLICY_SHARED,
 )
+from .ha_permissions import verified_active
 from .request_origin import registered_satellite
 from .scope import (
     SHARED_HOUSEHOLD_SCOPE_ID,
@@ -77,7 +78,7 @@ def eligible_configured_voice_owner(user: Any) -> bool:
     """Match the editor's eligibility for configured voice owners."""
     return (
         user is not None
-        and getattr(user, "is_active", True)
+        and verified_active(user)
         and not getattr(user, "system_generated", False)
     )
 

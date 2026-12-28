@@ -57,11 +57,13 @@
                     "api_key": "Chiave API per questa destinazione",
                     "confirm": "Verifica la chiave con questo fornitore e applica la connessione",
                     "confirm_without_probe": "Applica la connessione senza verificare la chiave",
-                    "compatible_replies": "Usa risposte complete"
+                    "compatible_replies": "Usa risposte complete",
+                    "connection_headers_only": "Usa solo le intestazioni dell’account di questa connessione"
                 },
                 "data_description": {
                     "api_key": "Inserisci la chiave per la destinazione indicata sopra. La chiave precedente non verrà copiata.",
-                    "compatible_replies": "Attendi la risposta completa e includi testo vuoto nelle chiamate agli strumenti di Chat. Disattiva per consentire lo streaming sui modelli supportati."
+                    "compatible_replies": "Attendi la risposta completa e includi testo vuoto nelle chiamate agli strumenti di Chat. Disattiva per consentire lo streaming sui modelli supportati.",
+                    "connection_headers_only": "Ignora le intestazioni ereditate di organizzazione, progetto e personalizzate. Inserisci i dati desiderati e mantieni il controllo dei modelli prima di salvare."
                 }
             },
             "user": {
@@ -346,12 +348,16 @@
                 "menu_options": {
                     "test_agent": "Prova agente",
                     "manage_memory": "Gestisci ricordi",
-                    "manage_knowledge": "Gestisci conoscenze"
+                    "manage_knowledge": "Gestisci conoscenze",
+                    "repeat_protection": "Protezione dalle ripetizioni",
+                    "review_repeat": "Verifica azione ripetuta"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Esegui controlli locali e invia al massimo una breve richiesta al modello. Il fornitore potrebbe addebitarla.",
                     "manage_memory": "Apri la gestione dei ricordi dell’utente corrente.",
-                    "manage_knowledge": "Apri la gestione della raccolta di conoscenze per agente."
+                    "manage_knowledge": "Apri la gestione della raccolta di conoscenze per agente.",
+                    "repeat_protection": "Sospende per 60 secondi le azioni native ripetute con stesso utente, assistente e destinatari. Verifica il risultato. Il salvataggio ricarica la connessione.",
+                    "review_repeat": "Controlla assistente, azione, destinatari, ID utente e secondi rimasti all’apertura. L’approvazione consente un solo nuovo tentativo senza eseguire l’azione."
                 }
             },
             "test_agent": {
@@ -376,7 +382,30 @@
                 "data": {
                     "panel_path": "Percorso del pannello memoria"
                 }
+            },
+            "repeat_protection": {
+                "title": "Protezione dalle ripetizioni",
+                "description": "Sospende per 60 secondi le azioni native ripetute con stesso utente, assistente e destinatari. Verifica il risultato. Il salvataggio ricarica la connessione.",
+                "data": {
+                    "lock_unlock": "Sblocca serratura",
+                    "cover_open_cover": "Apri porta, cancello o tapparella",
+                    "script_turn_on": "Avvia script"
+                }
+            },
+            "review_repeat": {
+                "title": "Verifica azione ripetuta",
+                "description": "Controlla assistente, azione, destinatari, ID utente e secondi rimasti all’apertura. L’approvazione consente un solo nuovo tentativo senza eseguire l’azione.",
+                "data": {
+                    "operation": "Azione sospesa",
+                    "approve": "Consenti un tentativo prima della scadenza"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Approvato. Ripeti la richiesta prima della scadenza.",
+            "repeat_not_approved": "Non approvato o scaduto. Verifica il risultato.",
+            "no_repeats": "Nessuna ripetizione in attesa.",
+            "options_changed": "Impostazioni cambiate. Riapri e verifica."
         }
     },
     "selector": {
@@ -707,7 +736,7 @@
         },
         "change_config": {
             "name": "Modifica configurazione",
-            "description": "Aggiorna la connessione condivisa al fornitore. Se ometti la chiave, un nuovo endpoint può ricevere la chiave salvata. Usa Riconfigura per verificare prima la destinazione.",
+            "description": "Nuova destinazione? Fornisci una chiave diversa o conferma l’indirizzo esatto anche se salti la verifica dei modelli.",
             "fields": {
                 "config_entry": {
                     "name": "Voce di configurazione",
@@ -736,6 +765,10 @@
                 "api_provider": {
                     "name": "Fornitore API",
                     "description": "Fornitore API (OpenAI o Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Riutilizza la chiave salvata per",
+                    "description": "Inserisci solo un’origine attendibile con protocollo e porta se necessaria. Lascia vuoto per una nuova chiave."
                 }
             }
         },
@@ -798,6 +831,14 @@
         "retired_model": {
             "title": "Modelli ritirati per un assistente Extended OpenAI",
             "description": "OpenAI ha rifiutato **{model}** per **{assistant}** dopo la data di ritiro prevista (**{shutdown_at}**). Per un assistente di conversazione controlla Assistant → Model & provider e le sostituzioni del modello in Request Rules. Per un agente per attività IA scegli Riconfigura sull’agente in Home Assistant."
+        },
+        "shared_assistant": {
+            "title": "Scegli un assistente specifico",
+            "description": "{connection} ha più assistenti. Verifica {items} e i modelli. Seleziona un’entità di conversazione anziché l’ID condiviso. Controlla separatamente la priorità dei comandi locali e ricarica l’integrazione."
+        },
+        "reselect_mcp": {
+            "title": "Controlla gli strumenti del server",
+            "description": "L’identità del server per {connection} è cambiata o non è disponibile. Controlla {items} e il server. Rimuovi e seleziona di nuovo gli strumenti interessati in Strumenti funzione."
         }
     }
 }

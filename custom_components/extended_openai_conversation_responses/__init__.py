@@ -399,6 +399,9 @@ async def async_setup_entry(
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         sync_entry_model_lifecycle(hass, entry)
+        from .migration_repairs import watch_references
+
+        watch_references(hass, entry)
         await async_setup_templates(hass, entry.entry_id)
         entry.async_on_unload(entry.add_update_listener(update_listener))
         await _async_activate_global_effects(hass, entry.entry_id)
@@ -441,6 +444,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if not unloaded:
         return False
+    from .repeat_protection import forget
+
+    forget(hass, entry.entry_id)
     # Core's reset returns early for an already-empty platform, before stopping
     # its poller, and destroy then removes it from the platform registry. Retire
     # only this successfully unloaded generation, using its captured owners.
@@ -584,6 +590,9 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from .agent_deletion import async_reconcile_with_retry
 
     sync_entry_model_lifecycle(hass, entry)
+    from .migration_repairs import review_references
+
+    review_references(hass, entry)
     if is_live_subentry_update():
         # Live management writes replace subentry.data in place. Conversation,
         # AI Task and sensor runtimes already consume that live object, while each
@@ -606,8 +615,10 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Erase private agent data and stop global effects after the final removal."""
     from .agent_deletion import async_delete_entry_data
+    from .migration_repairs import clear_reviews
     from .provider_errors import forget_provider_authentication_rejection
 
+    clear_reviews(hass, entry)
     try:
         await async_delete_entry_data(hass, entry)
     finally:

@@ -1,0 +1,162 @@
+"""Report saved references needing human review without changing their targets."""
+
+from collections.abc import Mapping
+import logging
+import re
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
+
+from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+_SOURCE = "homeassistant.components.mcp.coordinator.ModelContextProtocolTool"
+
+
+def _label(value: Any) -> str:
+    return re.sub(r"[^\w .:-]", " ", str(value))[:100]
+
+
+def _references(node: Any, entry_id: str) -> bool:
+    """Visit each container once, even with repeated or cyclic YAML aliases."""
+    visited: set[int] = set()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if not isinstance(current, (list, tuple, Mapping)) or id(current) in visited:
+            continue
+        visited.add(id(current))
+        if isinstance(current, Mapping):
+            if current.get("agent_id") == entry_id:
+                return True
+            stack.extend(current.values())
+        else:
+            stack.extend(current)
+    return False
+
+
+def alias_users(hass: HomeAssistant, entry_id: str) -> list[str]:
+    """Inventory static references only. Never copy templates or action data."""
+    found: list[str] = []
+    if "assist_pipeline" in hass.config.components:
+        from homeassistant.components.assist_pipeline import async_get_pipelines
+
+        found.extend(
+            _label(p.name)
+            for p in async_get_pipelines(hass)
+            if p.conversation_engine == entry_id
+        )
+    for entity in getattr(hass.data.get("automation"), "entities", ()):
+        if _references(getattr(entity, "raw_config", None), entry_id):
+            found.append(_label(entity.entity_id))
+    return sorted(found)
+
+
+def replaced_tools(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
+    """A slug may now refer to another MCP installation. Do not query servers."""
+    affected = []
+    for child in entry.subentries.values():
+        tools = child.data.get("functions")
+        if not isinstance(tools, list):
+            continue
+        for tool in tools:
+            ref = tool.get("function") if isinstance(tool, Mapping) else None
+            if not isinstance(ref, Mapping) or ref.get("type") != "ha_llm":
+                continue
+            source, api = ref.get("source_id"), ref.get("api_id")
+            if not isinstance(api, str) or not api.startswith("mcp-"):
+                continue
+            if source == _SOURCE:
+                expected = api[4:]
+            elif isinstance(source, str) and source.startswith(_SOURCE + ":"):
+                expected = source[len(_SOURCE) + 1 :]
+            else:
+                continue
+            server = hass.config_entries.async_get_entry(expected)
+            if (
+                server is None
+                or server.domain != "mcp"
+                or server.data.get("slug", expected) != api[4:]
+            ):
+                affected.append(
+                    f"{_label(child.title)} / {_label(ref.get('tool_name'))}"
+                )
+    return sorted(set(affected))
+
+
+def clear_reviews(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    for key in ("shared_assistant", "reselect_mcp"):
+        ir.async_delete_issue(hass, DOMAIN, f"{key}_{entry.entry_id}")
+
+
+@callback
+def review_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Optional compatibility inspection must never prevent an entry loading."""
+    if not isinstance(entry, ConfigEntry):
+        return
+    for key in ("shared_assistant", "reselect_mcp"):
+        issue_id = f"{key}_{entry.entry_id}"
+        try:
+            if key == "shared_assistant":
+                if (
+                    sum(
+                        c.subentry_type == "conversation"
+                        for c in entry.subentries.values()
+                    )
+                    < 2
+                ):
+                    ir.async_delete_issue(hass, DOMAIN, issue_id)
+                    continue
+                names = alias_users(hass, entry.entry_id)
+            else:
+                names = replaced_tools(hass, entry)
+            if not names:
+                ir.async_delete_issue(hass, DOMAIN, issue_id)
+                continue
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=key,
+                translation_placeholders={
+                    "connection": _label(entry.title),
+                    "items": ", ".join(names),
+                },
+            )
+        except Exception:
+            _LOGGER.warning(
+                "Unable to check %s references. Review saved selections manually", key
+            )
+
+
+def watch_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    if not isinstance(entry, ConfigEntry):
+        return
+
+    @callback
+    def refresh(event: Any) -> None:
+        review_references(hass, entry)
+
+    from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
+
+    @callback
+    def changed(change: Any, other: ConfigEntry) -> None:
+        if other.domain == "mcp":
+            review_references(hass, entry)
+
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, changed)
+    )
+    if hass.is_running:
+        review_references(hass, entry)
+    else:
+        entry.async_on_unload(
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, refresh)
+        )
+    entry.async_on_unload(hass.bus.async_listen("automation_reloaded", refresh))

@@ -183,6 +183,7 @@ from .ha_llm_tools import (
     is_ha_tool,
     reference_key,
 )
+from .ha_permissions import verified_active
 from .ha_schema import SchemaValidator
 from .ha_tool_result_compat import (
     HAToolResultError,
@@ -4107,7 +4108,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     user = await self.hass.auth.async_get_user(
                         llm_context.context.user_id
                     )
-                    if user is None or not user.is_active:
+                    if user is None or not verified_active(user):
                         raise HomeAssistantError("HA tool caller is no longer active")
                 # Recheck after discovery/auth awaits, immediately before dispatch.
                 from .function_tool_resolution import (

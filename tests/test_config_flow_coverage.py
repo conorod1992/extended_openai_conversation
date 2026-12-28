@@ -86,7 +86,7 @@ async def test_options_flow_covers_menu_guidance_and_agent_test() -> None:
     assert menu["menu_options"] == [
         "test_agent",
         "manage_memory",
-        "manage_knowledge",
+        "manage_knowledge", "repeat_protection", "review_repeat",
     ]
 
     for method, step_id, default in (
@@ -778,3 +778,15 @@ def test_ai_task_reconfigure_fields_preserve_required_and_unset_values():
     assert not empty.description
     assert model.description == {"suggested_value": "demo"}
     assert vol.Schema(fields)({"name": "task"}) == {"name": "task"}
+
+
+async def test_repeat_form_rejects_stale_options_and_missing_assistants(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import repeat_protection as rp
+    entry = SimpleNamespace(entry_id="entry", options={"unrelated": True}, subentries={})
+    flow = SimpleNamespace(config_entry=entry, hass=SimpleNamespace(data={}),
+        async_show_form=MagicMock(), async_abort=MagicMock(side_effect=lambda **kw:kw["reason"]))
+    await ExtendedOpenAIOptionsFlow.async_step_repeat_protection(flow)
+    entry.options["unrelated"] = False
+    assert await ExtendedOpenAIOptionsFlow.async_step_repeat_protection(flow,{}) == "options_changed"
+    monkeypatch.setattr(rp, "pending", lambda *args:[SimpleNamespace(agent="deleted")])
+    assert await ExtendedOpenAIOptionsFlow.async_step_review_repeat(flow) == "no_repeats"

@@ -6,6 +6,8 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
+from functools import lru_cache
+from logging import getLogger
 from typing import Any, cast
 
 from homeassistant.auth import (
@@ -21,6 +23,21 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
 from .exceptions import EntityNotExposed
+
+
+@lru_cache(maxsize=1)
+def _warn_status() -> None:
+    getLogger(__name__).warning(
+        "Home Assistant did not provide a boolean account status. User access is blocked. Check the Core version and update Extended OpenAI before retrying"
+    )
+
+
+def verified_active(user: User) -> bool:
+    status = getattr(user, "is_active", None)
+    if type(status) is not bool:
+        _warn_status()
+        return False
+    return status
 
 
 class ActionAuthorizationError(HomeAssistantError):
@@ -99,7 +116,7 @@ async def async_local_entity_reads_allowed(
     user = await hass.auth.async_get_user(context.user_id)
     return bool(
         user is not None
-        and user.is_active
+        and verified_active(user)
         and user.permissions.access_all_entities(POLICY_READ)
     )
 
@@ -160,7 +177,7 @@ def filter_entities_for_active_user(
         return entities
 
     user = cached_ha_user(hass, user_id)
-    if user is None or not getattr(user, "is_active", True):
+    if user is None or not verified_active(user):
         return []
 
     entity_ids = [
@@ -191,7 +208,7 @@ def entity_access_error(
         user = cached_ha_user(hass, context.user_id)
         if (
             user is None
-            or not getattr(user, "is_active", True)
+            or not verified_active(user)
             or any(
                 not user.permissions.check_entity(entity_id, POLICY_READ)
                 for entity_id in ids
@@ -230,7 +247,7 @@ def require_user_control_permission(
     user: User | None, entity_ids: Iterable[str]
 ) -> None:
     """Apply the same control check at lookup and at synchronous submission."""
-    if user is None or not getattr(user, "is_active", True):
+    if user is None or not verified_active(user):
         raise ActionAuthorizationError("Home Assistant user is unavailable or inactive")
 
     targets = sorted(set(entity_ids))

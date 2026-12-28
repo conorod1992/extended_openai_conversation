@@ -12,6 +12,7 @@ from .const import (
     CONF_SHORTCUT_CREATION_MODE,
     CONF_SHORTCUT_CREATORS,
 )
+from .ha_permissions import verified_active
 
 if TYPE_CHECKING:
     from .guest_mode import GuestCapabilityPolicy
@@ -86,7 +87,7 @@ def shortcut_policy_allows(
     if (
         user is None
         or user.id != context.user_id
-        or not user.is_active
+        or not verified_active(user)
         or user.system_generated
     ):
         return False

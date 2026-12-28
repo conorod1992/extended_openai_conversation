@@ -228,6 +228,6 @@ async def test_provider_change_rejects_incompatible_child(hass, monkeypatch, kin
         HomeAssistantError, match="incompatible with agent Search agent"
     ):
         await handlers["change_config"](
-            _call({"config_entry": "entry", "base_url": "https://custom.example/v1"})
+            _call({"config_entry": "entry", "reuse_saved_key_for": "https://custom.example", "base_url": "https://custom.example/v1"})
         )
     hass.config_entries.async_update_entry.assert_not_called()

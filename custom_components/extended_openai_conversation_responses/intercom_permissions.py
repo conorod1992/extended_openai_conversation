@@ -9,6 +9,8 @@ from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
+from .ha_permissions import verified_active
+
 NO_BROADCAST_TARGETS = (
     "No matching announcement-capable Assist satellites found, or the caller "
     "does not have permission to read and control all Broadcast destinations"
@@ -22,7 +24,7 @@ async def async_broadcast_user(
     if context is None or not context.user_id:
         return None
     user = await hass.auth.async_get_user(context.user_id)
-    if user is None or not getattr(user, "is_active", True):
+    if user is None or not verified_active(user):
         raise HomeAssistantError("Home Assistant user is unavailable or inactive")
     return user
 

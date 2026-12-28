@@ -54,6 +54,7 @@ from .ha_permissions import (
     get_active_ha_context,
     require_active_ha_context,
     require_user_control_permission,
+    verified_active,
 )
 from .ha_tool_result_compat import tool_result_has_execution_error
 from .helpers import get_exposed_entities
@@ -133,7 +134,7 @@ async def _async_origin_is_active(
     if user_id is None:
         return True
     user = await hass.auth.async_get_user(user_id)
-    if user is None or user.is_active is not True:
+    if user is None or not verified_active(user):
         return False
     if control_targets is not None:
         require_user_control_permission(user, control_targets)

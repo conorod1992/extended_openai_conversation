@@ -161,7 +161,7 @@ async def test_provider_switch_validates_children_before_publishing(
     authenticate = AsyncMock()
     monkeypatch.setattr(services, "get_authenticated_client", authenticate)
     handlers = await _handlers(hass)
-    call = _call({"config_entry": "entry", "base_url": "https://custom.example/v1"})
+    call = _call({"config_entry": "entry", "reuse_saved_key_for": "https://custom.example", "base_url": "https://custom.example/v1"})
     if search:
         with pytest.raises(HomeAssistantError, match="incompatible with agent"):
             await handlers["change_config"](call)

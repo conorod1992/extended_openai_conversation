@@ -58,6 +58,7 @@ from .const import (
     SERVICE_RELOAD_SKILLS,
 )
 from .guest_mode import async_get_guest_mode
+from .ha_permissions import verified_active
 from .ha_schema import schema_for_ha
 from .helpers import (
     api_provider_from_data,
@@ -124,6 +125,7 @@ QUERY_IMAGE_SCHEMA = vol.Schema(
 
 CHANGE_CONFIG_SCHEMA = vol.Schema(
     {
+        vol.Optional("reuse_saved_key_for"): str,
         vol.Required("config_entry"): selector.ConfigEntrySelector(
             {
                 "integration": DOMAIN,
@@ -344,7 +346,7 @@ async def _async_require_service_admin(hass: HomeAssistant, call: ServiceCall) -
     if user_id is None:
         return
     user = await hass.auth.async_get_user(user_id)
-    if user is None or not user.is_admin:
+    if user is None or not verified_active(user) or not user.is_admin:
         raise HomeAssistantError("Administrator permission is required")
 
 
@@ -356,7 +358,7 @@ async def _async_personal_memory_owner(hass: HomeAssistant, call: ServiceCall) -
 
         if valid_voice_user_id(user_id):
             user = await hass.auth.async_get_user(user_id)
-            if user is not None and user.is_active and not user.system_generated:
+            if user is not None and verified_active(user) and not user.system_generated:
                 return user_id
     raise HomeAssistantError("Memory actions require an active Home Assistant user")
 
@@ -537,7 +539,15 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         new_data.update(updates)
         if CONF_API_PROVIDER in updates:
             save_explicit_apim_provider(new_data)
+        from .connection_review import review_change
         from .provider_credentials import ProviderChange
+
+        review_change(
+            dict(entry.data),
+            new_data,
+            call.data.get("reuse_saved_key_for"),
+            organization_supplied=CONF_ORGANIZATION in updates,
+        )
 
         _LOGGER.debug(
             "Updating config entry %s fields: %s",

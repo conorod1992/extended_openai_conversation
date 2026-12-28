@@ -109,6 +109,9 @@ for (const theme of ["light", "dark"]) {
     await expect(handoff).toHaveAccessibleDescription(/Leave off for a local reply/);
     await handoff.press("Space");
     await expect(handoff).toBeFocused();
+    await expect(handoff).toHaveAccessibleDescription(/Answer only/);
+    await expect(tools).toHaveValue("skip");
+    await tools.selectOption("default");
     await expect(handoff).toHaveAccessibleDescription(/could repeat a local action.*Skip under Function Tools/);
     await expect(tools).toHaveValue("default");
     await tools.selectOption("skip");
@@ -130,6 +133,12 @@ for (const theme of ["light", "dark"]) {
     expect(await panel.locator("#rule-dialog").evaluate(element =>
       [element, element.querySelector("#rule-form"), element.querySelector("#rule-handoff-help").parentElement]
         .every(node => node.scrollWidth <= node.clientWidth + 1))).toBe(true);
+    await panel.locator("#rule-save").click();
+    await expect(panel.locator("#rule-dialog")).toHaveJSProperty("open", false);
+    await card.locator(".rule-edit").click();
+    await expect(handoff).toBeChecked();
+    await expect(tools).toHaveValue("default");
+    await expect(handoff).toHaveAccessibleDescription(/could repeat a local action/);
     await expectHarnessClean(page, errors);
   });
 }

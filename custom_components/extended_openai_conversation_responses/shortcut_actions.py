@@ -19,7 +19,7 @@ from .guest_mode import (
     GuestModeDenied,
     guest_arguments_allowed_runtime,
 )
-from .ha_permissions import cached_ha_user
+from .ha_permissions import cached_ha_user, verified_active
 from .native_action_plan import (
     PreparedNativePlan,
     async_authorize_prepared_action,
@@ -201,7 +201,7 @@ async def async_run_shortcut(
                 user = cached_ha_user(hass, context.user_id)
                 if (
                     user is None
-                    or not user.is_active
+                    or not verified_active(user)
                     or any(
                         not user.permissions.check_entity(entity_id, POLICY_CONTROL)
                         for entity_id in ids

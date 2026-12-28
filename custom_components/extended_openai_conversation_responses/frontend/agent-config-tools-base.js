@@ -171,9 +171,11 @@ function showTimingUpgrade(panel, tool) {
 }
 
 function automationNotice(tool) {
-  return tool?.function?.type === "native" && tool.function.name === "add_automation"
-    ? "Admins can write to automations.yaml. Avoid editing it elsewhere at the same time."
-    : "";
+  const f = tool?.function;
+  if (f?.type !== "native" || f.name !== "add_automation") return "";
+  if (f.automation_mode === "propose") return "Review YAML only. Nothing is saved.";
+  if (f.automation_mode === "managed") return "Include eoai_automations.yaml in configuration.yaml first. Only EOAI should edit it.";
+  return "Admins can write to automations.yaml. Avoid editing it elsewhere at the same time.";
 }
 
 function functionToolCard(panel, tool, allTools) {

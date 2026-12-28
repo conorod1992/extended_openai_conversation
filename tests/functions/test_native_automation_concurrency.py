@@ -839,3 +839,46 @@ def test_automation_staging_failure_leaves_the_original_alone(tmp_path, monkeypa
         _append_automation_atomic(path, {"id": "test", "alias": "Example"})
     assert path.read_bytes() == original
     assert {item.name for item in tmp_path.iterdir() if item.is_file()} == {path.name}
+
+
+async def test_proposal_and_dedicated_automation_file(hass, tmp_path, monkeypatch):
+    await _disable_automation_validation(monkeypatch)
+    hass.config.config_dir = str(tmp_path)
+    shared = tmp_path / "automations.yaml"
+    shared.write_text("# external\n[]", encoding="utf-8")
+    managed = tmp_path / "eoai_automations.yaml"
+    raw = "alias: Review me\ntriggers: []\nactions: []\n"
+    tool = NativeFunction()
+
+    async def apply(mode):
+        return await tool.add_automation(
+            hass, {"automation_mode": mode}, {"automation_config": raw}, None, []
+        )
+
+    assert raw in await apply("propose")
+    hass.services.async_call.assert_not_called()
+    assert not managed.exists()
+    with pytest.raises(HomeAssistantError, match="separate file"):
+        await apply("managed")
+    _symlink(managed, shared)
+    with pytest.raises(HomeAssistantError, match="separate file"):
+        await apply("managed")
+    managed.unlink()
+    managed.write_text("[]", encoding="utf-8")
+    hass.data[native.automation.DOMAIN] = SimpleNamespace(entities=[])
+    with pytest.raises(HomeAssistantError, match="eoai_automations.yaml"):
+        await apply("managed")
+    assert managed.read_text() == "[]"
+
+    async def reload(*args, **kwargs):
+        saved = yaml.safe_load(managed.read_text())
+        hass.data[native.automation.DOMAIN].entities = [
+            SimpleNamespace(unique_id=item["id"]) for item in saved
+        ]
+
+    hass.services.async_call = AsyncMock(side_effect=reload)
+    assert await apply("managed") == "Success"
+    assert yaml.safe_load(managed.read_text())[0]["alias"] == "Review me"
+    assert shared.read_text() == "# external\n[]"
+    with pytest.raises(HomeAssistantError, match="valid automation file mode"):
+        await apply("unknown")

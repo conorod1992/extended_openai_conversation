@@ -110,3 +110,33 @@ def test_quiet_publication_waits_for_registry_storage(hass, monkeypatch):
     monkeypatch.setattr(er, "async_get", lambda _: registry)
     manager._publish_state(None)
     hass.states.async_set.assert_not_called()
+
+
+def test_migration_review_targets_static_aliases_and_server_identity(monkeypatch):
+    from homeassistant.components import assist_pipeline
+    from homeassistant.config_entries import ConfigEntry
+    from custom_components.extended_openai_conversation_responses import migration_repairs as mr
+
+    ref = {"type":"ha_llm", "api_id":"mcp-kitchen", "source_id":mr._SOURCE + ":old", "tool_name":"lights"}
+    child = SimpleNamespace(title="Kitchen", subentry_type="conversation", data={"functions":[{"function":ref}]})
+    entry = Mock(spec=ConfigEntry, entry_id="shared", title="House", subentries={"a":child,"b":child})
+    automation = SimpleNamespace(entity_id="automation.notify",raw_config={"actions":[{"data":{"agent_id":"shared","text":"private"}}]})
+    hass = SimpleNamespace(config=SimpleNamespace(components={"assist_pipeline"}), data={"automation":SimpleNamespace(entities=[automation])},
+        config_entries=SimpleNamespace(async_get_entry=lambda key:None))
+    pipelines = [SimpleNamespace(name="Hall",conversation_engine="shared"), SimpleNamespace(name="Other",conversation_engine="conversation.example")]
+    monkeypatch.setattr(assist_pipeline,"async_get_pipelines",lambda hass:pipelines)
+    issues = {}
+    monkeypatch.setattr(mr.ir, "async_create_issue", lambda h,d,key,**kwargs:issues.update({key:kwargs["translation_placeholders"]}))
+    monkeypatch.setattr(mr.ir, "async_delete_issue", lambda h,d,key:issues.pop(key,None))
+    mr.review_references(hass,entry)
+    assert issues["shared_assistant_shared"]["items"] == "Hall, automation.notify"
+    assert issues["reselect_mcp_shared"]["items"] == "Kitchen / lights"
+    assert "private" not in repr(issues)
+    cyclic = {}
+    cyclic["alias"] = cyclic
+    assert not mr._references(cyclic, "shared")
+    pipelines.clear()
+    automation.raw_config = {"agent_id":"conversation.kitchen"}
+    hass.config_entries.async_get_entry = lambda key:SimpleNamespace(domain="mcp",data={"slug":"kitchen"})
+    mr.review_references(hass,entry)
+    assert issues == {}

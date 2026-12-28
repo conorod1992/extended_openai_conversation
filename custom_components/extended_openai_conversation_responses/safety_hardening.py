@@ -11,7 +11,7 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 import homeassistant.util.dt as dt_util
 
-from .ha_permissions import get_active_ha_context
+from .ha_permissions import get_active_ha_context, verified_active
 from .record_timestamps import parse_datetime
 from .resource_limits import MAX_NATIVE_SERVICE_ACTIONS
 
@@ -57,7 +57,7 @@ async def async_require_authenticated_admin(
     user = await hass.auth.async_get_user(user_id)
     if (
         user is None
-        or getattr(user, "is_active", True) is not True
+        or not verified_active(user)
         or getattr(user, "is_admin", False) is not True
     ):
         raise HomeAssistantError(

@@ -303,6 +303,7 @@ test("Request Rule editor round-trips local and routing forms through reopen and
   await setHaSelector(panel.locator("#rule-condition-host ha-selector"), conditions);
   await panel.locator("#rule-advanced summary").click();
   await panel.locator("#rule-local-continue-to-ai").check();
+  await expect(panel.locator("#rule-skip-function_tools")).toHaveValue("skip");
   await panel.locator("#rule-matching-behavior").selectOption("custom");
   await panel.locator("#rule-word-forms").uncheck();
   await panel.locator("#rule-wording").uncheck();

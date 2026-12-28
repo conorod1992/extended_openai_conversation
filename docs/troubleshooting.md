@@ -300,3 +300,45 @@ When reporting an issue, include the smallest relevant log excerpt and redact cr
 | Speech regex worker or replacement failure | Use **Preview spoken text** in **Assistant → Spoken response**. If a custom replacement fails, speech uses the text from before custom replacements. |
 | Store needs repair or restore recovery is pending | Preserve the files and consult [Backup & Restore](features/backup-restore.md). Restart Home Assistant if the warning says it can resume a saved transaction. |
 | Scheduled Action abandoned | Check the assistant, Function Tool and due time in the warning before rescheduling. |
+
+## A shared connection or tool needs review
+
+Check **Settings → System → Repairs**. If multiple assistants share a connection,
+an old connection ID can route to whichever assistant registered last. In each
+listed Assist pipeline or automation, select the intended `conversation.*`
+entity. Check templated IDs, scripts and external callers yourself. EOAI checks
+loaded pipelines and literal `agent_id` fields in loaded automations. It does
+not rewrite them. Review **Prefer handling commands locally** separately.
+Home Assistant may execute matching commands before a read-only assistant
+receives the request. Reload the integration to recheck the selections.
+
+If a selected MCP server was removed or replaced, verify the server and its
+permissions. For each affected assistant open **Function Tools**, remove the
+old selection and select the intended tool again. Reusing the application
+name does not transfer a grant to a different installation.
+
+If Home Assistant cannot confirm that a user account is active, EOAI blocks
+the affected user access. Check the account and Home Assistant version, then
+update the integration and retry. A system request has separate permissions.
+
+## A repeated action was held
+
+Under **Settings → Devices & services → Extended OpenAI Conversation
+(Responses) → Configure → Repeat protection**, enable the actions to guard on
+this connection. Saving reloads the connection. The choices apply to live
+native service tools calling `lock.unlock`, `cover.open_cover` and
+`script.turn_on`. They require a signed-in caller and specific targets.
+Protection is off by default.
+
+For 60 seconds from dispatch, another matching operation for the same caller,
+assistant and target set is held, even in a new conversation. Check the actual
+result before retrying. For a request with just entity targets an administrator
+can open **Configure → Review repeated action**, check the assistant, caller,
+targets and time remaining, and allow one matching retry. Approval does not run
+anything. The caller must retry before the original window ends. Permissions
+still apply. If additional arguments are present, wait for the window to end.
+
+Records are temporary and cleared on unload. This cannot identify the person
+speaking through a shared device. It does not cover local Home Assistant
+handling, separate script services, scheduled jobs, overlapping groups or
+other tools that can perform the same physical action.

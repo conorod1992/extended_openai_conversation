@@ -57,11 +57,13 @@
                     "api_key": "Klucz API dla tego adresu",
                     "confirm": "Sprawdź klucz u tego dostawcy i zastosuj połączenie",
                     "confirm_without_probe": "Zastosuj połączenie bez sprawdzania klucza",
-                    "compatible_replies": "Używaj pełnych odpowiedzi"
+                    "compatible_replies": "Używaj pełnych odpowiedzi",
+                    "connection_headers_only": "Użyj tylko nagłówków konta tego połączenia"
                 },
                 "data_description": {
                     "api_key": "Podaj klucz dla powyższego adresu. Poprzedni klucz nie zostanie skopiowany.",
-                    "compatible_replies": "Czekaj na pełną odpowiedź i dołączaj pusty tekst do wywołań narzędzi Chat. Wyłącz, aby zezwolić na przesyłanie strumieniowe w obsługiwanych modelach."
+                    "compatible_replies": "Czekaj na pełną odpowiedź i dołączaj pusty tekst do wywołań narzędzi Chat. Wyłącz, aby zezwolić na przesyłanie strumieniowe w obsługiwanych modelach.",
+                    "connection_headers_only": "Pomija odziedziczone nagłówki organizacji, projektu i własne. Wpisz ustawienia i pozostaw sprawdzanie modeli włączone przed zapisem."
                 }
             },
             "user": {
@@ -346,12 +348,16 @@
                 "menu_options": {
                     "test_agent": "Przetestuj agenta",
                     "manage_memory": "Zarządzaj wspomnieniami",
-                    "manage_knowledge": "Zarządzaj wiedzą"
+                    "manage_knowledge": "Zarządzaj wiedzą",
+                    "repeat_protection": "Ochrona przed powtórzeniami",
+                    "review_repeat": "Sprawdź powtórzoną akcję"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Wykonaj testy lokalne i wyślij najwyżej jedno krótkie żądanie do modelu. Dostawca może naliczyć opłatę.",
                     "manage_memory": "Otwórz panel zarządzania pamięcią bieżącego użytkownika.",
-                    "manage_knowledge": "Otwórz panel biblioteki wiedzy danego agenta."
+                    "manage_knowledge": "Otwórz panel biblioteki wiedzy danego agenta.",
+                    "repeat_protection": "Wstrzymuje powtórzenie natywnej akcji przez 60 sekund dla tego samego użytkownika, asystenta i celów. Sprawdź wynik. Zapis przeładuje połączenie.",
+                    "review_repeat": "Sprawdź asystenta, akcję, cele, ID użytkownika i sekundy pozostałe przy otwarciu. Zgoda pozwala na jedną próbę bez uruchamiania akcji."
                 }
             },
             "test_agent": {
@@ -376,7 +382,30 @@
                 "data": {
                     "panel_path": "Ścieżka do panelu pamięci"
                 }
+            },
+            "repeat_protection": {
+                "title": "Ochrona przed powtórzeniami",
+                "description": "Wstrzymuje powtórzenie natywnej akcji przez 60 sekund dla tego samego użytkownika, asystenta i celów. Sprawdź wynik. Zapis przeładuje połączenie.",
+                "data": {
+                    "lock_unlock": "Odblokuj zamek",
+                    "cover_open_cover": "Otwórz drzwi, bramę lub roletę",
+                    "script_turn_on": "Uruchom skrypt"
+                }
+            },
+            "review_repeat": {
+                "title": "Sprawdź powtórzoną akcję",
+                "description": "Sprawdź asystenta, akcję, cele, ID użytkownika i sekundy pozostałe przy otwarciu. Zgoda pozwala na jedną próbę bez uruchamiania akcji.",
+                "data": {
+                    "operation": "Wstrzymana akcja",
+                    "approve": "Zezwól na jedną próbę przed upływem czasu"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Zatwierdzono. Powtórz przed upływem czasu.",
+            "repeat_not_approved": "Brak zgody lub minął czas. Sprawdź wynik.",
+            "no_repeats": "Brak oczekujących powtórzeń.",
+            "options_changed": "Ustawienia zmienione. Otwórz ponownie i sprawdź."
         }
     },
     "selector": {
@@ -707,7 +736,7 @@
         },
         "change_config": {
             "name": "Zmień konfigurację",
-            "description": "Aktualizuje wspólne połączenie z dostawcą. Jeśli pominiesz klucz, nowy punkt końcowy może otrzymać zapisany klucz. Użyj ponownej konfiguracji, aby najpierw sprawdzić adres docelowy.",
+            "description": "Nowy adres? Podaj inny klucz lub potwierdź dokładny adres, nawet gdy pomijasz sprawdzanie modeli.",
             "fields": {
                 "config_entry": {
                     "name": "Wpis konfiguracji",
@@ -736,6 +765,10 @@
                 "api_provider": {
                     "name": "Dostawca API",
                     "description": "Dostawca API (OpenAI lub Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Użyj zapisanego klucza dla",
+                    "description": "Wprowadź tylko zaufany adres z protokołem i ewentualnym portem. Pozostaw puste dla nowego klucza."
                 }
             }
         },
@@ -798,6 +831,14 @@
         "retired_model": {
             "title": "Wycofane modele asystenta Extended OpenAI",
             "description": "OpenAI odrzuciło **{model}** dla **{assistant}** po planowanej dacie wyłączenia (**{shutdown_at}**). Dla asystenta rozmowy sprawdź Assistant → Model & provider oraz nadpisania modelu w Request Rules. Dla agenta zadań AI wybierz jego ponowną konfigurację w Home Assistant."
+        },
+        "shared_assistant": {
+            "title": "Wybierz konkretnego asystenta",
+            "description": "Połączenie {connection} ma wielu asystentów. Sprawdź {items} i szablony. Wybierz encję rozmowy zamiast wspólnego ID. Osobno sprawdź pierwszeństwo lokalnej obsługi poleceń i przeładuj integrację."
+        },
+        "reselect_mcp": {
+            "title": "Sprawdź narzędzia serwera",
+            "description": "Tożsamość serwera dla {connection} zmieniła się lub jest niedostępna. Sprawdź {items} i serwer. Usuń i ponownie wybierz odpowiednie narzędzia funkcji."
         }
     }
 }

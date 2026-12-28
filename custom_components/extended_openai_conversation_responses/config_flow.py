@@ -241,7 +241,96 @@ class ExtendedOpenAIOptionsFlow(OptionsFlow):
         """Show integration-owned management actions."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["test_agent", "manage_memory", "manage_knowledge"],
+            menu_options=[
+                "test_agent",
+                "manage_memory",
+                "manage_knowledge",
+                "repeat_protection",
+                "review_repeat",
+            ],
+        )
+
+    _repeat_snapshot: dict[str, Any]
+    _repeat_choices: set[str]
+
+    async def async_step_repeat_protection(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Only change the selected actions on this connection."""
+        from .repeat_protection import CHOICES
+
+        entry = self.config_entry
+        if user_input is not None:
+            if dict(entry.options) != self._repeat_snapshot:
+                return self.async_abort(reason="options_changed")
+            return self.async_create_entry(
+                title="",
+                data={
+                    **entry.options,
+                    **{
+                        key: user_input[key]
+                        for key in (name.replace(".", "_") for name in CHOICES)
+                    },
+                },
+            )
+        self._repeat_snapshot = dict(entry.options)
+        return self.async_show_form(
+            step_id="repeat_protection",
+            data_schema=schema_for_ha(
+                vol.Schema(
+                    {
+                        vol.Required(
+                            key, default=entry.options.get(key) is True
+                        ): BooleanSelector()
+                        for key in (name.replace(".", "_") for name in CHOICES)
+                    }
+                )
+            ),
+        )
+
+    async def async_step_review_repeat(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """An approval cannot itself execute the held action."""
+        import asyncio
+
+        from .repeat_protection import approve, pending
+
+        entry = self.config_entry
+        if user_input is not None:
+            token = user_input["operation"]
+            if (
+                user_input["approve"]
+                and token in self._repeat_choices
+                and approve(self.hass, entry.entry_id, token)
+            ):
+                return self.async_abort(reason="repeat_approved")
+            return self.async_abort(reason="repeat_not_approved")
+        choices: list[SelectOptionDict] = []
+        now = asyncio.get_running_loop().time()
+        for item in pending(self.hass, entry.entry_id):
+            child = entry.subentries.get(item.agent)
+            if child is None:
+                continue
+            label = f"{child.title} ({item.agent}) · {item.operation} · {', '.join(item.targets)} · {item.caller} · {max(0, int(item.expires - now))} s"
+            choices.append(SelectOptionDict(value=item.token, label=label))
+        if not choices:
+            return self.async_abort(reason="no_repeats")
+        self._repeat_choices = {choice["value"] for choice in choices}
+        return self.async_show_form(
+            step_id="review_repeat",
+            data_schema=schema_for_ha(
+                vol.Schema(
+                    {
+                        vol.Required("operation"): SelectSelector(
+                            SelectSelectorConfig(
+                                options=choices, mode=SelectSelectorMode.DROPDOWN
+                            )
+                        ),
+                        vol.Required("approve", default=False): BooleanSelector(),
+                    }
+                )
+            ),
         )
 
     async def async_step_manage_memory(
@@ -975,6 +1064,10 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 user_id = self.context.get("user_id")
                 try:
+                    if user_input.get(CONF_CONNECTION_HEADERS_ONLY):
+                        self._connection[CONF_CONNECTION_HEADERS_ONLY] = True
+                    elif not change.original.get(CONF_CONNECTION_HEADERS_ONLY):
+                        self._connection.pop(CONF_CONNECTION_HEADERS_ONLY, None)
                     if compatible and user_input.get(CONF_COMPATIBLE_REPLIES):
                         self._connection[CONF_COMPATIBLE_REPLIES] = True
                     else:
@@ -1015,6 +1108,17 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Optional(
                     CONF_COMPATIBLE_REPLIES,
                     default=change.original.get(CONF_COMPATIBLE_REPLIES, False),
+                )
+            ] = BooleanSelector()
+        if not change.original.get(CONF_CONNECTION_HEADERS_ONLY):
+            from .connection_review import new_destination
+
+            fields[
+                vol.Optional(
+                    CONF_CONNECTION_HEADERS_ONLY,
+                    default=new_destination(
+                        change.original, self._connection[CONF_BASE_URL]
+                    ),
                 )
             ] = BooleanSelector()
         fields[vol.Required(confirm, default=False)] = BooleanSelector()

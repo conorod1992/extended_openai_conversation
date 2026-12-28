@@ -847,7 +847,7 @@ async def test_trusted_services_update_and_disable_target_agent(
         "custom_components.extended_openai_conversation_responses.services.async_get_guest_mode",
         get_manager,
     )
-    hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True, is_active=True)
     await async_setup_services(hass, {})
     handlers = {
         call.args[1]: call.args[2]

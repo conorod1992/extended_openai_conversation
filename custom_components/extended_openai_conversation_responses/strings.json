@@ -25,11 +25,13 @@
           "api_key": "API key for this destination",
           "confirm": "Check the key with this provider and apply the connection",
           "confirm_without_probe": "Apply this connection without testing the key",
-          "compatible_replies": "Use complete replies"
+          "compatible_replies": "Use complete replies",
+          "connection_headers_only": "Use only this connection’s account headers"
         },
         "data_description": {
           "api_key": "Enter the key for the destination above. The previous key will not be copied.",
-          "compatible_replies": "Wait for a full reply and include empty text with Chat tool calls. Turn off to allow streaming on supported models."
+          "compatible_replies": "Wait for a full reply and include empty text with Chat tool calls. Turn off to allow streaming on supported models.",
+          "connection_headers_only": "Turn on to ignore inherited organisation, project and custom headers. Enter the intended settings and keep the model check on to test before saving."
         }
       },
       "user": {
@@ -346,12 +348,16 @@
         "menu_options": {
           "test_agent": "Test agent",
           "manage_memory": "Manage memories",
-          "manage_knowledge": "Manage knowledge"
+          "manage_knowledge": "Manage knowledge",
+          "repeat_protection": "Repeat protection",
+          "review_repeat": "Review repeated action"
         },
         "menu_option_descriptions": {
           "test_agent": "Run local checks and send up to one short model request. The provider may charge for it.",
           "manage_memory": "Open the user-scoped memory management panel.",
-          "manage_knowledge": "Open the per-agent Knowledge Library management panel."
+          "manage_knowledge": "Open the per-agent Knowledge Library management panel.",
+          "repeat_protection": "Hold a repeated native action for 60 seconds for the same caller, assistant and targets. Check the result before retrying. Saving reloads this connection.",
+          "review_repeat": "Check the assistant, action, targets, caller ID and seconds remaining when opened. Approval allows one matching retry and does not run the action."
         }
       },
       "test_agent": {
@@ -376,7 +382,30 @@
         "data": {
           "panel_path": "Memory panel path"
         }
+      },
+      "repeat_protection": {
+        "title": "Repeat protection",
+        "description": "Hold a repeated native action for 60 seconds for the same caller, assistant and targets. Check the result before retrying. Saving reloads this connection.",
+        "data": {
+          "lock_unlock": "Unlock a lock",
+          "cover_open_cover": "Open a door, gate or cover",
+          "script_turn_on": "Start a script"
+        }
+      },
+      "review_repeat": {
+        "title": "Review repeated action",
+        "description": "Check the assistant, action, targets, caller ID and seconds remaining when opened. Approval allows one matching retry and does not run the action.",
+        "data": {
+          "operation": "Held action",
+          "approve": "Allow one retry before expiry"
+        }
       }
+    },
+    "abort": {
+      "repeat_approved": "Approved. Retry the same request before it expires.",
+      "repeat_not_approved": "Not approved or expired. Check the result before retrying.",
+      "no_repeats": "No repeats awaiting approval.",
+      "options_changed": "Settings changed. Reopen and review them."
     }
   },
   "selector": {
@@ -707,7 +736,7 @@
     },
     "change_config": {
       "name": "Change configuration",
-      "description": "Updates this shared provider connection. A new endpoint can receive the saved key if you omit it. Use Reconfigure to review the destination first.",
+      "description": "New destination? Provide a different key or confirm the exact address below. This applies even when skipping the model check.",
       "fields": {
         "config_entry": {
           "name": "Config Entry",
@@ -736,6 +765,10 @@
         "api_provider": {
           "name": "API Provider",
           "description": "The API provider. (OpenAI or Azure)"
+        },
+        "reuse_saved_key_for": {
+          "name": "Reuse saved key for",
+          "description": "Enter only a trusted origin, including protocol and non-default port. Leave blank for a replacement key."
         }
       }
     },
@@ -798,6 +831,14 @@
     "retired_model": {
       "title": "Retired model choices for an Extended OpenAI assistant",
       "description": "OpenAI rejected **{model}** for **{assistant}** after the scheduled shutdown date (**{shutdown_at}**). For a conversation assistant, check Assistant → Model & provider and model overrides in Request Rules. For an AI Task agent, choose Reconfigure on that agent in Home Assistant."
+    },
+    "shared_assistant": {
+      "title": "Choose a specific assistant",
+      "description": "{connection} has several assistants. Check {items} and any templates. Select a conversation entity instead of the shared ID. Review Prefer handling commands locally separately. Reload the integration to check again."
+    },
+    "reselect_mcp": {
+      "title": "Review server tools",
+      "description": "The saved server identity for {connection} is unavailable or changed. In Function Tools remove the old selections and select the intended tools again after verifying the server. Check {items}."
     }
   }
 }

@@ -892,7 +892,7 @@ async def test_options_flow_management_and_agent_test_round_trip(
         assert set(result["menu_options"]) == {
             "test_agent",
             "manage_memory",
-            "manage_knowledge",
+            "repeat_protection", "review_repeat", "manage_knowledge",
         }
 
         result = await hass.config_entries.options.async_configure(
@@ -1198,3 +1198,54 @@ async def test_ai_task_native_forms_protect_overlapping_edits(
             assert CONF_TEMPERATURE not in body
     finally:
         await _unload_entry(hass, entry)
+
+
+@pytest.mark.asyncio
+async def test_repeat_settings_and_single_use_review(hass):
+    from homeassistant.exceptions import HomeAssistantError
+    from custom_components.extended_openai_conversation_responses import repeat_protection as rp
+
+    entry = _make_entry()
+    await _setup_entry(hass, entry)
+    options = hass.config_entries.options
+
+    async def open_step(step):
+        form = await options.async_init(entry.entry_id)
+        return await options.async_configure(form["flow_id"], {"next_step_id":step})
+
+    try:
+        assert (await open_step("review_repeat"))["reason"] == "no_repeats"
+        form = await open_step("repeat_protection")
+        result = await options.async_configure(form["flow_id"], {
+            "lock_unlock":True, "cover_open_cover":False, "script_turn_on":False,
+        })
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await _settle_entry(hass, entry)
+        assert entry.options["lock_unlock"] is True
+        child = entry.subentries[_subentry_id(entry, "conversation")]
+        entity = SimpleNamespace(entry=entry, subentry=child, hass=hass)
+        effect = {"domain":"lock","service":"unlock","data":{"entity_id":["lock.front"]},"user_id":"user-one"}
+        rp.check_repeat(entity, effect, "A")
+        rp.check_repeat(entity, {**effect,"user_id":"user-two"}, "B")
+        with pytest.raises(HomeAssistantError, match="Repeat held"):
+            rp.check_repeat(entity, effect, "A")
+        form = await open_step("review_repeat")
+        token = rp.pending(hass,entry.entry_id)[0].token
+        assert "lock.front" in str(form["data_schema"].schema["operation"].config)
+        result = await options.async_configure(form["flow_id"], {"operation":token,"approve":True})
+        assert result["reason"] == "repeat_approved"
+        assert not rp.approve(hass,entry.entry_id,token)
+        rp.check_repeat(entity, effect, "A")
+        with pytest.raises(HomeAssistantError, match="Repeat held"):
+            rp.check_repeat(entity, effect, "A")
+        form = await open_step("review_repeat")
+        record = rp.pending(hass, entry.entry_id)[0]
+        record.expires = 0
+        result = await options.async_configure(form["flow_id"], {"operation":record.token,"approve":True})
+        assert result["reason"] == "repeat_not_approved"
+        rp.check_repeat(entity, effect, "A")
+        with pytest.raises(HomeAssistantError, match="additional arguments"):
+            rp.check_repeat(entity, {**effect,"data":{**effect["data"],"code":"sensitive"}}, "C")
+        assert not rp.pending(hass,entry.entry_id)
+    finally:
+        await _unload_entry(hass,entry)

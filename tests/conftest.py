@@ -101,7 +101,7 @@ def hass(tmp_path: Path, monkeypatch) -> Iterator[MagicMock]:
     hass.services.has_service = MagicMock(return_value=True)
     hass.services.async_call = AsyncMock()
     hass.auth = MagicMock()
-    hass.auth.async_get_user = AsyncMock(return_value=MagicMock(name="Test User"))
+    hass.auth.async_get_user = AsyncMock(return_value=MagicMock(name="Test User", is_active=True))
     hass.bus = MagicMock()
     hass.bus.async_fire = MagicMock()
 

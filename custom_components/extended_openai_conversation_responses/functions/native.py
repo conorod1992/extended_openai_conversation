@@ -688,6 +688,13 @@ def _recorder(hass: HomeAssistant) -> recorder.Recorder:
         raise RecorderReadError(RecorderProblem.UNAVAILABLE) from err
 
 
+def _require_owned_file(path: Path) -> None:
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise HomeAssistantError(
+            "Create eoai_automations.yaml as a separate file containing [] and include it under automation eoai in configuration.yaml. Restart Home Assistant before using managed automations."
+        )
+
+
 class NativeFunction(Function):
     def __init__(self) -> None:
         """Initialize native tool."""
@@ -705,6 +712,9 @@ class NativeFunction(Function):
             vol.Schema(
                 {
                     vol.Required("name"): implementation,
+                    vol.Optional("automation_mode"): vol.In(
+                        ("propose", "managed", "shared")
+                    ),
                     vol.Optional("statistics_format"): vol.In(("rows", "measurements")),
                 }
             )
@@ -713,6 +723,10 @@ class NativeFunction(Function):
     def validate_schema(self, function_config: dict[str, Any]) -> dict[str, Any]:
         """Only the statistics implementation can select a result format."""
         result = super().validate_schema(function_config)
+        if "automation_mode" in result and result["name"] != "add_automation":
+            raise InvalidFunction("native") from vol.Invalid(
+                "automation_mode applies only to add_automation"
+            )
         if "statistics_format" in result and result["name"] != "get_statistics":
             raise InvalidFunction("native") from vol.Invalid(
                 "statistics_format applies only to get_statistics"
@@ -1146,12 +1160,22 @@ class NativeFunction(Function):
         config, has_secrets = await hass.async_add_executor_job(
             _parse_automation_config, arguments["automation_config"]
         )
-        automation_path = Path(
-            os.path.join(hass.config.config_dir, AUTOMATION_CONFIG_PATH)
+        mode = function_config.get("automation_mode", "shared")
+        if mode not in ("shared", "managed", "propose"):
+            raise HomeAssistantError("Choose a valid automation file mode.")
+        filename = (
+            "eoai_automations.yaml" if mode == "managed" else AUTOMATION_CONFIG_PATH
         )
+        automation_path = Path(hass.config.config_dir, filename)
         await _async_validate_automation(
             hass, config, automation_path if has_secrets else None
         )
+        if mode == "propose":
+            # Never serialize HA's normalized copy or values resolved from secrets.
+            return (
+                "Proposal only. Nothing was saved or activated. Review this YAML in Home Assistant before applying it.\n"
+                + str(arguments["automation_config"])
+            )
         event_config = _automation_event_config(config) if has_secrets else config
         lock = hass.data.setdefault(_AUTOMATION_WRITE_LOCK_KEY, asyncio.Lock())
 
@@ -1170,7 +1194,9 @@ class NativeFunction(Function):
                     entity.unique_id == config["id"] for entity in component.entities
                 ):
                     raise HomeAssistantError(
-                        "New automation was not loaded. Configure "
+                        "New automation was not loaded. Check the automation eoai include for eoai_automations.yaml and restart Home Assistant."
+                        if mode == "managed"
+                        else "New automation was not loaded. Configure "
                         "automation: !include automations.yaml in configuration.yaml "
                         "to enable automation creation, then retry."
                     )
@@ -1237,7 +1263,12 @@ class NativeFunction(Function):
             # Pin the destination once for the complete transaction. Replacing
             # the configured symlink would detach HA from its shared file;
             # resolving again during rollback could target a different file.
-            automation_path = await hass.async_add_executor_job(automation_path.resolve)
+            if mode == "managed":
+                await hass.async_add_executor_job(_require_owned_file, automation_path)
+            else:
+                automation_path = await hass.async_add_executor_job(
+                    automation_path.resolve
+                )
             from ..delayed_tools import DelayedExecutionContext
 
             if isinstance(llm_context, DelayedExecutionContext):
