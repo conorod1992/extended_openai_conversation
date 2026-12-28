@@ -1,0 +1,1 @@
+function e(e){return e.toLocaleString()+(e===1?` character`:` characters`)}export{e as t};

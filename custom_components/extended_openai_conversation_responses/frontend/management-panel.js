@@ -29,7 +29,7 @@ import {
 import {invalidateUsageWindows, cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline, dialogState} from "./management-dialogs.js";
 import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
-import {bindManagementNavigation, observeTable, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
+import {agentPickerState, bindManagementNavigation, observeTable, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
@@ -157,13 +157,15 @@ const CRITICAL_STYLE = `${MANAGEMENT_THEME}
   input,select,textarea{width:100%;min-height:42px;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:9px;padding:10px 12px}
   button{min-height:42px;border:0;border-radius:9px;padding:9px 16px;cursor:pointer;background:var(--eoc-action-background,var(--primary-color));color:var(--eoc-action-text,var(--card-background-color))}
   .mobile-review,.mobile-destinations,.mobile-search-toggle,.mobile-product-title,[data-mobile-scope]{display:none}
+  .agent-picker[data-pending]{visibility:hidden}
+  .agent-picker[data-pending]::after{content:"\\00a0";font-size:smaller}
   .eoc-agent-context-row{display:flex;align-items:end;gap:12px;margin:0 0 14px}
   .eoc-agent-context-row .agent-picker{width:min(390px,100%);min-width:0;margin:0}
   .eoc-agent-context-row .agent-picker.eoc-agent-context{min-width:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
   .agent-picker.eoc-agent-context>span{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--eoc-muted-text)}
   .agent-picker.eoc-agent-context select{font-weight:700;font-size:15px}
   .eoc-agent-actions{display:grid;justify-items:end;gap:5px;margin-left:auto}
-  .top-nav{display:flex;overflow:visible;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
+  .top-nav{display:flex;flex-wrap:wrap;overflow:visible;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
   .header-navigation,.ha-sidebar-control,.ha-sidebar-control ha-menu-button:not(:defined),
   .ha-sidebar-control ha-menu-button:defined+button{display:none}
   :host([data-ha-sidebar]) .header-navigation{display:flex;align-items:center}
@@ -957,12 +959,16 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       topNav.after(nav);
     }
     if (nav && nav._eocMarkup !== markup) {
+      const focused = nav.contains(root.activeElement) ? root.activeElement.dataset.subsection : null;
       nav.innerHTML = markup;
       nav._eocMarkup = markup;
       this._eocNavigationRevision = (this._eocNavigationRevision || 0) + 1;
       nav.hidden = !markup;
       nav.setAttribute("aria-label", `${pageMetadata(this._page).label} sections`);
       revealActiveSubsection(nav);
+      if (focused && focused === this._subsection) {
+        nav.querySelector('[aria-current="page"]')?.focus({preventScroll:true});
+      }
     }
   }
 
@@ -2305,7 +2311,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         </header>
         <div class="eoc-agent-context-row">
           <div data-mobile-scope>${mobileScopeMarkup(this)}</div>
-          <label class="agent-picker" ${(!agent && !(this._eocRemovedAssistant && this._data?.agents?.length)) || globalManagementView(this) ? "hidden" : ""}><span>Editing assistant</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
+          <label class="agent-picker" ${agentPickerState(this, agent)}><span>Editing assistant</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
           <div id="eoc-agent-actions-host" class="eoc-agent-actions" ${configurationActions ? "" : "hidden"}>${configurationActions}</div>
         </div>
         <nav class="top-nav" aria-label="Management sections">${navigation.map((item) => `<button type="button" data-page="${item.id}" class="${item.id === this._page ? "active" : ""}" ${item.id === this._page ? 'aria-current="page"' : ""}>${item.label}</button>`).join("")}</nav>

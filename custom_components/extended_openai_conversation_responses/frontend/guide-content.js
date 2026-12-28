@@ -1,4 +1,9 @@
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
+import {pageMetadata} from "./frontend-navigation.js";
+
+const [azurePage, azureSection] = CONFIG_OWNER_BY_KEY.azure_model.split("/");
+const azureOwner = pageMetadata(azurePage);
+const azurePath = azureOwner.label + " → " + azureOwner.sections.find(item => item.id === azureSection).label;
 const [speechPage, speechSection] = CONFIG_OWNER_BY_KEY.continue_conversation.split("/");
 
 const paragraph = text => ({type:"p", text});
@@ -29,7 +34,7 @@ export const GUIDE_TOPICS = [
       paragraph("Some models have extra settings, such as reasoning effort or service tier. These only work if your chosen model and provider support them. Higher reasoning effort can improve answers to more difficult questions, but it may also make replies slower and use more tokens."),
       {type: "note", title: "Using a custom provider", text: "Choose OpenAI-compatible or local at setup. Use the exact model ID and start with Chat Completions if unsure. Turn off listing to type an ID. Optional checks may cost money and never enable tools."},
       paragraph("For temperature and Top P, enter a decimal such as 0.5 or 0,5. Leave the field blank for the provider default. For token limits and timeouts, enter whole numbers without grouping spaces or commas."),
-      paragraph("Auto uses model data before sending. It does not probe a provider or retry through another API. Keep the tool-call limit at zero for unknown model IDs. For Azure, enter the deployment name as the Chat model and set Azure underlying model in Assistant → General for capability checks."),
+      paragraph("Auto uses model data before sending. It does not probe a provider or retry through another API. Keep the tool-call limit at zero for unknown model IDs. For Azure, enter the deployment name as the Chat model and set Azure underlying model in " + azurePath + " for capability checks."),
       {type: "docs-link", path: "reference/compatibility/", text: "Provider and model compatibility"},
     ],
     action: {label: "Choose a model", page: "assistant", section: "model-responses"},

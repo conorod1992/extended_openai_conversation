@@ -1687,7 +1687,7 @@ class RequestRules:
                 except ValueError as err:
                     diagnostics[rule["id"]] = f"Invalid Home Assistant action: {err}"
                     rule[MATCH_REPAIR] = (
-                        "Review the Home Assistant action sequence in Extended OpenAI > Request Rules."
+                        "Review the Home Assistant action sequence in Extended OpenAI > Capabilities > Request Rules."
                     )
             if rule["enabled"]:
                 if rule["match_type"] == "sentence_pattern":
@@ -4159,7 +4159,7 @@ async def _async_evaluate_matched_rule(
                 require_matching_revision()
             log_handled_failure(
                 _LOGGER,
-                f"Request Rule {rule['id']} failed while running local actions. Review the action sequence in Extended OpenAI > Request Rules and the Home Assistant script trace",
+                f"Request Rule {rule['id']} failed while running local actions. Review the action sequence in Extended OpenAI > Capabilities > Request Rules and the Home Assistant script trace",
                 err,
                 level=logging.ERROR,
             )
@@ -4198,14 +4198,14 @@ async def _async_evaluate_matched_rule(
             message = (
                 f"Request Rule '{rule.get('name') or rule['id']}': action execution "
                 f"succeeded, but response construction failed ({issue}). "
-                "Review the rule's Success response/template in Extended OpenAI > Request Rules. "
+                "Review the rule's Success response/template in Extended OpenAI > Capabilities > Request Rules. "
                 "Actions were not retried."
             )
             log_handled_failure(
                 _LOGGER,
                 f"Request Rule '{rule.get('name') or rule['id']}': action execution "
                 "succeeded, but response construction failed. Review the rule's "
-                "Success response/template in Extended OpenAI > Request Rules. "
+                "Success response/template in Extended OpenAI > Capabilities > Request Rules. "
                 "Actions were not retried.",
                 err,
             )

@@ -40,7 +40,7 @@ def _runtime_configured_function_tools(data: Any) -> list[dict[str, Any]]:
         if quarantine_all:
             _LOGGER.warning(
                 "All configured Function Tools are invalid and were disabled for this "
-                "request. Open Extended OpenAI > Functions to repair or remove the "
+                "request. Open Extended OpenAI > Capabilities > Function Tools to repair or remove the "
                 "invalid configuration. Reason: %s",
                 detail,
             )
@@ -52,7 +52,7 @@ def _runtime_configured_function_tools(data: Any) -> list[dict[str, Any]]:
             )
             _LOGGER.warning(
                 "Invalid Function Tool(s) %s were disabled for this request. Open "
-                "Extended OpenAI > Functions to repair or remove them. Reason: %s",
+                "Extended OpenAI > Capabilities > Function Tools to repair or remove them. Reason: %s",
                 ", ".join(quarantined_names) or "unnamed tool",
                 detail,
             )

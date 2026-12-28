@@ -1,3 +1,4 @@
+import {captureActionFocus, destinationHeading} from "./management-focus.js";
 import {broadcastShortcut, overviewTitle} from "./overview-destination.js";
 import {OVERVIEW_DETAILS, overviewCount} from "./overview-snapshot.js";
 import {buildSetupHealth} from "./overview-health.js";
@@ -195,9 +196,14 @@ export function bindOverview(panel, refreshOverview) {
     details.open = panel._overviewHealthExpanded === panel._agentId;
     details.addEventListener("toggle", () => { if (details.isConnected) panel._overviewHealthExpanded = details.open ? panel._agentId : null; });
   }
-  panel.shadowRoot.querySelectorAll(".dashboard-action").forEach((button) => button.addEventListener("click", () => panel._navigate(button.dataset.page, button.dataset.subsection)));
-  panel.shadowRoot.querySelectorAll(".setup-health-action").forEach((button) => button.addEventListener("click", async () => {
-    await panel._navigate(button.dataset.page, button.dataset.subsection || null, {focus:button.dataset.target});
+  panel.shadowRoot.querySelectorAll(".dashboard-action, .setup-health-action").forEach((button) => button.addEventListener("click", async () => {
+    const restore = captureActionFocus(panel, button);
+    let landed = false;
+    try {
+      landed = await panel._navigate(button.dataset.page, button.dataset.subsection || null, {focus:button.dataset.target});
+    } finally {
+      restore(landed && !button.dataset.target && destinationHeading(panel.shadowRoot));
+    }
   }));
 }
 

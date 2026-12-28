@@ -20,6 +20,7 @@ const editorSource = (
   await Promise.all([
     "../custom_components/extended_openai_conversation_responses/frontend/agent-config-editor.js",
     "../custom_components/extended_openai_conversation_responses/frontend/agent-config-editor-base.js",
+    "../custom_components/extended_openai_conversation_responses/frontend/agent-config-tools-base.js",
   ].map((path) => readFile(new URL(path, import.meta.url), "utf8")))
 ).join("\n");
 

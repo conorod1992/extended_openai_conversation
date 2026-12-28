@@ -112,6 +112,7 @@ const configData = {
     temperature: 0.4,
   },
 };
+assert.match(JSON.stringify(GUIDE_TOPICS), /Azure underlying model in Assistant → Model & provider/);
 const currentPanel = {_agentId:"agent-1", _draft:null, _draftAgentId:null, _configData:null, _settingsSearchConfig:configData, _settingsSearchConfigAgentId:"agent-1", _settingsSearchConfigLoadedAt:Date.now()};
 assert.deepEqual(settingCurrentState(searchSettings("web search")[0], currentPanel), {label:"Current",value:"On"});
 assert.deepEqual(settingCurrentState(searchSettings("conversation timeout")[0], currentPanel), {label:"Current",value:"30 min"});
@@ -120,6 +121,10 @@ assert.deepEqual(settingCurrentState(searchSettings("custom speech replacements"
 assert.deepEqual(settingCurrentState(searchSettings("skills")[0], currentPanel), {label:"Current",value:"2 skills"});
 assert.deepEqual(settingCurrentState(searchSettings("long-term memory")[0], currentPanel), {label:"Current",value:"On request (Manual)"});
 assert.deepEqual(settingCurrentState(searchSettings("current date/time format")[0], currentPanel), {label:"Current",value:"Default"});
+for (const [prompt, expected] of [["", "0 characters"], ["x", "1 character"], ["xy", "2 characters"]]) {
+  const snapshot = {...configData, config:{...configData.config, prompt}};
+  assert.equal(settingCurrentState(searchSettings("system prompt")[0], currentPanel, snapshot).value, expected);
+}
 assert.deepEqual(settingCurrentState(searchSettings("system prompt")[0], currentPanel), {label:"Current",value:"16 characters"});
 assert.deepEqual(settingCurrentState(searchSettings("response creativity")[0], currentPanel), {label:"Current",value:"Not supported by current model"});
 const draftPanel = {...currentPanel, _draft:{...configData.config, web_search:false}, _draftAgentId:"agent-1", _draftTitle:"Kitchen draft", _configData:configData, _eocDirtyConfigKeys:new Set(["web_search"])};

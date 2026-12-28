@@ -71,6 +71,7 @@ for (const [name, group] of Object.entries(groups)) {
   }).join("\n    ");
   const output = `// Generated from agent-config-editor-base.js by scripts/generate-agent-config-sections.mjs.\n`
     + commonImport
+    + (name === "media" ? 'import {characterCount} from "./character-count.js";\n' : "")
     + (name === "primary" ? 'import {numericInput} from "./configuration-controls.js";\n' : "")
     + `export function renderConfigurationSections(panel, {voiceIdentity = null, renderExposedAttributes = null, renderBackup = null} = {}) {\n`
     + group.setup

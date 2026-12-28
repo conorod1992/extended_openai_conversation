@@ -1,3 +1,4 @@
+import {characterCount} from "./character-count.js";
 import {captureConfigurationOwner, configurationSubmissionIsCurrent} from "./configuration-acknowledgement.js";
 import {enhancementChanged} from "./management-enhancement-state.js";
 import {friendlySettingLabel, friendlySettingValue, settingSearchAliases} from "./management-setting-metadata.js";
@@ -96,7 +97,7 @@ export function settingCurrentState(item, panel, explicitData = null) {
   if (choice) display = choice;
   else if (item.format === "boolean") display = value ? "On" : "Off";
   else if (item.format === "template") display = String(value || "").trim() ? "Custom" : "Default";
-  else if (item.format === "prompt") display = `${String(value || "").length.toLocaleString()} characters`;
+  else if (item.format === "prompt") display = characterCount(String(value || "").length);
   else if (item.format === "mapping") display = countLabel(value, "assignment", "assignments");
   else if (item.format === "count") display = countLabel(value, item.singular || "item", item.plural || "items");
   else if (item.format === "text") display = String(value || "").trim() || "Not set";
