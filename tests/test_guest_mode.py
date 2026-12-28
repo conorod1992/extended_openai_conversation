@@ -583,6 +583,44 @@ def test_group_and_tool_guest_flags_are_both_required() -> None:
     assert groups[0]["functions"] == ["grouped"]
 
 
+def test_parent_labels_only_narrow_guest_access(hass, monkeypatch) -> None:
+    manager = _manager(hass)
+    monkeypatch.setattr(manager, "is_active", lambda: True)
+    devices = {
+        "parent": SimpleNamespace(labels={"private"}),
+        "child": SimpleNamespace(parent_device_id="parent"),
+        "routed": SimpleNamespace(via_device_id="parent"),
+    }
+    entities = {
+        f"light.{key}": SimpleNamespace(device_id=key) for key in ("child", "routed")
+    }
+    monkeypatch.setattr(er, "async_get", lambda _: SimpleNamespace(async_get=entities.get))
+    monkeypatch.setattr(dr, "async_get", lambda _: SimpleNamespace(async_get=devices.get))
+    monkeypatch.setattr(dr, "async_get_effective_area_id", lambda *_: None, raising=False)
+
+    def policy(options):
+        return resolve_guest_policy(
+            hass, options, manager,
+            exposed_entities=[{"entity_id": key} for key in entities],
+        )
+
+    current = {CONF_GUEST_POLICY_VERSION: GUEST_POLICY_VERSION}
+    denied = policy({**current, CONF_GUEST_EXCLUDED_LABELS: ["private"]})
+    assert denied.readable_entity_ids == denied.controllable_entity_ids == {"light.routed"}
+    restricted = policy({
+        **current,
+        CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS: True,
+        CONF_GUEST_CONTROL_EXCLUDED_LABELS: ["private"],
+    })
+    assert restricted.readable_entity_ids == set(entities)
+    assert restricted.controllable_entity_ids == {"light.routed"}
+    legacy = policy({
+        guest_mode.CONF_GUEST_READABLE_LABELS: ["private"],
+        guest_mode.CONF_GUEST_CONTROLLABLE_LABELS: ["private"],
+    })
+    assert not legacy.readable_entity_ids and not legacy.controllable_entity_ids
+
+
 def test_v2_exclusions_union_and_control_is_subset(hass, monkeypatch) -> None:
     manager = _manager(hass)
     monkeypatch.setattr(manager, "is_active", lambda: True)

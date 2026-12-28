@@ -981,6 +981,28 @@ async def test_guest_permissions_follow_real_child_device_area(hass, selection):
     async_expose_entity(hass, "conversation", entity.entity_id, True)
     if supports_children:
         assert dr.async_get_effective_area_id(hass, device) == expected_area
+        if selection == "child_override":
+            # The child's area overrides the parent's. Only the parent device
+            # carries this new label, and the child has a separate registry ID.
+            from custom_components.extended_openai_conversation_responses.restore_references import (
+                async_restore_destination_references,
+            )
+
+            private = lr.async_get(hass).async_create("Private parent")
+            devices.async_update_device(parent.id, labels={private.label_id})
+            excluded = resolve_guest_policy(
+                hass,
+                {
+                    "guest_policy_version": GUEST_POLICY_VERSION,
+                    "guest_excluded_labels": [private.label_id],
+                },
+                SimpleNamespace(is_active=lambda: True),
+            )
+            assert not excluded.allows_entity_read(entity.entity_id)
+            assert not excluded.allows_entity_control(entity.entity_id)
+            assert await async_restore_destination_references(
+                hass, {"voice_device_mappings": {device.id: "unretained"}}
+            ) is None
     else:
         assert device.area_id == expected_area
     if selection.startswith("legacy"):

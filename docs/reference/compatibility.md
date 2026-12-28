@@ -105,9 +105,16 @@ reliably distinguished from legitimate fragments. Compatible endpoints must
 emit identity deltas rather than such snapshots; the integration does not guess
 or deduplicate them. Responses API identity events retain their separate rules.
 
+## Optional Home Assistant integrations
+
+EOAI can start without Recorder, History, Energy, REST, Scrape or custom panel
+YAML. If an integration fails to load, its data or services may be unavailable.
+For example, history queries need a working Recorder. Check Home Assistant's
+configuration errors if a tool cannot retrieve that data.
+
 ## Python SDK requirement
 
-The SDK range is `openai>=2.21.0,<=3.60.0`. Required SDK lanes pair 2.21.0
+The SDK range is `openai>=2.21.0,<4`. Required SDK lanes pair 2.21.0
 with HA 2026.7.0, 2.45.0 with 2026.8.0, 3.10.0 with 2026.10.0, and 3.26.0
 with 2026.11.3. The 3.60.0 lane uses HA Core commit
 `8f8659bb9b8809725b2659718ffdbe836d4a808d`, whose constraints pin that SDK.
@@ -118,5 +125,11 @@ The daily early-warning lane resolves HA dev once, reads the SDK pin from that
 commit, and tests both together. Full Validation can supply its own immutable
 Core commit. The advisory lane uses a temporary test manifest with Core's SDK
 pin and keeps Core's constraints and the other integration requirements in
-effect. Required lanes validate the shipped manifest. Promote a future ceiling
-after the matching HA and SDK pair passes the required runtime checks.
+effect. Required lanes validate the shipped manifest. The version range allows
+later 3.x releases before each one has a dedicated test lane.
+
+The daily **Published EOAI on Home Assistant dev** workflow checks the latest
+stable EOAI tag separately. It installs the release's dependencies under Core
+dev's constraints and runs selected storage, Energy, conversation and speech
+tests from that tag. A failure can affect installed copies even when the PR
+checks pass. The workflow summary identifies the tag and Core commit.

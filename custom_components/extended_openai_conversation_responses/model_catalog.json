@@ -1,6 +1,6 @@
 {
   "schema_version": 8,
-  "catalog_version": 21,
+  "catalog_version": 22,
   "compatibility": {"minimum_eoai_version": "7.0.0"},
   "defaults": {
     "status": "unknown",
@@ -63,7 +63,7 @@
       "streaming": true,
       "output_tokens": {"responses": "max_output_tokens", "chat_completions": "max_completion_tokens", "legacy_max_tokens": "never_send"},
       "recommended_profile": {"api": "responses", "reasoning_effort": "low", "temperature": "omit", "top_p": "omit"},
-      "service_tiers": ["auto","default","flex","fast","priority"],
+      "service_tiers": ["auto","default","flex","fast","priority","ultrafast"],
       "explicit_prompt_cache": true,
       "structured_outputs": true,
       "tools": {"function": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}, "web_search": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}},
@@ -84,7 +84,7 @@
       "streaming": true,
       "output_tokens": {"responses": "max_output_tokens", "chat_completions": "max_completion_tokens", "legacy_max_tokens": "never_send"},
       "recommended_profile": {"api": "responses", "reasoning_effort": "low", "temperature": "omit", "top_p": "omit"},
-      "service_tiers": ["auto","default","flex","fast","priority"],
+      "service_tiers": ["auto","default","flex","fast","priority","ultrafast"],
       "explicit_prompt_cache": true,
       "structured_outputs": true,
       "tools": {"function": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}, "web_search": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}},

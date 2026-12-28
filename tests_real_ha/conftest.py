@@ -66,10 +66,8 @@ async def real_ha_prerequisites(
     # not run the full bootstrap sequence itself.
     assert await async_setup_component(hass, "homeassistant", {})
 
-    # Recorder is a hard dependency of this integration.  Normal HA bootstrap creates
-    # its shared RecorderData before component setup; the standalone test fixture does
-    # not.  Initialize only that bootstrap-owned data and let Home Assistant perform
-    # the actual recorder component setup when resolving the integration dependency.
+    # Normal bootstrap creates RecorderData even when Recorder is not configured.
+    # Tests that need a database set up the optional component explicitly.
     if recorder_helper.DATA_RECORDER not in hass.data:
         recorder_helper.async_initialize_recorder(hass)
 

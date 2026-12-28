@@ -1414,6 +1414,11 @@ def resolve_guest_selector_entity_ids(
         entity_labels = set(getattr(registry_entry, "labels", ()) or ()) | set(
             getattr(device, "labels", ()) or ()
         )
+        # Only exclusions inherit parent labels. A routing hub (via_device_id)
+        # is not a parent, and legacy allow-lists must never grant new access.
+        if selected_labels and (parent_id := getattr(device, "parent_device_id", None)):
+            parent = device_registry.async_get(parent_id)
+            entity_labels.update(getattr(parent, "labels", ()) or ())
         area = area_registry.async_get_area(effective_area) if effective_area else None
         entity_labels.update(getattr(area, "labels", ()) or ())
         if (

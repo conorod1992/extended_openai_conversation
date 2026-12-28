@@ -23,6 +23,8 @@ TEST_PATHS=(
   tests_real_ha/test_service_target_exclusions.py
   tests_real_ha/test_target_registry_mutation_race.py
   tests_real_ha/test_targeted_history_and_prompt.py::test_missing_translations_preserve_raw_state_and_units
+  tests_real_ha/test_optional_dependencies.py
+  tests_real_ha/test_followup_audit_contracts.py::test_guest_permissions_follow_real_child_device_area
   tests_real_ha/test_native_recorder_acceptance.py::test_energy_filters_real_assist_read_and_guest_boundaries
   tests_real_ha/test_provider_boundary_contracts.py::test_replay_rejection_leaves_next_turn_provider_history_complete
   tests/test_conversation_archive.py

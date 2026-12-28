@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 
+from packaging.requirements import Requirement
 import pytest
 import yaml
 
@@ -550,7 +551,7 @@ def test_existing_historical_matrix_supports_complete_dispatch_and_exact_checkou
     )
 
 
-def test_supported_sdk_policy_matches_matrix_and_manifest_ceiling():
+def test_supported_sdk_policy_matches_matrix_and_manifest_range():
     jobs = workflow("openai-sdk-compatibility.yml")["jobs"]
     sdk, dev_sdk = jobs["sdk-contract"], jobs["ha-dev-sdk-contract"]
     def configured_lanes(job):
@@ -581,8 +582,9 @@ def test_supported_sdk_policy_matches_matrix_and_manifest_ceiling():
     supported = next(
         value for value in manifest["requirements"] if value.startswith("openai")
     )
-    floor, ceiling = re.fullmatch(r"openai>=([0-9.]+),<=([0-9.]+)", supported).groups()
-    assert (SUPPORTED_SDK_LANES[0], SUPPORTED_SDK_LANES[-1]) == (floor, ceiling)
+    requirement = Requirement(supported)
+    assert requirement == Requirement(f"openai>={SUPPORTED_SDK_LANES[0]},<4")
+    assert all(pin in requirement.specifier for pin in SUPPORTED_SDK_LANES)
 
 
 def test_mutation_baselines_use_matching_released_core_and_fixtures():

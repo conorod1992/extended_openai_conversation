@@ -412,8 +412,8 @@ def test_effective_prompt_keeps_user_block_whole_and_moves_volatile_context_last
         "archive_instructions",
         "conditional_continuation_instructions",
         "user_prompt",
-        "current_datetime_context",
         "exposed_entities_context",
+        "current_datetime_context",
         "persistent_memory_context",
         "temporary_memory_context",
     ]
@@ -422,8 +422,8 @@ def test_effective_prompt_keeps_user_block_whole_and_moves_volatile_context_last
     assert result.text.index("USER-BEGIN") < result.text.index("USER-END")
     assert result.text.index("## Persistent memory") < result.text.index("USER-BEGIN")
     assert result.text.index("USER-END") < result.text.index("## Current date and time")
-    assert result.text.index("## Current date and time") < result.text.index(
-        "## Available Devices"
+    assert result.text.index("## Available Devices") < result.text.index(
+        "## Current date and time"
     )
     assert "entity_id,name,state,aliases" in result.text
     assert "area_id=" in result.text

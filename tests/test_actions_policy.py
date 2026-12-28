@@ -10,6 +10,28 @@ from ci.actions_schedule import CAMPAIGNS, ENHANCED_WEEKLY, enhanced_plan
 from ci.pr_validation import POLICY, select, validation_errors
 
 
+def test_published_compatibility_runs_the_release_in_isolation():
+    workflow = yaml.safe_load(
+        Path(".github/workflows/released-ha-dev.yml").read_text(encoding="utf-8")
+    )
+    triggers = workflow.get("on", workflow.get(True))
+    assert triggers["schedule"] and "workflow_dispatch" in triggers
+    assert workflow["permissions"] == {"contents": "read"}
+    steps = workflow["jobs"]["published"]["steps"]
+    resolve, checkout, install, run = steps[1], steps[2], steps[-2], steps[-1]
+    assert "releases/latest" in resolve["run"]
+    assert checkout["with"]["ref"] == "refs/tags/${{ steps.versions.outputs.tag }}"
+    assert checkout["with"]["path"] == run["working-directory"] == "published"
+    assert "published/requirements_test.txt" in install["run"]
+    assert "published/custom_components/extended_openai_conversation_responses/manifest.json" in install["run"]
+    assert install["env"]["CORE_SHA"] == run["env"]["CORE_SHA"] == "${{ steps.versions.outputs.core }}"
+    assert 'export PYTHONPATH="$PWD"' in run["run"]
+    assert 'run_ha_dev_pytest.py --core-sha "$CORE_SHA"' in run["run"]
+    assert "tests/test_strict_store.py" in run["run"]
+    assert "tests/test_energy_filtering.py" in run["run"]
+    assert not any(step.get("continue-on-error") for step in steps)
+
+
 def test_enhanced_schedule_is_weekly_only():
     workflow = yaml.safe_load(
         Path(".github/workflows/enhanced-stress.yml").read_text(encoding="utf-8")

@@ -537,6 +537,10 @@ async def test_responses_prompt_cache_keeps_only_stable_content_on_the_wire(
             return json.dumps({**first, "content": first["content"][:1]})
 
         assert prefix(before) == prefix(after)
+    for suffix in suffixes:
+        assert suffix.index("light.cache_test,Fixture lamp,") < suffix.index(
+            "## Current date and time"
+        )
     assert "T12:00:00+" in suffixes[0]
     assert "T12:00:02+" in suffixes[1]
     assert "T12:00:00+" not in suffixes[1]

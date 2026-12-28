@@ -79,6 +79,7 @@
     "tests_real_ha/test_native_yaml_management_acceptance.py",
     "tests_real_ha/test_nested_same_conversation_lock.py",
     "tests_real_ha/test_numeric_configuration_repair.py",
+    "tests_real_ha/test_optional_dependencies.py",
     "tests_real_ha/test_packaged_process_restart.py",
     "tests_real_ha/test_paired_world_foreign_history.py",
     "tests_real_ha/test_persisted_startup_migration.py",
@@ -491,6 +492,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "test_native_yaml_management_acceptance runs in genuine HA acceptance; Enhanced retains its separate targeted stress campaigns."
+    },
+    "tests_real_ha/test_optional_dependencies.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "Fresh startup and invalid YAML run in genuine HA acceptance and the Core dev compatibility suite."
     },
     "tests_real_ha/test_packaged_process_restart.py": {
       "workflow": "release-smoke.yml",

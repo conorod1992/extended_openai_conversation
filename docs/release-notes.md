@@ -1,5 +1,15 @@
 # Release notes
 
+## Unreleased
+
+### When Assist starts speaking
+
+If your assistant offers tools, ordinary replies can take longer to start
+speaking. With Chat Completions, Assist waits until the model finishes the
+round so it does not read out a progress update or announce success before
+an action runs. Responses can still stream speech when the provider marks
+text as the final answer. [Speech settings](configuration.md)
+
 ## 7.0.0
 
 These notes cover the changes since 6.8.3.

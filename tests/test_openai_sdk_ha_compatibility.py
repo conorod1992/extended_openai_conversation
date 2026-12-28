@@ -468,7 +468,7 @@ async def test_optional_adapter_incompatibility_does_not_break_setup(
 
 
 @pytest.mark.parametrize("sdk", ["2.21.0", "2.45.0", "3.10.0", "3.26.0", "3.60.0"])
-def test_manifest_allows_supported_ha_pins_and_bounds_unvalidated_sdk(sdk):
+def test_manifest_allows_supported_ha_pins_and_future_3x_but_excludes_4(sdk):
     manifest = json.loads(
         (
             Path(__file__).parents[1]
@@ -482,7 +482,8 @@ def test_manifest_allows_supported_ha_pins_and_bounds_unvalidated_sdk(sdk):
     )
     assert requirement.specifier.contains(sdk)
     assert not requirement.specifier.contains("2.20.0")
-    assert not requirement.specifier.contains("3.60.1")
+    assert requirement.specifier.contains("3.60.1")
+    assert requirement.specifier.contains("3.99.0")
     assert not requirement.specifier.contains("4.0.0")
 
 

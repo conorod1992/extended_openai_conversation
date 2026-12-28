@@ -35,6 +35,8 @@ Check the saved model for each Conversation and AI Task assistant and the models
 
 OpenAI recommends GPT-6.2 Sol in **Responses** with `reasoning.mode: pro` for GPT-5 Pro and o3-pro users. EOAI supports standard Sol in this release. Selecting it does not reproduce the provider’s Pro configuration. [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)
 
+For GPT-6 Astra and GPT-6.1 Sol, choose **Responses** to use [Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode). This optional tier has separate rate limits and costs more than Standard.
+
 GPT-6.2 Sol and Astra need **Responses** for Function Tools, Web Search, and Ultrafast processing. Both models support streaming and Structured Outputs. OpenAI lists a 1,050,000-token context window, up to 922,000 input tokens, and up to 128,000 output tokens. Use **Low** or higher reasoning. EOAI omits temperature and top-p for these models. Standard and Fast processing are available subject to your provider account. OpenAI does not offer Flex for these models. [OpenAI GPT-6.2 migration guide](https://developers.openai.com/api/docs/guides/latest-model)
 
 ### GPT-4 retirement on 14 January 2027

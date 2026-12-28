@@ -28,7 +28,6 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
     agent_config_defaults,
 )
 from homeassistant.auth.permissions.const import POLICY_CONTROL
-from homeassistant.components import recorder
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
@@ -80,11 +79,8 @@ async def shortcut(hass, monkeypatch, shortcut_options):
             | shortcut_options
         ),
     )
-    # Even rejected inputs start the real Recorder dependency. Let its startup
-    # batch drain before a very short test can send HA's final-write event.
     if not hass.is_running:
         await hass.async_start()
-    await recorder.get_instance(hass).async_block_till_done()
     wire = _install_wire(monkeypatch, agent, [])
     device_calls = []
 
