@@ -440,6 +440,7 @@ jobs:
             tests_real_ha/test_community_recipes.py \
             tests_real_ha/test_request_rule_handoff_receipts.py \
             tests_real_ha/test_model_catalog.py \
+            tests_real_ha/test_evaluation_and_lookups.py \
             tests_real_ha/test_native_action_plan.py \
             tests_real_ha/test_native_yaml_management_acceptance.py \
             tests_real_ha/test_optional_startup_ownership.py \
@@ -527,6 +528,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/agent_config.py \
             custom_components/extended_openai_conversation_responses/agent_configuration.py \
             custom_components/extended_openai_conversation_responses/agent_test.py \
+            custom_components/extended_openai_conversation_responses/ai_evaluation.py \
             custom_components/extended_openai_conversation_responses/ai_task.py \
             custom_components/extended_openai_conversation_responses/assistant_response.py \
             custom_components/extended_openai_conversation_responses/backup.py \
@@ -623,6 +625,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/model_search_hardening.py \
             custom_components/extended_openai_conversation_responses/model_tool_results.py \
             custom_components/extended_openai_conversation_responses/mutation_outcomes.py \
+            custom_components/extended_openai_conversation_responses/targetless_lookup.py \
             custom_components/extended_openai_conversation_responses/native_action_plan.py \
             custom_components/extended_openai_conversation_responses/native_function_schema_migration.py \
             custom_components/extended_openai_conversation_responses/native_read_scope.py \

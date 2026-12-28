@@ -742,6 +742,7 @@ async def _async_preflight_timing_call(
                         context,
                         exposed_entities,
                         due_at=due_at,
+                        lookup_policy=getattr(entity, "_effective_guest_policy", None),
                         authored_spec=tool["spec"],
                         authored_arguments=arguments,
                     )

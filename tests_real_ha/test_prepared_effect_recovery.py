@@ -39,11 +39,11 @@ from homeassistant.helpers import llm
 from homeassistant.setup import async_setup_component
 
 
-def exchange_owner(hass, function, context=None, *, exposed=()):
+def exchange_owner(hass, function, context=None, *, exposed=(), parameters=None):
     tool = {
         "spec": {
             "name": "probe",
-            "parameters": {"type": "object", "additionalProperties": True},
+            "parameters": parameters or {"type": "object", "additionalProperties": True},
         },
         "function": function,
     }

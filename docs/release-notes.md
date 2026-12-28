@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Evaluate state and look up prices or recipes
+
+- [AI Task evaluation](features/ai-task.md#evaluate-state-or-images) can return probabilities for yes/no, choice and score questions about text, structured state or images. It requires Home Assistant 2026.11 or later, native OpenAI with `gpt-6-luna` and Decisions support.
+- Administrators can [configure dedicated Mealie and Nord Pool tools](functions/native-details.md#read-prices-or-recipes-without-an-entity-target) for immediate lookups outside Guest Mode. Each tool must specify one service and one connection.
+
 ### When Assist starts speaking
 
 If your assistant offers tools, ordinary replies can take longer to start

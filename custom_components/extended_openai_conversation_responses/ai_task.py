@@ -20,6 +20,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.json import json_bytes
 
+from .ai_evaluation import async_evaluate_task, supports_evaluation
 from .assistant_response import final_assistant_answer
 from .debug import record_current_provider_failure, request_debug_trace
 from .entity import (
@@ -428,6 +429,16 @@ class ExtendedOpenAITaskEntity(
             ai_task.AITaskEntityFeature.GENERATE_DATA
             | ai_task.AITaskEntityFeature.SUPPORT_ATTACHMENTS
         )
+
+        if supports_evaluation(entry, subentry):
+            self._attr_supported_features |= ai_task.AITaskEntityFeature.EVALUATE
+
+    async def _async_evaluate(
+        self, task: ai_task.EvaluationTask
+    ) -> ai_task.EvaluationTaskResult:
+        """Evaluate only the caller's state and images, outside the tool loop."""
+        async with conversation_invocation():
+            return await async_evaluate_task(self, task)
 
     async def _async_generate_data(
         self,

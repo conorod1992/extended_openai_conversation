@@ -246,6 +246,10 @@ async def async_dispatch_ha_service(
                 prepared_data=native_action.service_data,
                 control_targets=targets if revalidator is not None else None,
             )
+            if native_action.lookup is not None:
+                from .targetless_lookup import require_lookup_admin
+
+                await require_lookup_admin(hass, context)
             require_current_action(hass, native_action)
             if revalidator is not None:
                 revalidator(hass, targets)
@@ -303,7 +307,10 @@ async def async_dispatch_ha_service(
         receipt.lookup = (
             receipt.kind == "ha_service"
             and request_response
-            and (domain, service) in _LOOKUP_ACTIONS
+            and (
+                (domain, service) in _LOOKUP_ACTIONS
+                or (native_action is not None and native_action.lookup is not None)
+            )
         )
     try:
         response = await registry.async_call(domain=domain, service=service, **kwargs)

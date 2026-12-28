@@ -79,6 +79,7 @@
     "tests_real_ha/test_native_yaml_management_acceptance.py",
     "tests_real_ha/test_nested_same_conversation_lock.py",
     "tests_real_ha/test_numeric_configuration_repair.py",
+    "tests_real_ha/test_evaluation_and_lookups.py",
     "tests_real_ha/test_optional_dependencies.py",
     "tests_real_ha/test_packaged_process_restart.py",
     "tests_real_ha/test_paired_world_foreign_history.py",
@@ -492,6 +493,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "test_native_yaml_management_acceptance runs in genuine HA acceptance; Enhanced retains its separate targeted stress campaigns."
+    },
+    "tests_real_ha/test_evaluation_and_lookups.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "Public AI Task and service permission contracts run in stable and development Core acceptance."
     },
     "tests_real_ha/test_optional_dependencies.py": {
       "workflow": "real-ha.yml",

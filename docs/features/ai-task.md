@@ -30,9 +30,47 @@ and tools for this AI Task agent. A running tool can finish after the limit.
 The calling automation or Home Assistant may stop waiting earlier. Check
 the automation trace and any completed actions before running the task again.
 
+## Evaluate state or images
+
+Use **Evaluate** on Home Assistant 2026.11 or later with a native OpenAI
+AI Task agent set to `gpt-6-luna`. The installed OpenAI library must support
+[Decisions](https://developers.openai.com/api/docs/guides/decisions).
+Your account also needs access to the model and endpoint. Other task agents
+keep their existing Generate data capabilities.
+
+OpenAI receives the questions and the state or images you supply. Evaluation
+uses the task reply limit and a separate Decisions request without conversation
+history, function tools or Web Search. Supply text, JSON state, JPEG, PNG,
+GIF or WebP attachments, or a combination. For example, replace the entity ID
+in this automation action with your task entity.
+
+```yaml
+- action: ai_task.evaluate
+  data:
+    entity_id: ai_task.delivery
+    task_name: Check delivery
+    state: "The courier left a parcel by the front door."
+    questions:
+      delivered:
+        type: noul
+        instructions: Has a parcel arrived?
+  response_variable: evaluation
+```
+
+Read `evaluation.answers.delivered.noul` for the estimated probability of
+yes, from 0 to 1. For a `choice` question, supply `criteria` as a mapping
+of names to descriptions. The answer contains `choice` and a probability
+for each name in `probabilities`. For `score`, supply an ordered list of
+descriptions. The answer contains the expected zero-based index in `score`
+and a list of probabilities in the same order.
+
+Treat probabilities as estimates. A refusal, missing answer or invalid
+distribution fails the task. Handle errors before using the result in a
+later automation step.
+
 ## Web Search
 
-AI Task agents can optionally use OpenAI's native Web Search tool. Enable **Web search** in the AI Task agent's normal Home Assistant configuration dialog.
+For Generate data, AI Task agents can optionally use OpenAI's native Web Search tool. Enable **Web search** in the AI Task agent's normal Home Assistant configuration dialog.
 
 Web Search uses the same provider path as conversation agents and remains disabled by default. It requires the direct OpenAI Responses API, including the recognised regional endpoints listed in [Compatibility](../reference/compatibility.md#web-search). Azure, third-party endpoints or proxies, and Chat Completions do not support the hosted tool in this integration.
 
