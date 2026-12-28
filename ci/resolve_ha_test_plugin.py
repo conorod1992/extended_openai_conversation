@@ -122,6 +122,13 @@ GENERATED_FIXTURES = {
         generator_sha="88cf139e2cae5a6b00e7c4ee747b0cf28178b572",
         official_package=True,
     ),
+    "2026.12.4": GeneratedFixture(
+        "2026.12.4",
+        "0.13.370+eoai.ha2026.12.4.official.ccd52891c",
+        "cd52891c1d391d0dcb625381e3a9462a06baab25",
+        generator_sha="cd52891c1d391d0dcb625381e3a9462a06baab25",
+        official_package=True,
+    ),
     "2026.10.4": GeneratedFixture(
         "2026.10.4",
         "0.13.370+eoai.ha2026.10.4.gaacf4b5e.c357cae5c",
