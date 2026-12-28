@@ -1099,3 +1099,38 @@ async def test_repeat_guard_stops_second_native_dispatch_across_calls(hass):
     await invoke("third")
     assert observed == ["receipt-user","receipt-user"]
     rp.forget(hass,"entry")
+
+
+@pytest.mark.parametrize("stage", ["first", "pending", "approved"])
+async def test_repeat_approval_does_not_follow_reused_entity_id(hass, stage):
+    from types import SimpleNamespace
+    from homeassistant.helpers import entity_registry as er
+    from custom_components.extended_openai_conversation_responses import repeat_protection as rp
+
+    registry = er.async_get(hass)
+    target = registry.async_get_or_create("lock", "test", "original", suggested_object_id="front")
+    agent = SimpleNamespace(
+        hass=hass,
+        entry=SimpleNamespace(entry_id="entry", options={"lock_unlock": True}),
+        subentry=SimpleNamespace(subentry_id="agent"),
+    )
+    effect = {"domain": "lock", "service": "unlock", "user_id": "user",
+              "data": {"entity_id": [target.entity_id]}}
+    try:
+        rp.check_repeat(agent, effect, "A")
+        if stage != "first":
+            with pytest.raises(HomeAssistantError, match="Repeat held"):
+                rp.check_repeat(agent, effect, "A")
+            token = rp.pending(hass, "entry")[0].token
+            if stage == "approved":
+                assert rp.approve(hass, "entry", token)
+        registry.async_remove(target.entity_id)
+        replacement = registry.async_get_or_create("lock", "test", "new", suggested_object_id="front")
+        assert replacement.entity_id == target.entity_id
+        if stage == "pending":
+            assert not rp.approve(hass, "entry", token)
+        with pytest.raises(HomeAssistantError, match="target changed"):
+            rp.check_repeat(agent, effect, "A")
+        assert not rp.pending(hass, "entry")
+    finally:
+        rp.forget(hass, "entry")

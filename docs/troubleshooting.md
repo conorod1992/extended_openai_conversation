@@ -336,7 +336,10 @@ result before retrying. For a request with just entity targets an administrator
 can open **Configure → Review repeated action**, check the assistant, caller,
 targets and time remaining, and allow one matching retry. Approval does not run
 anything. The caller must retry before the original window ends. Permissions
-still apply. If additional arguments are present, wait for the window to end.
+still apply. If a target's registry entry or device changes, the approval
+cannot be used for the replacement. For entities without a registry entry,
+EOAI can only compare entity IDs. If additional arguments are present, wait
+for the window to end.
 
 Records are temporary and cleared on unload. This cannot identify the person
 speaking through a shared device. It does not cover local Home Assistant

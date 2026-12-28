@@ -7,6 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
 
@@ -19,6 +20,20 @@ CHOICES = {
 WINDOW = 60
 
 
+type _Bindings = tuple[tuple[str, str | None, str, str] | None, ...]
+
+
+def _bindings(hass: Any, targets: tuple[str, ...]) -> _Bindings:
+    """Keep the original registry identities even if an entity ID is reused."""
+    registry = er.async_get(hass)
+    return tuple(
+        (row.id, row.device_id, row.platform, row.unique_id)
+        if (row := registry.async_get(target)) is not None
+        else None
+        for target in targets
+    )
+
+
 @dataclass(slots=True)
 class Repeat:
     agent: str
@@ -26,6 +41,7 @@ class Repeat:
     operation: str
     targets: tuple[str, ...]
     expires: float
+    bindings: _Bindings
     pending: bool = False
     approved: bool = False
     token: str = ""
@@ -55,7 +71,11 @@ def forget(hass: Any, entry_id: str) -> None:
 
 
 def pending(hass: Any, entry_id: str) -> list[Repeat]:
-    return [item for item in _live(hass, entry_id).values() if item.pending]
+    return [
+        item
+        for item in _live(hass, entry_id).values()
+        if item.pending and item.bindings == _bindings(hass, item.targets)
+    ]
 
 
 def approve(hass: Any, entry_id: str, token: str) -> bool:
@@ -99,6 +119,12 @@ def check_repeat(entity: Any, effect: dict[str, Any], signature: str) -> None:
     hass = entity.hass
     records = _live(hass, entry.entry_id)
     previous = records.get(key)
+    bindings = _bindings(hass, key[-1])
+    if previous and bindings != previous.bindings:
+        previous.approved = previous.pending = False
+        raise HomeAssistantError(
+            "Repeat held because a target changed. Check the devices and wait one minute."
+        )
     if previous and not (previous.approved and previous.signature == signature):
         # No secret codes, templates or script arguments in an approval prompt.
         if set(data) == {"entity_id"}:
@@ -118,7 +144,7 @@ def check_repeat(entity: Any, effect: dict[str, Any], signature: str) -> None:
             "Repeat protection is busy. Check the result and retry in one minute."
         )
     loop = asyncio.get_running_loop()
-    record = Repeat(agent, caller, operation, key[-1], loop.time() + WINDOW)
+    record = Repeat(agent, caller, operation, key[-1], loop.time() + WINDOW, bindings)
     if previous:
         previous.cancel()
     records[key] = record
