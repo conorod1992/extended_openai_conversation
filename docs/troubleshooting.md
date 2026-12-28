@@ -334,7 +334,9 @@ For 60 seconds from dispatch, another matching operation for the same caller,
 assistant and target set is held, even in a new conversation. Check the actual
 result before retrying. For a request with just entity targets an administrator
 can open **Configure → Review repeated action**, check the assistant, caller,
-targets and time remaining, and allow one matching retry. Approval does not run
+targets and time remaining, and allow one matching retry. Listing the same
+entities in another order within one service call still matches. Separate
+actions keep their original sequence. Approval does not run
 anything. The caller must retry before the original window ends. Permissions
 still apply. If a target's registry entry or device changes, the approval
 cannot be used for the replacement. For entities without a registry entry,

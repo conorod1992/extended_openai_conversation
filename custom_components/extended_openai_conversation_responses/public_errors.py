@@ -62,6 +62,27 @@ _INCOMPLETE_VALIDATION = (
 )
 
 
+class RepeatProblem(Enum):
+    """Fixed guidance for a refused native action. Never include service data."""
+
+    CALLER = "Repeat protection needs a signed-in caller and a specific assistant and action. Use Home Assistant directly."
+    TARGETS = "Choose specific entities for this protected action."
+    CHANGED = (
+        "Repeat held because a target changed. Check the devices and wait one minute."
+    )
+    REVIEW = "Repeat held. An administrator can review it in Extended OpenAI → Configure → Review repeated action. Retry after approval or wait one minute."
+    ARGUMENTS = "Repeat held. This action has additional arguments. Check the result in Home Assistant and wait one minute."
+    BUSY = "Repeat protection is busy. Check the result and retry in one minute."
+
+
+class RepeatRefusal(HomeAssistantError):
+    """A repeat guard stopped this dispatch before the service ran."""
+
+    def __init__(self, problem: RepeatProblem) -> None:
+        self.problem = problem
+        super().__init__(problem.value)
+
+
 class RecorderProblem(Enum):
     """Fixed explanations with no IDs, private metadata or driver diagnostics."""
 
@@ -182,6 +203,8 @@ def safe_operational_explanation(error: BaseException) -> str | None:
         return str(AutomationValidationError())
     if type(error) is FunctionValidationInfrastructureError:
         return _INCOMPLETE_VALIDATION
+    if type(error) is RepeatRefusal and type(error.problem) is RepeatProblem:
+        return error.problem.value
     if type(error) is RecorderReadError and type(error.problem) is RecorderProblem:
         return error.problem.value
     if type(error) is InvalidScrapeSelector:
@@ -242,6 +265,8 @@ def sanitize_backend_error(error: BaseException) -> BaseException:
         return error
     if type(error) is FunctionValidationInfrastructureError:
         return FunctionValidationInfrastructureError(_INCOMPLETE_VALIDATION)
+    if type(error) is RepeatRefusal and type(error.problem) is RepeatProblem:
+        return RepeatRefusal(error.problem)
     if type(error) is RecorderReadError and type(error.problem) is RecorderProblem:
         return RecorderReadError(error.problem)
     if type(error) is AutomationValidationError:

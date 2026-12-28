@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
+from .public_errors import RepeatProblem, RepeatRefusal
 
 _STORE = f"{DOMAIN}.repeat_protection"
 CHOICES = {
@@ -103,9 +103,7 @@ def check_repeat(entity: Any, effect: dict[str, Any], signature: str) -> None:
     caller = effect.get("user_id")
     data = effect.get("data")
     if not agent or not caller or not isinstance(data, dict) or signature == "*":
-        raise HomeAssistantError(
-            "Repeat protection needs a signed-in caller and a specific assistant and action. Use Home Assistant directly."
-        )
+        raise RepeatRefusal(RepeatProblem.CALLER)
     targets = data.get("entity_id")
     if isinstance(targets, str):
         targets = [targets]
@@ -114,7 +112,7 @@ def check_repeat(entity: Any, effect: dict[str, Any], signature: str) -> None:
         or not targets
         or not all(isinstance(t, str) for t in targets)
     ):
-        raise HomeAssistantError("Choose specific entities for this protected action.")
+        raise RepeatRefusal(RepeatProblem.TARGETS)
     key = (agent, caller, operation, tuple(sorted(set(targets))))
     hass = entity.hass
     records = _live(hass, entry.entry_id)
@@ -122,27 +120,26 @@ def check_repeat(entity: Any, effect: dict[str, Any], signature: str) -> None:
     bindings = _bindings(hass, key[-1])
     if previous and bindings != previous.bindings:
         previous.approved = previous.pending = False
-        raise HomeAssistantError(
-            "Repeat held because a target changed. Check the devices and wait one minute."
+        raise RepeatRefusal(RepeatProblem.CHANGED)
+    if previous:
+        if set(data) != {"entity_id"}:
+            raise RepeatRefusal(RepeatProblem.ARGUMENTS)
+        # Only the selection is unordered. Keep the actual service payload,
+        # replay receipts, action order and all other effect fields unchanged.
+        from .tool_replay_guard import effect_signature
+
+        signature = effect_signature(
+            "ha_service", {**effect, "data": {"entity_id": list(key[-1])}}
         )
-    if previous and not (previous.approved and previous.signature == signature):
-        # No secret codes, templates or script arguments in an approval prompt.
-        if set(data) == {"entity_id"}:
+        if not (previous.approved and previous.signature == signature):
             if not previous.pending or previous.signature != signature:
                 previous.pending = True
                 previous.approved = False
                 previous.token = uuid4().hex
                 previous.signature = signature
-            raise HomeAssistantError(
-                "Repeat held. An administrator can review it in Extended OpenAI → Configure → Review repeated action. Retry after approval or wait one minute."
-            )
-        raise HomeAssistantError(
-            "Repeat held. This action has additional arguments. Check the result in Home Assistant and wait one minute."
-        )
+            raise RepeatRefusal(RepeatProblem.REVIEW)
     if len(records) >= 128 and previous is None:
-        raise HomeAssistantError(
-            "Repeat protection is busy. Check the result and retry in one minute."
-        )
+        raise RepeatRefusal(RepeatProblem.BUSY)
     loop = asyncio.get_running_loop()
     record = Repeat(agent, caller, operation, key[-1], loop.time() + WINDOW, bindings)
     if previous:

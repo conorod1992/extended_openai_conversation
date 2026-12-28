@@ -1134,3 +1134,67 @@ async def test_repeat_approval_does_not_follow_reused_entity_id(hass, stage):
         assert not rp.pending(hass, "entry")
     finally:
         rp.forget(hass, "entry")
+
+
+async def test_script_repeat_explains_holds_and_accepts_reordered_retry(hass):
+    from types import SimpleNamespace
+    from pytest_homeassistant_custom_component.common import MockUser
+    from homeassistant.components import conversation
+    from homeassistant.setup import async_setup_component
+    from custom_components.extended_openai_conversation_responses import repeat_protection as rp
+
+    calls = []
+    hass.bus.async_listen("repeat_probe", lambda event: calls.append(event.data["id"]))
+    scripts = {
+        key: {"sequence": [{"event": "repeat_probe", "event_data": {"id": key}}]}
+        for key in ("first", "second")
+    }
+    assert await async_setup_component(hass, "script", {"script": scripts})
+    user = MockUser(id="repeat-owner", is_owner=True)
+    user.add_to_hass(hass)
+    ids = ["script.first", "script.second"]
+    context = SimpleNamespace(context=Context(user_id=user.id), device_id=None)
+    owner, _, exchange = exchange_owner(
+        hass, {"type": "native", "name": "execute_service_single"}, context,
+        exposed=[{"entity_id": name} for name in ids],
+    )
+    owner.entry = SimpleNamespace(entry_id="entry", options={"script_turn_on": True})
+    owner.subentry = SimpleNamespace(subentry_id="agent")
+
+    async def invoke(targets, **extra):
+        from uuid import uuid4
+        from custom_components.extended_openai_conversation_responses.model_tool_results import (
+            serialize_model_tool_result,
+        )
+
+        log = conversation.ChatLog(hass, uuid4().hex)
+        await exchange(
+            {"domain": "script", "service": "turn_on",
+             "service_data": {"entity_id": targets, **extra}},
+            chat_log=log,
+        )
+        await hass.async_block_till_done()
+        return serialize_model_tool_result(log.content[-1])
+
+    try:
+        await invoke(ids)
+        assert sorted(calls) == ["first", "second"]
+        held = await invoke(ids)
+        assert "Repeat held" in held and "Review repeated action" in held
+        assert "wait one minute" in held
+        original = rp.pending(hass, "entry")[0].token
+        assert rp.approve(hass, "entry", original)
+        extra = await invoke(ids, variables={"note": "private-token"})
+        assert "additional arguments" in extra and "wait one minute" in extra
+        assert "Review repeated action" not in extra and "private-token" not in extra
+        assert len(calls) == 2
+        await invoke(ids[::-1])
+        assert sorted(calls) == ["first", "first", "second", "second"]
+        assert "Repeat held" in await invoke(ids)
+        assert not rp.approve(hass, "entry", original)
+        context.context = Context()
+        unsigned = await invoke(ids)
+        assert "signed-in caller" in unsigned and "Review repeated action" not in unsigned
+        assert len(calls) == 4
+    finally:
+        rp.forget(hass, "entry")

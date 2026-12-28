@@ -67,6 +67,8 @@ from ..public_errors import (
     AutomationValidationError,
     RecorderProblem,
     RecorderReadError,
+    RepeatProblem,
+    RepeatRefusal,
 )
 from ..recorder_budget import bounded_history, bounded_statistics
 from ..recorder_state_history import async_state_history
@@ -1138,7 +1140,14 @@ class NativeFunction(Function):
                 log_handled_failure(
                     _LOGGER, f"Native Function Tool action={domain}.{service} failed", e
                 )
-                return backend_failure(str(e), e)
+                failure = backend_failure(str(e), e)
+                if type(e) is RepeatRefusal and type(e.problem) is RepeatProblem:
+                    # Preserve strict propagation above. For model-visible results,
+                    # project only our fixed reason, never arbitrary backend prose.
+                    from ..ha_tool_result_compat import ExecutionFailure
+
+                    return ExecutionFailure(error=e.problem.value)
+                return failure
 
     async def execute_service(
         self,
