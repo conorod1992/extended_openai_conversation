@@ -23,6 +23,7 @@ from .debug import DebugManager, DebugTrace, get_debug_manager
 from .debug_inspection import export_chunks, inspect_capture
 from .debug_management_projection import debug_run_summaries, debug_trace_page
 from .frontend_assets import async_register_frontend_assets
+from .ha_permissions import verified_active
 from .ha_schema import websocket_command as ha_websocket_command
 from .management_result_limits import (
     MANAGEMENT_DEBUG_PROVIDER_PAGE_DEFAULT,
@@ -230,6 +231,25 @@ async def websocket_request_debug(
                 debug_id = msg.get("debug_id")
                 if not isinstance(debug_id, str):
                     raise HomeAssistantError("debug_id is required")
+                # Camera authorization can yield. Project the page only after
+                # that wait so clearing or evicting the run revokes this read.
+                capture = manager.get_capture(debug_id)
+                frame = None
+                if capture is not None and capture.camera_frame is not None:
+                    frame = await _visible_frame(hass, connection.user, capture)
+                    if frame is None:
+                        # Camera READ denial alone still permits the text page.
+                        # A missing or demoted administrator cannot read either.
+                        user = await hass.auth.async_get_user(connection.user.id)
+                        if (
+                            user is None
+                            or not verified_active(user)
+                            or not user.is_admin
+                        ):
+                            connection.send_error(
+                                msg["id"], "unauthorized", "Administrator required"
+                            )
+                            return
                 page = debug_trace_page(
                     manager,
                     debug_id,
@@ -253,10 +273,7 @@ async def websocket_request_debug(
                 # Do not duplicate the projected trace as a second serialized
                 # copy. The frontend serializes exactly the visible bounded page.
                 result = {"trace": page}
-                capture = manager.get_capture(debug_id)
-                if capture is not None and await _visible_frame(
-                    hass, connection.user, capture
-                ):
+                if frame is not None:
                     result["camera_frame_available"] = True
             elif action in ("inspect", "download", "camera_preview"):
                 debug_id = msg.get("debug_id")
