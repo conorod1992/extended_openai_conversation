@@ -415,13 +415,13 @@ def _link_automation_file(source: Path, destination: Path) -> None:
         ) from err
 
 
-def _automation_revision(path: Path) -> tuple[int, ...]:
+def _automation_revision(path: Path, *, standalone: bool = False) -> tuple[int, ...]:
     """Identify a file and changes made during the final content check."""
     try:
         info = path.lstat()
     except FileNotFoundError as err:
         raise HomeAssistantError(_AUTOMATION_CONFLICT) from err
-    if not stat.S_ISREG(info.st_mode):
+    if not stat.S_ISREG(info.st_mode) or (standalone and info.st_nlink != 1):
         raise HomeAssistantError(_AUTOMATION_CONFLICT)
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
@@ -581,9 +581,14 @@ def _disambiguate_yaml_anchors(body: str, reserved: set[str]) -> str:
 
 
 def _append_automation_atomic(
-    path: Path, config: dict[str, Any], recovery: Path | None = None
+    path: Path,
+    config: dict[str, Any],
+    recovery: Path | None = None,
+    managed_revision: tuple[int, ...] | None = None,
 ) -> tuple[str | None, str, str]:
     """Validate a staged append and protect the source through publication."""
+    if managed_revision is not None:
+        _check_managed_revision(path, managed_revision)
     previous = _read_optional_text(path)
     existing_text = previous or ""
     try:
@@ -665,6 +670,8 @@ def _append_automation_atomic(
     ):
         raise HomeAssistantError("Unable to append to the automations YAML")
 
+    if managed_revision is not None:
+        _check_managed_revision(path, managed_revision)
     _atomic_write_text(path, updated, expected_previous=previous, recovery=recovery)
     return previous, raw_config, updated
 
@@ -688,11 +695,25 @@ def _recorder(hass: HomeAssistant) -> recorder.Recorder:
         raise RecorderReadError(RecorderProblem.UNAVAILABLE) from err
 
 
-def _require_owned_file(path: Path) -> None:
-    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
-        raise HomeAssistantError(
-            "Create eoai_automations.yaml as a separate file containing [] and include it under automation eoai in configuration.yaml. Restart Home Assistant before using managed automations."
-        )
+def _check_managed_revision(path: Path, expected: tuple[int, ...]) -> None:
+    try:
+        if _automation_revision(path, standalone=True) == expected:
+            return
+    except OSError, HomeAssistantError:
+        pass
+    raise HomeAssistantError(
+        "eoai_automations.yaml changed before saving. Check the file and retry."
+    )
+
+
+def _require_owned_file(path: Path) -> tuple[int, ...]:
+    try:
+        return _automation_revision(path, standalone=True)
+    except OSError, HomeAssistantError:
+        pass
+    raise HomeAssistantError(
+        "Create eoai_automations.yaml as a separate file containing [] and include it under automation eoai in configuration.yaml. Restart Home Assistant before using managed automations."
+    )
 
 
 class NativeFunction(Function):
@@ -1182,7 +1203,11 @@ class NativeFunction(Function):
         async def update() -> str:
             recovery = automation_path.with_name(f".eoai-recovery-{uuid4().hex}")
             previous, raw_config, written = await hass.async_add_executor_job(
-                _append_automation_atomic, automation_path, config, recovery
+                _append_automation_atomic,
+                automation_path,
+                config,
+                recovery,
+                managed_revision,
             )
             rollback_failed = False
             try:
@@ -1264,16 +1289,20 @@ class NativeFunction(Function):
             # the configured symlink would detach HA from its shared file;
             # resolving again during rollback could target a different file.
             if mode == "managed":
-                await hass.async_add_executor_job(_require_owned_file, automation_path)
+                managed_revision = await hass.async_add_executor_job(
+                    _require_owned_file, automation_path
+                )
             else:
+                managed_revision = None
                 automation_path = await hass.async_add_executor_job(
                     automation_path.resolve
                 )
             from ..delayed_tools import DelayedExecutionContext
 
+            # Validation and waiting for another writer can outlast the admin
+            # grant for either an immediate or a scheduled action.
+            await _async_require_admin(hass, llm_context)
             if isinstance(llm_context, DelayedExecutionContext):
-                # YAML validation and the write lock may both outlast this grant.
-                await _async_require_admin(hass, llm_context)
                 llm_context.require_current_access()
                 if llm_context.function_type == "native":
                     llm_context.require_due()
