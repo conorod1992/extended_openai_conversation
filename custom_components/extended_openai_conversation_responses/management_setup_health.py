@@ -9,7 +9,9 @@ from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
+from . import request
 from .const import (
     CONF_API_MODE,
     CONF_API_PROVIDER,
@@ -30,7 +32,14 @@ from .management_function_repair import management_function_tool_health
 from .memory import PersistentMemory, get_loaded_memory, get_memory_mode
 from .model_lifecycle import configured_lifecycle, confirmed_retirement_failure
 from .provider_errors import provider_authentication_rejected
-from .request import web_search_enabled
+
+# Management loads lazily. During a file update, 7.0.0 can still own the
+# running WebSocket handler and request module. Its handler surfaces HA
+# errors to the caller, while an ImportError escapes as a traceback.
+if not hasattr(request, "web_search_enabled"):
+    raise HomeAssistantError(
+        "Restart Home Assistant to finish updating Extended OpenAI, then reopen Management."
+    )
 
 
 def _exposed_entity_count(hass: HomeAssistant) -> int:
@@ -180,7 +189,7 @@ def build_setup_health_facts(
             failed=bool(statuses.get("knowledge", {}).get("error_type")),
         ),
         "web_search": {
-            "enabled": web_search_enabled(options),
+            "enabled": request.web_search_enabled(options),
             "effective_api_mode": guidance.get("effective_api_mode"),
             **dict(guidance.get("web_search", {})),
         },

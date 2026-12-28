@@ -258,3 +258,20 @@ def test_overview_setup_health_handles_malformed_agent_snapshot():
     assert result["setup_health"]["unavailable"] is True
     assert result["setup_health"]["can_manage"] is True
     assert result["setup_health"]["live_provider_tested"] is False
+
+
+def test_cold_management_import_during_file_update(monkeypatch):
+    from importlib.util import module_from_spec, spec_from_file_location
+    from homeassistant.exceptions import HomeAssistantError
+
+    # Both Overview and Scopes lazily import this module through the loading
+    # helpers. Repeated attempts must be safe while the old runtime is cached.
+    spec = spec_from_file_location(
+        management_setup_health.__name__, management_setup_health.__file__
+    )
+    with monkeypatch.context() as legacy:
+        legacy.delattr(management_setup_health.request, "web_search_enabled")
+        for _ in range(2):
+            with pytest.raises(HomeAssistantError, match="Restart Home Assistant"):
+                spec.loader.exec_module(module_from_spec(spec))
+    spec.loader.exec_module(module_from_spec(spec))
