@@ -50,7 +50,17 @@ async def test_nested_composite_alias_reaches_the_next_step(
     assert deepcopy(hydrated) == source
 
 
-async def test_nested_alias_does_not_relax_recursive_preflight(hass, tmp_path):
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        [{"type": "template", "value_template": "inner", "unexpected": True}],
+        [],
+        [{"type": "composite", "sequence": []}],
+    ],
+)
+async def test_nested_alias_does_not_relax_recursive_preflight(
+    hass, tmp_path, sequence
+):
     output = tmp_path / "effect.txt"
     config = {
         "type": "composite",
@@ -64,9 +74,7 @@ async def test_nested_alias_does_not_relax_recursive_preflight(hass, tmp_path):
             {
                 "type": "composite",
                 "response_variable": "result",
-                "sequence": [
-                    {"type": "template", "value_template": "inner", "unexpected": True},
-                ],
+                "sequence": sequence,
             },
         ],
     }

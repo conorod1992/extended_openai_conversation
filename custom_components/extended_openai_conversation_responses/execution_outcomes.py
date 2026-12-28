@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
 
+from .effect_summary import summarize_effects
 from .template_diagnostics import private_template_diagnostics
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ class EffectReceipt:
     signature: str
     outcome: ReceiptOutcome = "uncertain"
     recovery_alias: str = ""
+    lookup: bool = False  # Presentation only. Never changes dispatch or replay policy.
 
 
 @dataclass
@@ -84,12 +86,8 @@ class ExecutionAttempt:
 
     @property
     def outcome(self) -> ExecutionOutcome:
-        outcomes = {receipt.outcome for receipt in self.receipts}
-        if "uncertain" in outcomes:
-            return "uncertain"
-        if "completed" in outcomes:
-            return "partial" if "rejected" in outcomes else "completed"
-        return "rejected"
+        # No owned effect means there is no dispatch to guard on this path.
+        return summarize_effects(self.receipts).outcome or "rejected"
 
 
 _ATTEMPT: ContextVar[ExecutionAttempt | None] = ContextVar(
@@ -317,9 +315,13 @@ def execution_started(
             # An opaque value has no reliable textual identity. After a failed
             # continuation, require acknowledgment rather than guessing equality.
             signature = "*"
-        # Only previous failed continuations participate. Live repeated actions
-        # are distinct occurrences and never enter the recovery ledger here.
-        check_effect_replay(attempt.entity, signature)
+        # A local rule handoff can match its own command during this turn.
+        # Ordinary live repetitions never enter the recovery ledger here.
+        check_effect_replay(
+            attempt.entity,
+            signature,
+            service=prepared if kind == "ha_service" else None,
+        )
         if check_alias:
             check_effect_replay(attempt.entity, check_alias)
         receipt = EffectReceipt(

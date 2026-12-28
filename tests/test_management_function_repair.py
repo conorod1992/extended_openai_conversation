@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from copy import deepcopy
 import gc
 from types import SimpleNamespace
@@ -219,8 +218,7 @@ def test_function_group_repair_helpers_preserve_unrelated_groups() -> None:
 
 
 def test_function_health_cache_evicts_oldest_revision(monkeypatch) -> None:
-    cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
-    monkeypatch.setattr(repair, "_health_cache", cache)
+    cache = repair._health_cache()
     monkeypatch.setattr(repair, "_HEALTH_CACHE_LIMIT", 2)
     monkeypatch.setattr(
         repair,

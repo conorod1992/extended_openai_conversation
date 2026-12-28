@@ -41,7 +41,7 @@ def test_wire_token_rejection_removes_partly_written_archive(tmp_path, monkeypat
 async def test_backup_websocket_only_translates_io_errors_with_known_outcome(
     hass, monkeypatch, outcome_reported
 ):
-    fault = OSError("storage temporarily unavailable")
+    fault = OSError("storage temporarily unavailable at /private/backup/alex.json")
     if outcome_reported:
         mark_mutation_failure(fault, "rejected")
     command = AsyncMock(side_effect=fault)
@@ -56,8 +56,11 @@ async def test_backup_websocket_only_translates_io_errors_with_known_outcome(
     if outcome_reported:
         await handler(hass, connection, message)
         connection.send_error.assert_called_once_with(
-            13, "eoai_mutation_rejected", str(fault)
+            13,
+            "eoai_mutation_rejected",
+            "Storage operation failed. Reload and check what was saved before retrying.",
         )
+        assert "/private/" not in str(connection.send_error.call_args)
     else:
         with pytest.raises(OSError) as error:
             await handler(hass, connection, message)

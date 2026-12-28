@@ -442,6 +442,24 @@ async def test_recorder_backend_switch_preserves_history_and_statistics_semantic
     assert rows[0]["mean"] == pytest.approx(70.7)
     assert rows[0]["min"] == pytest.approx(68.0)
     assert rows[0]["max"] == pytest.approx(73.4)
+    report = await NativeFunction().get_statistics(
+        hass,
+        {"statistics_format": "measurements"},
+        {
+            "statistic_ids": ["sensor.recorder_acceptance"],
+            "start_time": start.isoformat(),
+            "end_time": (start + timedelta(hours=2)).isoformat(),
+            "period": "hour",
+            "types": ["mean", "min", "max"],
+            "units": {"temperature": "°F"},
+        },
+        None,
+        _EXPOSED,
+    )
+    series = report["series"]["sensor.recorder_acceptance"]
+    assert series["status"] == "ok"
+    assert series["unit"] == "°F"
+    assert series["rows"] == rows
     assert [row["start"] for row in rows] == [
         start.timestamp(),
         (start + timedelta(hours=1)).timestamp(),
@@ -608,6 +626,18 @@ async def test_external_recorder_connection_loss_then_recovery(
 
     with monkeypatch.context() as outage:
         outage.setattr(engine, "connect", unavailable_connect)
+        end = dt_util.utcnow()
+        query = {
+            "statistic_ids": ["sensor.recorder_acceptance"],
+            "period": "hour",
+            "start_time": (end - timedelta(hours=3)).isoformat(),
+            "end_time": end.isoformat(),
+        }
+        config = {"statistics_format": "measurements"}
+        with pytest.raises(
+            HomeAssistantError, match=r"^Statistics are temporarily unavailable$"
+        ):
+            await NativeFunction().get_statistics(hass, config, query, None, _EXPOSED)
         with pytest.raises(
             HomeAssistantError, match=r"^History is temporarily unavailable$"
         ) as unavailable:
@@ -622,11 +652,15 @@ async def test_external_recorder_connection_loss_then_recovery(
                 _EXPOSED,
             )
         assert isinstance(unavailable.value.__cause__, ConnectionError)
-        assert str(unavailable.value.__cause__) == f"controlled {backend} Recorder outage"
+        assert (
+            str(unavailable.value.__cause__) == f"controlled {backend} Recorder outage"
+        )
 
     hass.states.async_set("sensor.recorder_acceptance", f"{backend}-after-recovery")
     await hass.async_block_till_done()
     await _wait_recording_done(hass)
+    report = await NativeFunction().get_statistics(hass, config, query, None, _EXPOSED)
+    assert "sensor.recorder_acceptance" in report["series"]
 
     recovered = await NativeFunction().get_history(
         hass,

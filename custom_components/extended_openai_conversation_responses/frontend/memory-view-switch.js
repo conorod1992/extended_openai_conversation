@@ -1,4 +1,5 @@
 import {bindOwnedEvent} from "./management-owned-events.js";
+import {bindMemoryExplanations} from "./memory-explanation.js";
 
 export function renderMemoryViewSwitch(panel) {
   return '<div class="view-switch memory-kind-nav" role="group" aria-label="Memory view">'
@@ -8,6 +9,7 @@ export function renderMemoryViewSwitch(panel) {
 }
 
 export function bindMemoryViewSwitch(panel, host) {
+  bindMemoryExplanations(panel, host);
   const viewSwitch = host.querySelector(".view-switch");
   bindOwnedEvent(viewSwitch, "click", "memory-view", async event => {
     const button = event.target.closest(".memory-kind");

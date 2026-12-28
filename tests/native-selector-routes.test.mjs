@@ -25,7 +25,9 @@ await routes.routeAssetPromise(views[0]); assert.equal(first.state.loads,1);
 const retry=shell(), other=await import(`${frontend}?native=failure`);
 retry.state.fail=true;
 const rejected=other.routeAssetPromise(views[0]); retry.release();
-await assert.rejects(rejected,/selector module failed/);
+await assert.rejects(rejected, {
+  name:"Error", message:"Home Assistant selection controls are unavailable",
+});
 assert.equal(other.routeFeaturesReady(views[0]),false);
 retry.state.fail=false;
 await other.routeAssetPromise(views[0]);

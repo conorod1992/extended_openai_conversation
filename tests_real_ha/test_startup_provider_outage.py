@@ -211,9 +211,14 @@ async def test_initial_setup_still_requires_a_successful_probe(
         result = await flow.async_configure(
             first["flow_id"], {CONF_BASE_URL: "https://outage-provider.test/v1"}
         )
+        assert result["step_id"] == "compatible_credentials"
+        assert not probes and "new-key" not in repr(result)
+        result = await flow.async_configure(
+            first["flow_id"], {CONF_API_KEY: "gateway-key"}
+        )
     assert probes == ["/v1/models"]
     assert result["type"] is FlowResultType.FORM
-    assert result["errors"]
+    assert result["errors"] == {"base": "provider_unavailable"}
     assert not hass.config_entries.async_entries(DOMAIN)
 
 

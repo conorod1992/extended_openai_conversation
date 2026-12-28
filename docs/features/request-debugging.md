@@ -44,6 +44,21 @@ The first-text and first-action fields report the first raw text or tool activit
 
 For token and request totals rather than request contents, use [Usage statistics](usage-statistics.md). For provider connectivity and general agent health checks, use **Usage & Maintenance → Diagnostics**.
 
+### Reading the reply time limit
+
+In a captured provider request, `remaining_reply_ms` shows how much time was
+left at dispatch. A true `after_tool` marks a follow-up round. Compare that
+round's `response_received_ms` and `duration_ms` to see how long the provider
+took to start and finish replying. A missing timing means the recorder could
+not observe that stage.
+
+`sdk_submissions` counts entries into the SDK request method during capture.
+Automatic SDK retries and their backoff are disabled on Extended OpenAI's
+provider clients. A prepared request can fail before submission. A missing
+count means no measurement is available. The count cannot establish how a
+proxy handled a request, whether a provider billed it or how many physical
+actions took place. Usage keeps its separate logical request and token totals.
+
 ## Privacy and retention
 
 Only administrators can enable or inspect captures. Capture is off by default and records future runs for the selected agent. The default capture limit is **10 runs**; choose **5**, **10**, **25**, or **50** under **Capture limit**. This is a maximum. Large captures can cause older captures to be removed sooner to stay within the memory limit.
@@ -54,7 +69,7 @@ Use **Browse run** or **Browse request** to read retained fields and provider ev
 
 The recorder checks a bounded prefix of the configured connection credential and its standard URL-encoded variants. It also checks for credentials split within a supported Responses string delta or Chat Completions text or function delta stream. When checking for split credentials, it masks captured Chat tool names and argument fragments whenever the choice or tool-call index is missing or unusable. It uses bounded histories and may mask extra fragments at the limit. Arbitrary encodings, unsupported event fields and fragments spread across unrelated output items or fields may escape detection. Review every capture before sharing.
 
-The run outcome describes the assistant request. The JSON reports capture loss, deliberate credential redaction, intentionally omitted embedding vectors, and unavailable measurements separately. **Presentation truncated** refers to the visible preview. The download includes the material that survived capture limits and redaction.
+The run outcome describes the assistant request. The JSON reports capture loss, deliberate credential redaction, intentionally omitted embedding vectors, and unavailable measurements separately. **Management view truncated** means some retained data did not fit in the preview. **Capture incomplete** means some data was unavailable during capture. The download includes the material that survived capture limits and redaction.
 
 Provider payload character counts and digests describe credential-redacted JSON. A missing measurement means the recorder could not measure that value within its limits. Token estimates use characters divided by four. Input and tool breakdowns based on partial payloads are marked partial. Usage from the provider remains separate.
 

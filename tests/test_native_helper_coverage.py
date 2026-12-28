@@ -9,9 +9,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from custom_components.extended_openai_conversation_responses import ha_actions
 from custom_components.extended_openai_conversation_responses.functions import native
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import service as service_helpers
 
 
 def _registered(target):
@@ -85,7 +85,7 @@ def test_empty_service_selection_cannot_resolve_to_an_implicit_target(hass):
 
 def test_service_participants_filters_mapping_entities(hass) -> None:
     entities = {"light.one": object(), "light.two": object()}
-    target = partial(ha_actions.service_helpers.entity_service_call, object(), entities)
+    target = partial(service_helpers.entity_service_call, object(), entities)
     _services(hass, target)
 
     assert native._service_participants(
@@ -99,7 +99,7 @@ def test_service_participants_filters_mapping_entities(hass) -> None:
 def test_service_participants_accepts_callable_entity_mapping(hass) -> None:
     entities = {"switch.one": object()}
     target = partial(
-        ha_actions.service_helpers.entity_service_call,
+        service_helpers.entity_service_call,
         object(),
         lambda: entities,
     )
@@ -118,7 +118,7 @@ def test_service_participants_filters_legacy_platform_collection(hass) -> None:
         SimpleNamespace(entities={"light.one": object()}),
         SimpleNamespace(entities={"light.two": object()}),
     ]
-    target = partial(ha_actions.service_helpers.entity_service_call, object(), platforms)
+    target = partial(service_helpers.entity_service_call, object(), platforms)
     _services(hass, target)
 
     assert native._service_participants(
@@ -134,10 +134,10 @@ def test_service_participants_filters_legacy_platform_collection(hass) -> None:
     [
         None,
         SimpleNamespace(job=SimpleNamespace(target=lambda: None)),
-        _registered(partial(ha_actions.service_helpers.entity_service_call, object())),
+        _registered(partial(service_helpers.entity_service_call, object())),
         _registered(
             partial(
-                ha_actions.service_helpers.entity_service_call,
+                service_helpers.entity_service_call,
                 object(),
                 object(),
             )

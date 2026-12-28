@@ -12,6 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 import homeassistant
 
@@ -31,13 +32,33 @@ def _parse_args() -> argparse.Namespace:
         default=[],
         help="Additional HA integration needed at runtime but absent from the manifest graph.",
     )
+    parser.add_argument(
+        "--dev-test-requirements",
+        type=Path,
+        help="Resolve test dependencies for Core's native pytest runner.",
+    )
     return parser.parse_args()
+
+
+def dev_test_requirements(path: Path) -> set[str]:
+    """Defer HA-owned pins to the installed development Core and its manifests."""
+    requirements = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not (spec := line.partition("#")[0].strip()):
+            continue
+        name = canonicalize_name(Requirement(spec).name)
+        if name in {"pytest-homeassistant-custom-component", "gazetteer-matcher"}:
+            continue
+        requirements.add("brotli" if name == "brotli" else spec)
+    return requirements
 
 
 def main() -> None:
     args = _parse_args()
     components = Path(next(iter(homeassistant.__path__))) / "components"
     requirements: set[str] = set()
+    if args.dev_test_requirements:
+        requirements.update(dev_test_requirements(args.dev_test_requirements))
     pending = list(args.integration)
     for path in args.manifest:
         manifest = json.loads(path.read_text(encoding="utf-8"))

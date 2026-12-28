@@ -237,6 +237,7 @@ def test_saving_strict_tools_rejects_object_contract_violations(nested, violatio
         assert "items" in str(raised.value)
 
 
+@pytest.mark.usefixtures("hass")
 def test_valid_nullable_nested_strict_tool_is_preserved():
     inner = strict_object({"query": {"type": ["string", "null"]}})
     schema = strict_object({"filters": {"type": "array", "items": inner}})
@@ -264,6 +265,7 @@ def test_strict_validation_reaches_union_branches_and_definitions():
 
 @pytest.mark.parametrize("explicit", [None, "minimal"])
 @pytest.mark.parametrize("quarantined", [False, True])
+@pytest.mark.usefixtures("hass")
 def test_backup_roundtrip_preserves_dynamic_reasoning_default(explicit, quarantined):
     config = {"chat_model": "gpt-5-mini", "functions": []}
     if explicit:

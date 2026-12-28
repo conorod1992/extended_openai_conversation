@@ -35,17 +35,43 @@ _COMPLETE_TEXT = re.compile(rf"[。\uff01\uff1f]{_CLOSERS}|[.!?]{_CLOSERS}(?=\s|
 _LIST_MARKER = re.compile(r"(?m)^[ \t]*[0-9]{1,9}[.)]\Z")
 
 
+# Do not promote a clipped qualifier to a complete instruction. Inspect a
+# bounded suffix only, even when a model emits thousands of short sentences.
+_ABBREVIATION = re.compile(
+    r"(?<!\w)(?:[a-z]|a\.m|p\.m|e\.g|i\.e|mr|mrs|ms|dr|prof|sr|jr|st|"
+    r"approx|est|min|max|sec|hr|hrs|ft|oz|lb|lbs|sq|deg|temp|no|vs|etc|"
+    r"ca|bzw|inkl|env|mme|mlle|p\.ex|aprox|es|ecc|dhr|mevr|ong|np|godz)"
+    rf"\.{_CLOSERS}[ \t\r\n]*\Z",
+    re.IGNORECASE,
+)
+_FENCE = re.compile(
+    r"(?m)^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(?P<marker>`{3,}|~{3,})(?P<info>[^\n]*)"
+)
+
+
 def completed_cutoff_prefix(text: str) -> str:
     """Keep complete prose or lines before the provider stopped mid-answer."""
-    end = 0
-    for boundary in _COMPLETE_TEXT.finditer(text):
-        end = boundary.end()
+    opened = ""
+    start = end = 0
+    for fence in _FENCE.finditer(text):
+        marker = fence["marker"]
+        if not opened:
+            opened, start = marker, fence.start()
+        elif marker.startswith(opened) and not fence["info"].strip():
+            opened = ""
+            end = fence.end()
+    if opened:
+        text = text[:start]
+    for boundary in _COMPLETE_TEXT.finditer(text, end):
+        stop = boundary.end()
+        if boundary[0][0] in ".\n" and _ABBREVIATION.search(
+            text[max(0, stop - 48) : stop]
+        ):
+            continue
+        end = stop
     answer = text[:end].strip()
-    # A cut-off Markdown fence is not a completed text or code block.
-    if answer.count("```") % 2:
-        answer = answer[: answer.rfind("```")].rstrip()
-    if marker := _LIST_MARKER.search(answer):
-        answer = answer[: marker.start()].rstrip()
+    if marker_line := _LIST_MARKER.search(answer):
+        answer = answer[: marker_line.start()].rstrip()
     return answer
 
 

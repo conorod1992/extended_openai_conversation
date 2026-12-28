@@ -66,6 +66,10 @@ describe("Voice & identity management UX", () => {
   it("renders policy controls and a mapping placeholder without mapping picker code", () => {
     const html = renderVoiceIdentityCore(panel);
     expect(html).toContain('data-config="voice_scope_policy"');
+    for (const key of ["voice_scope_policy","voice_unmapped_policy"]) {
+      expect(html).toContain('aria-describedby="detail-' + key + '"');
+      expect(html).toContain('<small id="detail-' + key + '">');
+    }
     expect(html).toContain('id="config-voice_default_user_picker"');
     expect(html).toContain("Loading saved assignments");
     expect(html).not.toContain("<ha-entity-picker");
@@ -77,7 +81,7 @@ describe("Voice & identity management UX", () => {
   it("only displays the legacy fallback when saved and never lets it be newly selected", () => {
     const render = (voice_unmapped_policy) => renderVoiceIdentityCore({
       ...panel, _draft:{...panel._result.config, voice_unmapped_policy},
-    }).match(/data-config="voice_unmapped_policy">([^]*?)<\/select>/)[1];
+    }).match(/data-config="voice_unmapped_policy"[^>]*>([^]*?)<\/select>/)[1];
     expect(render("default_user")).not.toContain('value="device_mapping"');
     expect(render("device_mapping")).toContain('value="device_mapping" disabled selected');
   });

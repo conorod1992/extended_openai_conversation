@@ -1,5 +1,8 @@
 """Real Home Assistant target exclusions at EOAI's service boundaries."""
 
+import asyncio
+from copy import deepcopy
+from functools import wraps
 import logging
 from types import SimpleNamespace
 
@@ -38,7 +41,8 @@ from homeassistant.auth.permissions.const import (
 from homeassistant.auth.permissions.entities import ENTITY_ENTITY_IDS
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.core import Context
+from homeassistant.const import EVENT_CALL_SERVICE
+from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry,
@@ -49,6 +53,7 @@ from homeassistant.helpers import (
     target as target_helpers,
 )
 from homeassistant.helpers.entity_component import EntityComponent
+from homeassistant.setup import async_setup_component
 
 _SUPPORTS_EXCLUSIONS = hasattr(target_helpers, "async_extract_excluded_entity_ids")
 
@@ -58,7 +63,7 @@ async def switch_targets(hass):
     return await _switch_targets(hass)
 
 
-async def _switch_targets(hass):
+async def _switch_targets(hass, *, hidden_unavailable=False):
     effects = []
 
     class ProbeSwitch(SwitchEntity):
@@ -73,10 +78,16 @@ async def _switch_targets(hass):
             self._attr_is_on = True
             self.async_write_ha_state()
 
+        async def async_turn_off(self, **kwargs):
+            self._attr_is_on = False
+            self.async_write_ha_state()
+
     component = EntityComponent(logging.getLogger(__name__), "switch", hass)
     switches = [ProbeSwitch("Exclusion visible"), ProbeSwitch("Exclusion hidden")]
+    switches[1]._attr_available = not hidden_unavailable
     await component.async_add_entities(switches)
     component.async_register_entity_service("turn_on", {}, "async_turn_on")
+    component.async_register_entity_service("turn_off", {}, "async_turn_off")
 
     visible, hidden = (item.entity_id for item in switches)
     area = area_registry.async_get(hass).async_create("Exclusion test")
@@ -95,10 +106,6 @@ async def test_guest_target_rechecked_after_permission_and_registry_changes(
     from copy import deepcopy
     import json
 
-    from custom_components.extended_openai_conversation_responses.const import (
-        DEFAULT_CONF_FUNCTION_TOOLS,
-    )
-    from homeassistant.components import conversation
     from tests_real_ha.test_cross_feature_acceptance import _agent
     from tests_real_ha.test_provider_wire_e2e import (
         _chat_sse_text,
@@ -106,6 +113,11 @@ async def test_guest_target_rechecked_after_permission_and_registry_changes(
         _install_wire,
         _speech,
     )
+
+    from custom_components.extended_openai_conversation_responses.const import (
+        DEFAULT_CONF_FUNCTION_TOOLS,
+    )
+    from homeassistant.components import conversation
 
     agent = await _agent(
         hass, functions=[deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])],
@@ -422,6 +434,386 @@ async def test_excluded_targets_never_require_scope_or_enter_state_and_receipt(
     assert hass.states.get(hidden).state == "off"
 
 
+@pytest.mark.parametrize("domain", ["switch", "homeassistant"])
+async def test_area_filters_only_actual_nonparticipants(hass, domain):
+    """Compare an unavailable sibling and a domain without a power service."""
+    visible, hidden, area_id, _, effects = await _switch_targets(
+        hass, hidden_unavailable=True
+    )
+    registry = entity_registry.async_get(hass)
+    sensor = registry.async_get_or_create("sensor", "test", "no_turn_on").entity_id
+    registry.async_update_entity(sensor, area_id=area_id)
+    hass.states.async_set(sensor, "42")
+    async_expose_entity(hass, "conversation", sensor, False)
+    assert not hass.services.has_service("sensor", "turn_on")
+    assert hass.states.is_state(hidden, "unavailable")
+    data = {"area_id": area_id}
+    context = Context(user_id=MockUser(is_owner=True).add_to_hass(hass).id)
+    await hass.services.async_call(
+        domain, "turn_on", deepcopy(data), blocking=True, context=context
+    )
+    await hass.async_block_till_done()
+    assert effects == [(visible, {})]
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": visible}, blocking=True, context=context
+    )
+    assert hass.states.is_state(visible, "off")
+    effects.clear()
+
+    assert resolve_action_entity_ids(hass, domain, "turn_on", data) == {visible}
+    result = await NativeFunction().execute_service_single(
+        hass,
+        {},
+        {"domain": domain, "service": "turn_on", "service_data": data},
+        SimpleNamespace(context=context),
+        [{"entity_id": visible}],
+    )
+    await hass.async_block_till_done()
+    assert result == {"success": True, "previous_state": {visible: {"state": "off"}}}
+    assert effects == [(visible, {})]
+    assert hass.states.is_state(hidden, "unavailable")
+    assert hass.states.is_state(sensor, "42")
+
+    # A missing delegate must not look like a successful call with no recipients.
+    with pytest.raises(HomeAssistantError, match="participating entities"):
+        NativeFunction().validate_service_targets(
+            hass,
+            {"entity_id": sensor},
+            [{"entity_id": sensor}],
+            domain="homeassistant",
+            service="turn_on",
+        )
+
+
+@pytest.mark.parametrize("selector", ["area", "label", "floor", "device", "entity"])
+async def test_power_checks_indirect_targets_still_visible_to_custom_delegate(
+    hass, switch_targets, selector
+):
+    """Core replaces entity_id but forwards each indirect selector unchanged."""
+    visible, _, _, _, effects = switch_targets
+    floor = floor_registry.async_get(hass).async_create("Mixed targets")
+    area = area_registry.async_get(hass).async_create(
+        "Mixed targets", floor_id=floor.floor_id
+    )
+    label = label_registry.async_get(hass).async_create("Mixed targets")
+    entry = MockConfigEntry(domain="test")
+    entry.add_to_hass(hass)
+    device = device_registry.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={("test", "mixed-switch-and-sensor")},
+        name="Switch with sensor",
+    )
+    device_registry.async_get(hass).async_update_device(device.id, area_id=area.id)
+    registry = entity_registry.async_get(hass)
+    sensor = registry.async_get_or_create("sensor", "test", "additional").entity_id
+    for target in (sensor, visible):
+        registry.async_update_entity(
+            target, area_id=None, device_id=device.id, labels={label.label_id}
+        )
+    hass.states.async_set(sensor, "42")
+    async_expose_entity(hass, "conversation", sensor, False)
+    assert not hass.services.has_service("sensor", "turn_on")
+    calls = []
+
+    async def observe(call):
+        calls.append(deepcopy(dict(call.data)))
+
+    hass.services.async_register("switch", "turn_on", observe)
+    data = {
+        f"{selector}_id": {
+            "area": area.id,
+            "floor": floor.floor_id,
+            "label": label.label_id,
+            "device": device.id,
+            "entity": [visible, sensor],
+        }[selector]
+    }
+    if selector == "area":
+        # Core drops this unrelated explicit ID from the call to switch.turn_on.
+        # Its area selector still includes the sensor on the switch itself.
+        hass.states.async_set("sensor.other_room", "10")
+        data["entity_id"] = ["sensor.other_room"]
+    await hass.services.async_call(
+        "homeassistant", "turn_on", deepcopy(data), blocking=True
+    )
+    (reference,) = calls
+    assert reference["entity_id"] == [visible]
+    if selector != "entity":
+        assert reference[f"{selector}_id"] == data[f"{selector}_id"]
+    calls.clear()
+    arguments = {"domain": "homeassistant", "service": "turn_on", "service_data": data}
+    exposed = [{"entity_id": visible}]
+    native = NativeFunction()
+    if selector != "entity":
+        with pytest.raises(EntityNotExposed):
+            await native.execute_service_single(hass, {}, arguments, None, exposed)
+        assert resolve_action_entity_ids(hass, "homeassistant", "turn_on", data) == {
+            visible,
+            sensor,
+        }
+        assert not calls
+        exposed.append({"entity_id": sensor})
+    assert (await native.execute_service_single(hass, {}, arguments, None, exposed))[
+        "success"
+    ]
+    assert calls == [reference] and not effects
+
+
+@pytest.mark.parametrize("preserve_name", [False, True])
+async def test_unknown_power_wrapper_keeps_all_selected_entities(
+    hass, switch_targets, preserve_name
+):
+    """A replacement might inspect targets that Core would normally skip."""
+    visible, _, _, _, effects = switch_targets
+    private = "sensor.local_only"
+    hass.states.async_set(private, "off")
+    async_expose_entity(hass, "conversation", private, False)
+    original = hass.services.async_services_for_domain("homeassistant")["turn_on"]
+    observed = []
+
+    async def wrapper(call):
+        observed.append(dict(call.data))
+
+    handler = wraps(original.job.target)(wrapper) if preserve_name else wrapper
+    hass.services.async_register("homeassistant", "turn_on", handler)
+    data = {"entity_id": [visible, private]}
+    if _SUPPORTS_EXCLUSIONS:
+        data["exclude"] = {"entity_id": [private]}
+    native = NativeFunction()
+    args = {"domain": "homeassistant", "service": "turn_on", "service_data": data}
+    with pytest.raises(EntityNotExposed):
+        await native.execute_service_single(
+            hass, {}, args, None, [{"entity_id": visible}]
+        )
+    assert not observed and not effects
+    _, receipt = await prepare_service_dispatch(
+        hass, "homeassistant", "turn_on", {"service_data": deepcopy(data)}
+    )
+    assert receipt == {"data": data, "target": {}}
+    forwarded = await native.execute_service_single(
+        hass, {}, args, None, [{"entity_id": visible}, {"entity_id": private}]
+    )
+    assert forwarded["success"] and observed == [data] and not effects
+
+
+@pytest.mark.parametrize("phase", ["authorization", "prepared", "dispatch"])
+async def test_delegated_power_registration_cannot_inherit_an_earlier_check(
+    hass, switch_targets, monkeypatch, phase
+):
+    """Changing just the entity registration must also retire generic calls."""
+    from custom_components.extended_openai_conversation_responses import (
+        ha_actions,
+        ha_service_compat as compat,
+        native_action_plan as plans,
+    )
+
+    visible, _, _, _, effects = switch_targets
+    data = {"entity_id": [visible]}
+    context = Context(user_id=MockUser(is_owner=True).add_to_hass(hass).id)
+    exposed = [{"entity_id": visible}]
+    arguments = {"domain": "homeassistant", "service": "turn_on", "service_data": data}
+    original = hass.services.async_services_for_domain("switch")["turn_on"]
+    calls = []
+
+    async def replacement(call):
+        calls.append(dict(call.data))
+        await original.job.target(call)
+
+    def reload_switch():
+        hass.services.async_register(
+            "switch", "turn_on", replacement, schema=original.schema
+        )
+
+    if phase == "prepared":
+        plan = await plans.async_prepare_native_plan(
+            hass, "execute_service_single", arguments, context, exposed
+        )
+        reload_switch()
+        with pytest.raises(HomeAssistantError, match="changed"):
+            await plans.async_authorize_prepared_action(
+                hass, plan.actions[0], context, exposed
+            )
+    else:
+        owner, name = (
+            (ha_actions, "async_require_control_permission")
+            if phase == "authorization"
+            else (compat, "async_recheck_dispatch_access")
+        )
+        check = getattr(owner, name)
+
+        async def change_while_awaiting(*args, **kwargs):
+            await check(*args, **kwargs)
+            hass.loop.call_soon(reload_switch)
+            await asyncio.sleep(0)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, name, change_while_awaiting)
+            with pytest.raises(HomeAssistantError, match="changed"):
+                await ha_actions.async_call_ha_action(
+                    hass,
+                    "homeassistant",
+                    "turn_on",
+                    data=data,
+                    context=context,
+                    blocking=True,
+                )
+
+    await hass.async_block_till_done()
+    assert not effects and not calls
+    assert hass.states.is_state(visible, "off")
+    # A new command with a fresh check may use the new registration.
+    result = await NativeFunction().execute_service_single(
+        hass, {}, arguments, SimpleNamespace(context=context), exposed
+    )
+    assert result["success"] and calls == [data] and effects == [(visible, {})]
+
+
+@pytest.mark.parametrize("domain", ["switch", "homeassistant"])
+@pytest.mark.parametrize("selector", ["area", "floor", "label", "group"])
+async def test_core_and_prepared_calls_reach_the_same_switches(
+    hass, switch_targets, domain, selector
+):
+    """Match actual HA calls, including a delegated call and raw event context."""
+    visible, hidden, area_id, private_label_id, effects = switch_targets
+    floor = floor_registry.async_get(hass).async_create("Reference floor")
+    area_registry.async_get(hass).async_update(area_id, floor_id=floor.floor_id)
+    shared_label = label_registry.async_get(hass).async_create("Reference label")
+    registry = entity_registry.async_get(hass)
+    registry.async_update_entity(visible, labels={shared_label.label_id})
+    registry.async_update_entity(
+        hidden, labels={shared_label.label_id, private_label_id}
+    )
+    if selector == "group":
+        assert await async_setup_component(
+            hass, "group", {"group": {"probe_pair": {"entities": [visible, hidden]}}}
+        )
+        await hass.async_block_till_done()
+        assert set(hass.states.get("group.probe_pair").attributes["entity_id"]) == {
+            visible,
+            hidden,
+        }
+        selection = {"entity_id": ["group.probe_pair", visible]}
+    else:
+        selection = {
+            f"{selector}_id": {
+                "area": area_id,
+                "floor": floor.floor_id,
+                "label": shared_label.label_id,
+            }[selector]
+        }
+    context = Context(user_id=MockUser(is_owner=True).add_to_hass(hass).id)
+    exposed = [{"entity_id": visible}]
+    native = NativeFunction()
+
+    async def dispatch(data):
+        return await native.execute_service_single(
+            hass,
+            {},
+            {"domain": domain, "service": "turn_on", "service_data": deepcopy(data)},
+            SimpleNamespace(context=context),
+            exposed,
+        )
+
+    with pytest.raises(EntityNotExposed):
+        await dispatch(selection)
+    assert not effects
+    expected = {visible, hidden}
+    if _SUPPORTS_EXCLUSIONS:
+        selection["exclude"] = {"label_id": [private_label_id]}
+        expected = {visible}
+    else:
+        async_expose_entity(hass, "conversation", hidden, True)
+        exposed.append({"entity_id": hidden})
+
+    events = []
+    await hass.async_block_till_done()
+
+    @callback
+    def observe_call(event):
+        # Executor jobs can finish out of order. Observe dispatch on HA's loop.
+        events.append(event)
+
+    unsubscribe = hass.bus.async_listen(EVENT_CALL_SERVICE, observe_call)
+
+    def observe():
+        assert sorted(effects) == [(item, {}) for item in sorted(expected)]
+        assert {
+            item for item in (visible, hidden) if hass.states.is_state(item, "on")
+        } == expected
+        assert all(event.context is context for event in events)
+        assert [event.data["domain"] for event in events] == (
+            ["homeassistant", "switch"] if domain == "homeassistant" else ["switch"]
+        )
+        return [deepcopy(dict(event.data)) for event in events]
+
+    try:
+        await hass.services.async_call(
+            domain, "turn_on", deepcopy(selection), blocking=True, context=context
+        )
+        await hass.async_block_till_done()
+        reference = observe()
+        await hass.services.async_call(
+            "switch",
+            "turn_off",
+            {"entity_id": sorted(expected)},
+            blocking=True,
+            context=context,
+        )
+        await hass.async_block_till_done()
+        assert all(hass.states.is_state(item, "off") for item in (visible, hidden))
+        effects.clear()
+        events.clear()
+
+        result = await dispatch(selection)
+        await hass.async_block_till_done()
+        assert result == {
+            "success": True,
+            "previous_state": {item: {"state": "off"} for item in expected},
+        }
+        assert observe() == reference
+    finally:
+        unsubscribe()
+
+
+async def test_wrapped_entity_dispatch_keeps_the_whole_uncertain_scope(
+    hass, switch_targets
+):
+    """An unfamiliar wrapper may consume selectors or interpret exclude as data."""
+    visible, hidden, area_id, _, effects = switch_targets
+    original = hass.services.async_services_for_domain("switch")["turn_on"]
+    observed = []
+
+    async def wrapper(call):
+        observed.append(deepcopy(dict(call.data)))
+        await original.job.target(call)
+
+    hass.services.async_register("switch", "turn_on", wrapper, schema=original.schema)
+    data = {"area_id": [area_id]}
+    if _SUPPORTS_EXCLUSIONS:
+        data["exclude"] = {"entity_id": [hidden]}
+    _, receipt = await prepare_service_dispatch(
+        hass, "switch", "turn_on", {"service_data": deepcopy(data)}
+    )
+    assert receipt["data"] == data
+    assert "_power_recovery" not in receipt
+    with pytest.raises(EntityNotExposed):
+        await NativeFunction().execute_service_single(
+            hass,
+            {},
+            {"domain": "switch", "service": "turn_on", "service_data": data},
+            None,
+            [{"entity_id": visible}],
+        )
+    assert not observed and not effects
+    await hass.services.async_call("switch", "turn_on", deepcopy(data), blocking=True)
+    assert observed == [data]
+    assert sorted(effects) == (
+        [(visible, {})]
+        if _SUPPORTS_EXCLUSIONS
+        else sorted([(visible, {}), (hidden, {})])
+    )
+
+
 @pytest.mark.parametrize(
     "exclusion", ["opaque option", {"entity_id": "switch.exclusion_hidden"}]
 )
@@ -455,12 +847,17 @@ async def test_custom_service_keeps_exclude_data_and_target_checks(
         )
     assert not calls
 
+    await hass.services.async_call(
+        "switch", "custom_action", deepcopy(data), blocking=True
+    )
+    assert len(calls) == 1
+    reference = calls.pop()
     result = await native.execute_service_single(
         hass, {}, args, None, [{"entity_id": visible}, {"entity_id": hidden}]
     )
     assert result["success"]
     assert set(result["previous_state"]) == {visible, hidden}
-    assert calls == [data]
+    assert calls == [reference] == [data]
     assert not effects
 
 

@@ -1402,6 +1402,7 @@ async def test_crud_duplicate_and_persistence_round_trip() -> None:
     assert store.saves >= 4
 
 
+@pytest.mark.usefixtures("hass")
 async def test_slot_function_rule_persistence_round_trip() -> None:
     store = MemoryStore()
     rules = RequestRules(store)
@@ -1443,6 +1444,7 @@ async def test_legacy_flat_action_is_persisted_as_native_action() -> None:
     }
 
 
+@pytest.mark.usefixtures("hass")
 def test_native_script_constructs_and_templates_validate() -> None:
     rule = local_rule(phrases=["Set lights to {level}"], match_type="sentence_pattern")
     rule["action"]["actions"] = [
@@ -1473,6 +1475,7 @@ def test_native_script_constructs_and_templates_validate() -> None:
     assert validated["slots"] == [{"name": "level"}]
 
 
+@pytest.mark.usefixtures("hass")
 def test_native_dynamic_duration_and_iteration_templates_validate() -> None:
     rule = local_rule()
     rule["action"]["actions"] = [
@@ -1508,6 +1511,7 @@ def test_native_malformed_dynamic_duration_template_is_rejected() -> None:
         validate_rule(rule)
 
 
+@pytest.mark.usefixtures("hass")
 def test_native_script_variable_is_not_a_captured_request_slot() -> None:
     rule = local_rule()
     rule["action"]["actions"] = [
@@ -1522,6 +1526,7 @@ def test_native_script_variable_is_not_a_captured_request_slot() -> None:
     assert validated["action"]["actions"] == rule["action"]["actions"]
 
 
+@pytest.mark.usefixtures("hass")
 def test_native_compact_jinja_round_trips_without_legacy_rewriting() -> None:
     rule = local_rule()
     rule["action"]["actions"] = [

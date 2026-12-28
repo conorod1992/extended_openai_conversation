@@ -31,8 +31,6 @@ export function startOverviewBroadcastSnapshot(panel) {
   return ownAuthenticationRead(panel, panel._hass.callWS({type: WS_BROADCAST, action: "snapshot"}));
 }
 
-if (typeof document === "undefined") await ensureOverviewModule();
-
 function queueRender(panel) {
   // The snapshot's implementation may finish after its route or assistant retires.
   const assetToken = panel._eocViewAssetToken;
@@ -42,8 +40,8 @@ function queueRender(panel) {
         || panel._agentId !== agentId) return;
     if (failure.length) {
       const [err] = failure;
-      panel._eocFrontendFailureView = "overview";
-      panel._error = `Unable to load Overview: ${err.message || String(err)}`;
+      panel._error = `Unable to load Overview: ${err?.message || String(err)}`;
+      panel._eocFrontendFailure = {view:"overview", message:panel._error};
     }
     panel._render?.();
   };

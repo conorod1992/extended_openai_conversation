@@ -311,10 +311,10 @@ function pipelineNotice(panel) {
   if (!panel._data?.is_admin) return "";
   const conflicts = (panel._result?.pipeline_conflicts || []).map(({name}) => panel._e(name));
   return conflicts.length
-    ? `<section class="notice warning" aria-label="Assist pipeline warning"><strong>Home Assistant can handle commands before Guest Mode</strong><p><strong>Prefer local handling</strong> is on for ${conflicts.join(", ")}. Turn it off for pipelines that rely on Guest Mode. Home Assistant evaluates sentence triggers separately.</p>${panel._result?.pipeline_conflict_check !== true ? "<p>Other Assist pipelines could not be checked. Verify their local handling settings as well.</p>" : ""}</section>`
+    ? `<section class="notice warning" aria-label="Assist pipeline warning"><strong>Home Assistant can handle commands before Guest Mode</strong><p><strong>Prefer handling commands locally</strong> is on for ${conflicts.join(", ")}. Turn it off for pipelines that rely on Guest Mode. Home Assistant evaluates sentence triggers separately.</p>${panel._result?.pipeline_conflict_check !== true ? "<p>Other Assist pipelines could not be checked. Verify their local handling settings as well.</p>" : ""}</section>`
     : panel._result?.pipeline_conflict_check === true
       ? '<p class="help">No Assist pipeline conflicts found. Guest Mode applies to requests that reach Extended OpenAI.</p>'
-      : '<p class="help">Assist pipelines could not be checked. Verify that Prefer local handling is off for pipelines that rely on Guest Mode.</p>';
+      : '<p class="help">Assist pipelines could not be checked. Verify that Prefer handling commands locally is off for pipelines that rely on Guest Mode.</p>';
 }
 
 export function guestMode(panel) {

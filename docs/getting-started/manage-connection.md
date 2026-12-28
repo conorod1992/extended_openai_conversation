@@ -41,6 +41,10 @@ models. Requests can still send the key. EOAI also checks saved assistant,
 AI Task and enabled model-routing settings for known incompatibilities. These
 checks do not establish that each model, tool or deployment will work.
 
+For a compatible server, **Use complete replies** applies to all agents on the connection. Turn it on if the server rejects streaming or expects a text field alongside Chat tool calls. Use `local-no-key` when reconfiguring a server that accepts a placeholder key.
+
+New compatible and Azure setups use credentials specific to that connection. They exclude automatic OpenAI organization, project and custom headers from the Home Assistant process. Older connections retain their previous behavior. Check those environment settings before changing destinations on an older entry. A new dated Azure connection stops before contacting the server if `AZURE_OPENAI_AD_TOKEN` could override the chosen credentials. Check whether your Azure deployment supports the v1 endpoint before changing environment settings shared with other integrations.
+
 The update targets the existing entry and keeps its assistant IDs and settings.
 If validation fails, correct the settings and retry. If Home Assistant cannot
 confirm the update or the entry fails to load, check the entry status before

@@ -1,0 +1,49 @@
+spec:
+  name: play_area_playlist
+  description: >-
+    Start the configured playlist on one Music Assistant player.
+    Ask for an area if missing. A preview or submission never proves audible playback.
+  parameters:
+    type: object
+    additionalProperties: false
+    properties:
+      room:
+        type: string
+        enum: [kitchen, study]
+    required: [room]
+function:
+  type: script
+  sequence:
+    - variables:
+        preview_only: true
+        player: "{{ {'kitchen': 'media_player.kitchen_ma', 'study': 'media_player.study_ma'}[room] }}"
+        playlist: House mix
+    - variables:
+        _function_result:
+          status: preview
+          action: music_assistant.play_media
+          target: "{{ player }}"
+          area: "{{ room }}"
+          playlist: "{{ playlist }}"
+          unverified: Area assignment, access, grouping, library match and playback
+    - if: "{{ preview_only is sameas false }}"
+      then:
+        - if: "{{ area_id(player) == room and has_value(player) }}"
+          then:
+            - action: music_assistant.play_media
+              target:
+                entity_id: "{{ player }}"
+              data:
+                media_type: playlist
+                media_id: "{{ playlist }}"
+                enqueue: play
+            - variables:
+                _function_result:
+                  status: submitted
+                  target: "{{ player }}"
+                  unverified: Check the player before trying again
+          else:
+            - variables:
+                _function_result:
+                  status: check_player_and_area
+                  target: "{{ player }}"

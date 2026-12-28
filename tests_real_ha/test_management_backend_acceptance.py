@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -363,6 +364,84 @@ async def test_prompt_preview_actions_reach_real_websocket_without_mutating_conf
     )
     assert after["revision"] == before["revision"]
     assert after["config"] == before["config"]
+
+
+@pytest.mark.asyncio
+async def test_support_preview_requires_admin_and_explicit_capture_opt_in(
+    hass: HomeAssistant, hass_ws_client: Any, monkeypatch
+) -> None:
+    """Keep support requests strictly local and separate from the debug export."""
+    from custom_components.extended_openai_conversation_responses.debug import (
+        get_debug_manager,
+    )
+
+    marker = "Private conversation and deployment"
+    entry = _entry(marker)
+    await _setup_entry(hass, entry)
+    agent = _conversation_subentry(entry)
+    before = agent.data
+    admin = await _admin_client(hass, hass_ws_client)
+    user = MockUser(id="support-reader", is_owner=False, groups=[])
+    user.add_to_hass(hass)
+    refresh = await hass.auth.async_create_refresh_token(user, CLIENT_ID)
+    reader = await hass_ws_client(hass, hass.auth.async_create_access_token(refresh))
+    command = {"entry": entry, "section": "diagnostics", "action": "support_preview"}
+    denied = await _management_response(
+        reader, **command, settings={"include_debug": True}
+    )
+    assert denied["success"] is False
+    assert "Administrator" in denied["error"]["message"]
+
+    manager = get_debug_manager(hass, entry.entry_id, agent.subentry_id)
+    assert not manager.enabled
+    network = AsyncMock(
+        side_effect=AssertionError("Support preview contacted provider")
+    )
+    monkeypatch.setattr(entry.runtime_data, "post", network)
+    initial = await _management_call(admin, **command, settings={"include_debug": True})
+    assert initial["capture"] is None
+    assert not manager.enabled
+    manager.configure(enabled=True)
+    trace = manager.begin(
+        entry_id=entry.entry_id,
+        subentry_id=agent.subentry_id,
+        user_input={"text": marker},
+        incoming_conversation_id=marker,
+    )
+    trace.record_phase("provider_response", {"output": marker})
+    manager.finish(trace, successful=False, error=RuntimeError(marker))
+    try:
+        plain = await _management_call(admin, **command)
+        assert "capture" not in plain
+        assert plain["provider"] == "openai"
+        assert plain["definitions"] > 0
+        captured = await _management_call(
+            admin, **command, settings={"include_debug": True}
+        )
+        assert captured.pop("capture") == {
+            "incomplete": False,
+            "result": "failed",
+            "phase": "provider_response",
+            "effect": None,
+        }
+        assert captured == plain
+        for secret in (
+            entry.entry_id,
+            agent.subentry_id,
+            entry.data[CONF_API_KEY],
+            marker,
+        ):
+            assert secret not in json.dumps(plain)
+        bad = await _management_response(
+            admin, **command, settings={"include_debug": "yes"}
+        )
+        assert bad["success"] is False
+        assert manager.enabled and len(manager.summaries()) == 1
+        assert _conversation_subentry(entry).data is before
+        network.assert_not_awaited()
+    finally:
+        manager.configure(enabled=False)
+        manager.clear()
 
 
 @pytest.mark.asyncio
@@ -854,7 +933,6 @@ async def test_undercovered_management_mutations_survive_reload(hass, hass_ws_cl
 
 @pytest.mark.parametrize("action", ["duplicate", "import"])
 async def test_configuration_transfer_survives_reload(hass, hass_ws_client, action):
-    import json
     import yaml
     from custom_components.extended_openai_conversation_responses.agent_config import configured_function_tools_from_data
 

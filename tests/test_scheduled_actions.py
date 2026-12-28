@@ -822,6 +822,7 @@ async def test_missing_scheduler_guidance_follows_ha_recognition(
         require_positive_delay=on_delayed.called
     ).with_delayed_action_preference(options)
     guidance = snapshot.prompt_for([])
+    assert "Send delayed actions to Function Tools is enabled" in guidance
     assert ("Home Assistant recognised the current request" in guidance) is recognized
     assert (
         "No delay-capable EOAI Function Tool is available in this request." in guidance

@@ -81,7 +81,7 @@ pytest_add_cli_args_test_selection = [
 # Campaigns inherit source_paths from the Function Tool default above.
 [tool.mutation-campaigns.function-tools]
 # Preserve the original unfiltered run within the four-module allowlist.
-# Mutmut 3.7.0 produces no mutants for the decorated FunctionCallBudget class.
+# Mutmut 3.10 includes methods on the decorated FunctionCallBudget class.
 selectors = ["*"]
 # Bound individual tests so stalled mutants fail before Mutmut's worker deadline.
 pytest_add_cli_args = ["--timeout=10"]
@@ -97,7 +97,10 @@ selectors = [
 
 [tool.mutation-campaigns.function-groups]
 only_mutate = ["custom_components/extended_openai_conversation_responses/function_groups.py"]
-pytest_add_cli_args_test_selection = ["tests/test_function_groups_mutation.py"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_function_groups_mutation.py",
+    "tests/test_function_group_round_admission.py",
+]
 selectors = [
     "custom_components.extended_openai_conversation_responses.function_groups.x__available_group_sets__mutmut_*",
     "custom_components.extended_openai_conversation_responses.function_groups.x_assemble_function_tools__mutmut_*",

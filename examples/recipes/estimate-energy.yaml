@@ -1,0 +1,46 @@
+spec:
+  name: estimate_energy
+  description: Estimate consumption from rated power and runtime. A preview is not an estimate.
+  parameters:
+    type: object
+    additionalProperties: false
+    properties:
+      watts:
+        type: integer
+        minimum: 1
+        maximum: 10000
+      minutes:
+        type: integer
+        minimum: 1
+        maximum: 1440
+    required: [watts, minutes]
+function:
+  type: script
+  sequence:
+    - variables:
+        preview_only: true
+        selected: script.eoai_energy_estimate
+    - variables:
+        _function_result:
+          status: preview
+          target: "{{ selected }}"
+          watts: "{{ watts }}"
+          minutes: "{{ minutes }}"
+          unverified: Script installation, access and returned estimate
+    - if: "{{ preview_only is sameas false }}"
+      then:
+        - action: "{{ selected }}"
+          target:
+            entity_id: "{{ selected }}"
+          data:
+            watts: "{{ watts }}"
+            minutes: "{{ minutes }}"
+          response_variable: reply
+        - variables:
+            _function_result: >-
+              {{ {'status': 'estimate', 'energy': reply.energy, 'unit': 'kWh'}
+                 if reply is mapping and reply.get('status') == 'estimate'
+                 and reply.get('energy') is number and reply.get('energy') is not boolean
+                 and is_number(reply.energy) and 0 <= reply.energy <= 240
+                 and reply.get('unit') == 'kWh'
+                 else {'status': 'unavailable'} }}

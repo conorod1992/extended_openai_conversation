@@ -1,4 +1,4 @@
-const DOCS_ROOT = "https://github.com/conorod1992/extended_openai_conversation/blob/develop/docs";
+const DOCS_ROOT = "https://conorod1992.github.io/extended_openai_conversation";
 
 export const HELP_METADATA = Object.freeze({
   api_mode: Object.freeze({
@@ -10,7 +10,7 @@ export const HELP_METADATA = Object.freeze({
       { term: "Chat Completions", text: "Uses the widely supported Chat Completions API style." },
     ],
     keywords: "provider compatible endpoint responses chat completions auto",
-    href: `${DOCS_ROOT}/features/responses-api.md`,
+    href: `${DOCS_ROOT}/features/responses-api/`,
   }),
   continue_conversation: Object.freeze({
     title: "Listen for a follow-up",
@@ -20,7 +20,7 @@ export const HELP_METADATA = Object.freeze({
       { term: "Conditional", text: "Lets the model decide whether an immediate reply is expected, using the integration's continuation tool." },
     ],
     keywords: "follow-up follow up keep listening immediate turn home assistant default conditional",
-    href: `${DOCS_ROOT}/features/voice-followups.md`,
+    href: `${DOCS_ROOT}/features/voice-followups/`,
   }),
   conversation_continuity: Object.freeze({
     title: "Remember recent conversation",
@@ -31,19 +31,19 @@ export const HELP_METADATA = Object.freeze({
       { term: "Remember by user across devices", text: "Mapped voice devices for one user can share a recent conversation. Signed-in requests have separate live conversations and may access the same eligible retained data." },
     ],
     keywords: "conversation continuity resume separate Assist invocation cross-device satellite user device speaker recognition",
-    href: `${DOCS_ROOT}/features/conversation-continuity.md`,
+    href: `${DOCS_ROOT}/features/conversation-continuity/`,
   }),
   conversation_timeout: Object.freeze({
     title: "Conversation timeout",
     paragraphs: ["This inactivity timeout applies only to active model context. Every successful turn resets it. It is separate from archive retention and archive session timeout."],
     keywords: "inactivity timeout fresh conversation reset context archive separate",
-    href: `${DOCS_ROOT}/features/conversation-continuity.md`,
+    href: `${DOCS_ROOT}/features/conversation-continuity/`,
   }),
   web_search_context: Object.freeze({
     title: "Web search detail",
     paragraphs: ["Low, Medium, and High ask the provider for progressively more search context. More context can improve coverage, but may increase the amount of material sent back with a search."],
     keywords: "web current provider low medium high amount coverage",
-    href: `${DOCS_ROOT}/features/web-search.md`,
+    href: `${DOCS_ROOT}/features/web-search/`,
   }),
   knowledge_library: Object.freeze({
     title: "Knowledge, memory, and archive",
@@ -54,7 +54,7 @@ export const HELP_METADATA = Object.freeze({
       { term: "Archive", text: "Retained conversation history." },
     ],
     keywords: "local reference sources documents maintained searchable separate persistent memory history",
-    href: `${DOCS_ROOT}/features/knowledge-library.md`,
+    href: `${DOCS_ROOT}/features/knowledge-library/`,
   }),
   memory_mode: Object.freeze({
     title: "Persistent memory modes",
@@ -65,7 +65,7 @@ export const HELP_METADATA = Object.freeze({
       { term: "Automatic", text: "The agent may also save useful durable facts automatically, within the configured mode and access permissions." },
     ],
     keywords: "persistent remembered durable facts across conversations manual automatic safety history archive",
-    href: `${DOCS_ROOT}/features/persistent-memory.md`,
+    href: `${DOCS_ROOT}/features/persistent-memory/`,
   }),
   temporary_memory: Object.freeze({
     title: "Short-term memory",
@@ -77,25 +77,25 @@ export const HELP_METADATA = Object.freeze({
     ],
     example: "My parents are visiting this weekend → remembered until the end of Sunday without asking for an exact departure time.",
     keywords: "temporary ephemeral short-term memory automatic silent expiry balanced eager today weekend",
-    href: `${DOCS_ROOT}/features/temporary-memory.md`,
+    href: `${DOCS_ROOT}/features/temporary-memory/`,
   }),
   archive_model_search: Object.freeze({
     title: "Model archive search",
     paragraphs: ["When enabled, the agent receives a bounded search tool for retained conversations in the current data scope. This is useful when an earlier discussion may answer the current request."],
     keywords: "prior discussions retained conversations model search current scope lexical history",
-    href: `${DOCS_ROOT}/features/conversation-archive.md`,
+    href: `${DOCS_ROOT}/features/conversation-archive/`,
   }),
   shared_archive: Object.freeze({
     title: "Shared-household archive",
     paragraphs: ["Allows eligible conversations assigned to the shared household scope to be retained. It does not make private user-scoped archives shared."],
     keywords: "shared household eligible scope privacy retained conversations",
-    href: `${DOCS_ROOT}/features/conversation-archive.md`,
+    href: `${DOCS_ROOT}/features/conversation-archive/`,
   }),
   archive_session_timeout: Object.freeze({
     title: "Archive session timeout",
     paragraphs: ["After this much inactivity, the next turn normally starts a new archive session. Private mode persists while the live conversation continues."],
     keywords: "inactivity new conversation archive session minutes split",
-    href: `${DOCS_ROOT}/features/conversation-archive.md`,
+    href: `${DOCS_ROOT}/features/conversation-archive/`,
   }),
   voice_scope_policy: Object.freeze({
     title: "Unidentified voice requests",
@@ -107,7 +107,7 @@ export const HELP_METADATA = Object.freeze({
       { term: "Use a device assignment", text: "Uses the saved assignment for the Home Assistant device. A legacy Assist satellite assignment can apply when the device has no assignment. The same assignment applies to anyone speaking through the device." },
     ],
     keywords: "speaker unidentified owner unretained shared default user device mapping satellite scope",
-    href: `${DOCS_ROOT}/features/voice-identity.md`,
+    href: `${DOCS_ROOT}/features/voice-identity/`,
   }),
   voice_unmapped_policy: Object.freeze({
     title: "Unassigned-device fallback",
@@ -118,7 +118,7 @@ export const HELP_METADATA = Object.freeze({
       { term: "Use the default user", text: "Uses the configured default user's memories and history." },
     ],
     keywords: "speaker unresolved unknown device satellite fallback owner mapping unretained shared",
-    href: `${DOCS_ROOT}/features/voice-identity.md`,
+    href: `${DOCS_ROOT}/features/voice-identity/`,
   }),
   shared_memory_mode: Object.freeze({
     title: "Shared household memory",
@@ -128,13 +128,13 @@ export const HELP_METADATA = Object.freeze({
       { term: "Automatic", text: "The agent may also save durable shared facts automatically when the agent's Memory mode permits it." },
     ],
     keywords: "household persistent memory disabled explicit automatic shared facts",
-    href: `${DOCS_ROOT}/features/persistent-memory.md`,
+    href: `${DOCS_ROOT}/features/persistent-memory/`,
   }),
   voice_device_mappings: Object.freeze({
     title: "Voice device assignments",
     paragraphs: ["Select an Assist satellite to assign its device to a Home Assistant user, shared household data, or no retained data. Review the unassigned-device fallback before removing an assignment."],
     keywords: "voice satellite source device id user owner shared unretained json mapping",
-    href: `${DOCS_ROOT}/features/voice-identity.md`,
+    href: `${DOCS_ROOT}/features/voice-identity/`,
   }),
   custom_replacements: Object.freeze({
     title: "Custom spoken replacements",
@@ -146,7 +146,7 @@ export const HELP_METADATA = Object.freeze({
     title: "Conversation history token limit",
     paragraphs: ["This threshold uses provider input tokens or a local estimate when unavailable, not a message count. Higher values preserve more history but can use more context and tokens. What is retained depends on the truncation strategy."],
     keywords: "tokens context size message count threshold history limit",
-    href: `${DOCS_ROOT}/features/context-management.md`,
+    href: `${DOCS_ROOT}/features/context-management/`,
   }),
   context_truncation: Object.freeze({
     title: "Conversation history trimming",
@@ -156,7 +156,7 @@ export const HELP_METADATA = Object.freeze({
       { term: "Summarize older messages", text: "Summarizes older turns with a bounded request and keeps recent raw turns. Output-token exhaustion allows one bounded retry; failure falls back to Keep recent." },
     ],
     keywords: "truncate clear summarize recent older messages context history strategy",
-    href: `${DOCS_ROOT}/features/context-management.md`,
+    href: `${DOCS_ROOT}/features/context-management/`,
   }),
   reasoning_effort: Object.freeze({
     title: "Reasoning effort",
@@ -186,10 +186,10 @@ export const HELP_METADATA = Object.freeze({
       { term: "Always available", text: "Sends full definitions on every request, matching existing behaviour." },
       { term: "Load when needed", text: "Withholds full definitions until the model requests the group; loaded groups remain available for the active conversation." },
       { term: "Function YAML", text: "spec describes the model-facing schema and function tells Extended OpenAI how to execute it. Grouping does not change this format or its validation." },
-      { term: "Enabled", text: "Uses the same saved state in the Functions page and Home Assistant enable/disable actions. Disabled is a capability boundary, not a prompt preference." },
+      { term: "Enabled", text: "Uses the same saved state on the Function Tools page and Home Assistant enable/disable actions. Disabled is a capability boundary, not a prompt preference." },
     ],
     keywords: "group on demand load when needed tokens catalogue yaml spec schema validate execute built in enabled disabled",
-    href: `${DOCS_ROOT}/functions/index.md`,
+    href: `${DOCS_ROOT}/functions/`,
   }),
 });
 

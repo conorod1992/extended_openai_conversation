@@ -29,7 +29,7 @@ export function invalidateImportPreview(panel, applyButton, summary) {
   panel._importDocument = null;
   panel._importRevision = null;
   panel._importShortenedRetention = null;
-  panel._importAccess = "";
+  panel._importAccess = null;
   if (applyButton) applyButton.disabled = true;
   if (summary) summary.textContent = "Validate the document to preview it.";
 }
@@ -156,10 +156,14 @@ export function openConfigurationImport(panel) {
       panel._importShortenedRetention = result.shortened_usage_retention || null;
       const saved = mode === "current" ? panel._configData?.config || {} : {};
       const imported = result.config || {};
-      panel._importAccess = permissionChangeText(saved, imported);
-      const camera = cameraPermissionText(imported.camera_inspection, saved.camera_inspection);
+      const shared = mode === "new" || sharesConnection(panel);
+      const access = importedAccessText(imported.read_only, imported.camera_inspection && !saved.camera_inspection, result.summary.shortcut_creation, shared);
+      panel._importAccess = {
+        message:mode === "new" && imported.read_only ? access : permissionChangeText(saved, imported, shared),
+        title:result.title, readOnly:imported.read_only === true,
+      };
       const retentionNotice = usageRetentionDeletionNotice(panel._importShortenedRetention);
-      importSummary.textContent = `${result.title} / ${result.summary.model} / ${result.summary.tools} tools / ${result.summary.function_groups} function groups / ${result.summary.speech_rules} speech rules. ${[retentionNotice, camera, shortcutGrantText(result.summary.shortcut_creation)].filter(Boolean).join(" ")}`;
+      importSummary.textContent = `${result.title} / ${result.summary.model} / ${result.summary.tools} tools / ${result.summary.function_groups} function groups / ${result.summary.speech_rules} speech rules. ${[retentionNotice, access].filter(Boolean).join(" ")}`;
       importApply.disabled = false;
     } catch (err) {
       if (!current()) return;
@@ -203,8 +207,11 @@ export async function applyConfigurationImport(panel, root) {
     return;
   }
   const retentionNotice = usageRetentionDeletionNotice(panel._importShortenedRetention);
-  const permissions = panel._importAccess;
-  if (mode === "new" && permissions && !await panel._confirm("Allow assistant access?", permissions, "Import")) return;
+  const {message:permissions, readOnly, title} = panel._importAccess || {};
+  if (mode === "new" && permissions && !await panel._confirm(
+    readOnly ? "Import a read-only assistant?" : "Allow assistant access?",
+    permissions, "Import", {title, entry_title:panel._selectedAgent?.()?.entry_title}, {danger:!readOnly},
+  )) return;
   if (mode === "current" && !await panel._confirm(
     `Overwrite ${panel._selectedAgent?.()?.title || "this assistant"}?`,
     ["The saved configuration will be replaced.", panel._configDirty && "Your unsaved shared draft will be discarded.", permissions, retentionNotice].filter(Boolean).join(" "),
@@ -274,4 +281,4 @@ export async function applyConfigurationImport(panel, root) {
     button.disabled = !panel._importDocument || Boolean(panel._eocImportRecovery);
   }
 }
-import {cameraPermissionText, permissionChangeText, shortcutGrantText} from "./shortcut-settings.js";
+import {importedAccessText, permissionChangeText, sharesConnection} from "./shortcut-settings.js";

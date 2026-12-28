@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -146,14 +147,22 @@ RELEASE_PROCESS_RECOVERY_MINIMUMS = {
 }
 
 
+@lru_cache(maxsize=32)
+def _selected_cases(nodes: tuple[str, ...], selectors: tuple[str, ...]) -> frozenset[str]:
+    """Reuse the reviewed selection across shards and independent evidence checks.
+
+    Both inputs are snapshots. A changed selector or case list must invalidate
+    the result even when a caller edits the same contract object in place.
+    """
+    return frozenset(node for node in nodes if any(selected(node, p) for p in selectors))
+
+
 def expected_cases(contract, campaign, *, release=False, full_process_recovery=True):
     # The reviewed selector catalog is the independent obligation boundary.
     # Never infer it from the live workflow: narrowing a workflow selector must
     # leave the already-reviewed required cases intact.
     selectors = contract.get("selections", {}).get(campaign, [])
-    python = {
-        node for node in contract["pytest"] if any(selected(node, p) for p in selectors)
-    }
+    python = set(_selected_cases(tuple(contract["pytest"]), tuple(selectors)))
     browser = set(contract.get("browser", {}).get(campaign, []))
     if release and campaign == "feature-crossroads":
         python -= RELEASE_WEEKLY_ONLY_CASES

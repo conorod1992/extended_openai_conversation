@@ -45,6 +45,10 @@ Stored values may enter later model prompts, full private backups, selected cust
 
 The upgraded Temporary Memory store protects saved records during a downgrade. Older releases such as 6.8.3 leave the upgraded store on disk and cannot open it. Reinstalling the newer integration reopens the preserved records with their original expiry.
 
+## Review a short-term fact
+
+In **Data & Memory → Memories**, select the short-term list and check the owner and expiry. Expand [Why did it remember this?](persistent-memory.md#why-did-it-remember-this) to check automatic recall and the latest eligible live session. The session and the fact can expire at different times. Edit or delete the fact if it is wrong. A [read-only assistant](read-only-assistant.md) cannot make that change in conversation.
+
 ## Limits and reminders
 
 Each agent can retain up to 100 active temporary memories. A record holds up to 500 characters of content and a 64-character category. Automatic context includes at most 30 records and 6,000 characters, so retaining a record does not guarantee that it is included in every request.

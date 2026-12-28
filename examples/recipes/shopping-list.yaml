@@ -1,0 +1,77 @@
+spec:
+  name: add_shopping_item_once
+  description: >-
+    Ask which list if unclear. Check open items before adding one item.
+    For several items, call once per item and report each result separately.
+    Preview means nothing was added. Submitted requires verification.
+  parameters:
+    type: object
+    additionalProperties: false
+    properties:
+      list_name:
+        type: string
+        enum: [groceries, hardware]
+      item_name:
+        type: string
+        minLength: 1
+        maxLength: 80
+    required: [list_name, item_name]
+function:
+  type: script
+  sequence:
+    - variables:
+        preview_only: true
+        selected: "{{ {'groceries': 'todo.groceries', 'hardware': 'todo.hardware'}[list_name] }}"
+        item_text: "{{ item_name | trim }}"
+    - variables:
+        _function_result:
+          status: preview
+          action: todo.add_item
+          target: "{{ selected }}"
+          item: "{{ item_text }}"
+          unverified: Access, open items and the result of adding an item
+    - if: "{{ item_text is not string or not item_text }}"
+      then:
+        - variables:
+            _function_result:
+              status: invalid_item
+      else:
+        - if: "{{ preview_only is sameas false }}"
+          then:
+            - action: todo.get_items
+              target:
+                entity_id: "{{ selected }}"
+              data:
+                status: needs_action
+              response_variable: reply
+            - variables:
+                rows: >-
+                  {{ reply[selected].get('items') if reply is mapping
+                     and reply.get(selected) is mapping else none }}
+            - choose:
+                - conditions: >-
+                    {{ rows is not sequence or rows is string or rows is mapping
+                       or rows | select('mapping') | list | count != rows | count
+                       or rows | selectattr('summary', 'defined') | selectattr('summary', 'string') | list | count != rows | count
+                       or rows | selectattr('status', 'defined') | selectattr('status', 'eq', 'needs_action') | list | count != rows | count }}
+                  sequence:
+                    - variables:
+                        _function_result:
+                          status: list_unavailable
+                - conditions: "{{ item_text | lower in rows | map(attribute='summary') | map('trim') | map('lower') | list }}"
+                  sequence:
+                    - variables:
+                        _function_result:
+                          status: already_listed
+                          target: "{{ selected }}"
+              default:
+                - action: todo.add_item
+                  target:
+                    entity_id: "{{ selected }}"
+                  data:
+                    item: "{{ item_text }}"
+                - variables:
+                    _function_result:
+                      status: submitted
+                      target: "{{ selected }}"
+                      unverified: Confirm the saved item on the list before trying again

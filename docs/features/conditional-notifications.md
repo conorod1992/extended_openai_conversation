@@ -27,4 +27,4 @@ To cancel a pending or repeating watch, find it in **Active**, choose **Delete**
 
 ## Optional voice setup
 
-If the companion’s tools appear under **Functions → + Add → Home Assistant tool**, [add just the tools you need](../functions/home-assistant-llm-tools.md). Creating and deleting watches changes what Home Assistant will do. Review who can use the assistant before enabling those tools. After asking for an alert, check **Active** for the intended trigger, delivery and repeat settings before relying on it or asking again.
+If the companion’s tools appear under **Capabilities → Function Tools → + Add → Home Assistant tool**, [add just the tools you need](../functions/home-assistant-llm-tools.md). Creating and deleting watches changes what Home Assistant will do. Review who can use the assistant before enabling those tools. After asking for an alert, check **Active** for the intended trigger, delivery and repeat settings before relying on it or asking again.

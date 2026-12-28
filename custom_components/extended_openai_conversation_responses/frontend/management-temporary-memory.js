@@ -1,4 +1,5 @@
 import {bindMemoryViewSwitch, renderMemoryViewSwitch} from "./memory-view-switch.js";
+import {memoryExplanation} from "./memory-explanation.js";
 import {captureConfigurationOwner, configurationSubmissionIsCurrent, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
 import {decodeCollectionId, encodeCollectionId} from "./collection-identifiers.js";
 import {memoryLocalDateTime, memoryExpiryISO} from "./memory-datetime.js";
@@ -31,10 +32,10 @@ const collections = new WeakMap();
 function temporaryMemoryCard(panel, memory) {
   const id = panel._e(encodeCollectionId(memory.memory_id));
   return `<article class="list-card" data-memory-id="${id}">
-    <div class="card-main clickable edit-temporary-memory" tabindex="0" role="button" data-id="${id}">
+    <div class="card-main"><div class="clickable edit-temporary-memory" tabindex="0" role="button" data-id="${id}">
       <p class="primary-copy">${panel._e(memory.content)}</p>
       <p class="meta">${panel._e(memory.category)} · ${panel._e(ownerLabel(panel, memory.owner_scope_id))} · Expires ${panel._e(memory.expires_at_local === null ? memory.expires_at : (memory.expires_at_local?.replace("T", " ") || panel._formatDate(memory.expires_at)))}</p>
-    </div>
+    </div>${memoryExplanation(panel, memory)}</div>
     <div class="actions"><button type="button" class="secondary edit-temporary-memory" data-id="${id}">Edit</button><button type="button" class="danger delete-temporary" data-id="${id}">Delete</button></div>
   </article>`;
 }
@@ -101,7 +102,7 @@ export function reconcileTemporaryMemories(panel) {
   const state = collections.get(panel);
   if (!state || state.host !== panel.shadowRoot.querySelector("[data-temporary-memories]") || state.identity !== memoryCollectionIdentity(panel)) return false;
   reconcileKeyedChildren(state.list, state.cards, panel._result?.memories || [], memory => encodeCollectionId(memory.memory_id),
-    memory => JSON.stringify([memory.content, memory.category, memory.expires_at, memory.expires_at_local, ownerLabel(panel, memory.owner_scope_id)]),
+    memory => JSON.stringify([memory.content, memory.category, memory.source, memory.updated_at, memory.expires_at, memory.expires_at_local, ownerLabel(panel, memory.owner_scope_id)]),
     memory => temporaryMemoryCard(panel, memory), [state.empty]);
   const diagnostics = temporaryDiagnostics(panel);
   if (state.diagnostics !== diagnostics) { state.host.querySelector("[data-temporary-diagnostics]").innerHTML = diagnostics; state.diagnostics = diagnostics; }

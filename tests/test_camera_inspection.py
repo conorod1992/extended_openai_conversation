@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import zlib
 
 from aiohttp import web
+import httpx
 from PIL import Image, ImageDraw
 import pytest
 
@@ -56,6 +57,16 @@ from tests.test_responses_api import (
 
 ENTITY = "camera.front_door"
 EXPOSED = [{"entity_id": ENTITY, "name": "Front door"}]
+
+
+def _wire_json(kwargs):
+    """Scan all SDK arguments for image retention, including transport options."""
+    def transport(value):
+        assert isinstance(value, httpx.Timeout)
+        assert 0 < value.connect <= 5 and 0 < value.read <= 180
+        return value.as_dict()
+
+    return json.dumps(kwargs, default=transport)
 WRITE_TOOL = {
     "spec": {
         "name": "open_gate",
@@ -220,7 +231,7 @@ async def test_image_only_on_wire_once(hass, still, capture, user_id, model, req
     await entity._async_handle_chat_log(
         chat, [], EXPOSED, camera_route_is_current=lambda: True
     )
-    assert wire not in json.dumps(create.await_args.kwargs)
+    assert wire not in _wire_json(create.await_args.kwargs)
 
 
 async def test_camera_egress_rechecks_other_tool_evidence(hass, still, monkeypatch):
@@ -874,7 +885,7 @@ async def test_provider_rejection_never_leaks_or_retains_wire_image(
     async def dispatch(**kwargs):
         if create.await_count == 1:
             return _calls(_camera_call())
-        raise RuntimeError(json.dumps(kwargs))
+        raise RuntimeError(_wire_json(kwargs))
 
     create.side_effect = dispatch
     manager = debug.get_debug_manager(hass, "provider", "assistant")
@@ -997,7 +1008,7 @@ async def _check_camera_failure(hass, caplog, status, code, guidance, reauth, *,
         entity._execute_function_tool.assert_not_awaited()
         observed = " ".join((
             str(caught.value), speech, caplog.text, json.dumps(trace.as_dict()),
-            b"".join(export_chunks(trace)).decode(), json.dumps(create.await_args.kwargs),
+            b"".join(export_chunks(trace)).decode(), _wire_json(create.await_args.kwargs),
         ))
         assert "data:image/jpeg" not in observed and "reflected-secret" not in observed
         assert not hasattr(caught.value, "request") and not hasattr(caught.value, "response")

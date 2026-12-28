@@ -8,6 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
+from tests.entity_service_fixtures import (
+    register_generic_power,
+    registered_entity_service,
+)
 import yaml
 
 from custom_components.extended_openai_conversation_responses.exceptions import (
@@ -274,7 +278,9 @@ def test_homeassistant_service_rejects_target_without_matching_entity_service(
         "async_extract_referenced_entity_ids",
         Mock(return_value=referenced),
     )
-    hass.services.has_service = Mock(return_value=has_service)
+    register_generic_power(hass, "turn_on")
+    domain = next(iter(entity_ids)).split(".", 1)[0]
+    assert hass.services.has_service(domain, "turn_on") is has_service
 
     with pytest.raises(HomeAssistantError, match="participating entities"):
         NativeFunction().validate_service_targets(
@@ -302,7 +308,12 @@ def test_homeassistant_turn_on_filters_indirect_targets_by_domain_service(
         "async_extract_referenced_entity_ids",
         Mock(return_value=referenced),
     )
-    hass.services.has_service = Mock(return_value=True)
+    register_generic_power(
+        hass,
+        "turn_on",
+        light=registered_entity_service("light.living_room"),
+        sensor=registered_entity_service("sensor.temperature"),
+    )
     participants = Mock(side_effect=[None, {"sensor.temperature"}])
     monkeypatch.setattr(native_module, "_service_participants", participants)
     function = NativeFunction()
@@ -436,8 +447,8 @@ async def test_single_service_requires_target_and_returns_action_error(
 
 async def test_failed_reload_logs_secondary_reload_failure(hass, monkeypatch) -> None:
     monkeypatch.setattr(
-        native_module.automation.config,
-        "_async_validate_config_item",
+        native_module,
+        "_async_validate_automation",
         AsyncMock(),
     )
     hass.services.async_call = AsyncMock(

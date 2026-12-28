@@ -94,7 +94,14 @@ def test_ios_companion_uses_official_xcuitest_harness_and_fails_closed():
     assert '"ios_source_sha": os.environ["IOS_SOURCE_SHA"]' in record
     assert '"management_edit_save": True' in record
     assert '"background_resume": True' in record
-    assert 'item["title"] == "Companion app iOS saved title"' in record
+    assert (
+        'verify_saved_assistant(Path(os.environ["RUNNER_TEMP"]), "Companion app iOS saved title")'
+        in record
+    )
+    assert '"cold_relaunch": True' in record
+    assert '"saved_assistant_verified": True' in record
+    assert '"assistant_switch": True' in record
+    assert '"sibling_unchanged": True' in record
 
 
 def test_ios_e2e_patcher_extends_the_upstream_onboarding_test():
@@ -111,27 +118,51 @@ def test_ios_e2e_patcher_extends_the_upstream_onboarding_test():
     )
     assert "-collect-test-diagnostics never" in patcher
     assert (
-        'until: extendedOpenAI,\n            "frontend sidebar",\n            requireHittable: false'
+        'until: extendedOpenAI,\n                "frontend sidebar",\n                requireHittable: false'
         in patcher
     )
     assert "XCTAssertTrue(extendedOpenAI.isHittable" in patcher
     assert "sidebarScrolls < 6" in patcher
-    assert "let pageSelector = webView.descendants(matching: .any)" in patcher
+    assert 'NSPredicate(format: "label BEGINSWITH[c] %@", "Navigate")' in patcher
+    assert "let general = webView.links" in patcher
+    assert 'NSPredicate(format: "label ==[c] %@", "General")' in patcher
+    assert "tapEOAIElement(extendedOpenAI, until: navigate" in patcher
+    assert "tapEOAIElement(navigate, until: general" in patcher
+    assert "tapEOAIElement(general, until: eoaiName" in patcher
+    assert 'let picker = webElement(labelContaining: "editing assistant")' in patcher
+    assert 'for name in ["Visiting assistant", title]' in patcher
+    assert "let option = webView.buttons" in patcher
+    assert 'NSPredicate(format: "label BEGINSWITH[c] %@", name)' in patcher
+    assert '"Assistant name", name' in patcher
     assert (
-        'NSPredicate(format: "label == %@ AND value == %@", "Page", "Overview")'
-        in patcher
+        patcher.index("tapEOAIElement(picker, until: option")
+        < patcher.index("tapEOAIElement(option, until: field")
+        < patcher.index(
+            'visitOtherAssistant(returningTo: "Companion acceptance assistant")'
+        )
+        < patcher.index("nameField.tap()")
     )
-    assert (
-        'NSPredicate(format: "label == %@ AND value == %@", "Page", "Assistant")'
-        in patcher
-    )
-    assert 'NSPredicate(format: "label == %@", "Assistant")' in patcher
-    assert 'let assistantPage = app.buttons' in patcher
-    assert 'let assistantPage = app.descendants(matching: .any)' not in patcher
+    assert 'NSPredicate(format: "label BEGINSWITH[c] %@", "Assistant name")' in patcher
     assert 'tapWebElement(labelContaining: "assistant"' not in patcher
-    assert 'tapEOAIElement(extendedOpenAI, until: pageSelector' in patcher
-    assert 'tapEOAIElement(pageSelector, until: assistantPage' in patcher
-    assert 'tapEOAIElement(assistantPage, until: selectedAssistantPage' in patcher
+    assert '"Agent name"' not in patcher
+    assert patcher.index("review.tap()") < patcher.index(
+        'tapWebElement(labelContaining: "save changes"'
+    )
+    assert "save.waitForNonExistence" in patcher
+    assert '"Assistant name", "Companion app iOS saved title"' in patcher
+    assert (
+        patcher.index("app.activate()")
+        < patcher.index("app.terminate()")
+        < patcher.index("app.launch()")
+    )
+    assert (
+        patcher.index("app.launch()")
+        < patcher.rindex("openEOAIGeneral()")
+        < patcher.index('verifyEOAITitle("after relaunch")')
+        < patcher.index(
+            'visitOtherAssistant(returningTo: "Companion app iOS saved title")'
+        )
+    )
     assert 'let request = app.buttons[.notificationPermissionRequestPrimary]' in patcher
     assert 'if request.exists {\n            grantNotificationPermission()' in patcher
     assert 'dismissLateNotificationPrompts(waitForAlert: Timeout.optional)' in patcher
@@ -235,7 +266,7 @@ def test_compiled_artifact_reuse_does_not_reuse_acceptance_evidence():
     assert steps.index(restore_avrea) < steps.index(verify) < steps.index(build)
     assert steps.index(package) < steps.index(publish)
     prune = next(step for step in steps if step.get("name") == "Retain two reusable native build variants")
-    assert prune["if"] == "always() && steps.ios-native-publish.outcome == 'success'"
+    assert prune["if"] == "always() && github.ref_name == github.event.repository.default_branch && steps.ios-native-publish.outcome == 'success'"
     journey = next(
         step
         for step in steps

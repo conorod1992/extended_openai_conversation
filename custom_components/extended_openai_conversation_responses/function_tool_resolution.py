@@ -14,6 +14,7 @@ from .function_tool_policy import RUNTIME_FUNCTION_TOOL_TYPES
 from .function_tool_quarantine import (
     _runtime_validate_function_groups as validate_function_groups,
 )
+from .read_only import READ_ONLY_DENIAL, read_only_enabled, read_only_tool
 
 
 def current_configuration_data(agent: Any) -> Any:
@@ -41,11 +42,17 @@ def configured_function_tool_for_execution(
     tool_name: str,
 ) -> dict[str, Any]:
     """Return the current configured tool after live availability checks."""
+    return _resolve_configured_tool(agent, tool_name, current_configuration_data(agent))
+
+
+def _resolve_configured_tool(
+    agent: Any, tool_name: str, latest_data: Any
+) -> dict[str, Any]:
+    """Resolve enablement, policy and schema against one live revision."""
     resolver = getattr(agent, "_configured_function_tools_from_data", None)
     if not callable(resolver):
         raise FunctionNotFound(tool_name)
 
-    latest_data = current_configuration_data(agent)
     current_tools = resolver(latest_data)
     current_tool = next(
         (
@@ -57,6 +64,8 @@ def configured_function_tool_for_execution(
     )
     if not isinstance(current_tool, dict):
         raise FunctionNotFound(tool_name)
+    if read_only_enabled(latest_data) and not read_only_tool(current_tool):
+        raise HomeAssistantError(READ_ONLY_DENIAL)
     if not function_tool_enabled(current_tool):
         raise HomeAssistantError(f"Function Tool `{tool_name}` is disabled")
 
@@ -94,6 +103,10 @@ def latest_function_tool_for_execution(
     later edit cannot silently substitute a different schema or implementation.
     Integration-owned runtime definitions remain authoritative for that round.
     """
+    latest_data = current_configuration_data(agent)
+    if read_only_enabled(latest_data) and not read_only_tool(function_tool):
+        raise HomeAssistantError(READ_ONLY_DENIAL)
+
     function = function_tool.get("function")
     if (
         not isinstance(function, Mapping)
@@ -109,7 +122,7 @@ def latest_function_tool_for_execution(
     if not callable(resolver):
         return function_tool
 
-    current_tool = configured_function_tool_for_execution(agent, tool_name)
+    current_tool = _resolve_configured_tool(agent, tool_name, latest_data)
     # HA owns the callable's live schema. A stable saved reference keeps the
     # request-round projection, while the live HA tool validates its arguments.
     if function.get("type") == "ha_llm":

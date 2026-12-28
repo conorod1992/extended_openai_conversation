@@ -278,7 +278,6 @@ def test_agent_snapshot_projects_configured_temporary_memory_mode() -> None:
 def test_agent_snapshot_keeps_invalid_function_tool_agent_discoverable() -> None:
     hass, entry, subentry = _hass_with_agent()
     subentry.data["functions"] = _persisted_invalid_function_tools()
-    function_repair._health_cache.clear()
 
     result = _agent_snapshot(hass, entry, subentry)
 
@@ -297,9 +296,6 @@ def test_agent_snapshot_keeps_invalid_function_tool_agent_discoverable() -> None
 def test_invalid_function_tool_health_is_cached_per_persisted_revision(
     monkeypatch,
 ) -> None:
-    function_analysis._cached_isolated_function_tools.cache_clear()
-    function_analysis._cached_function_tool_state.cache_clear()
-    function_repair._health_cache.clear()
     original = function_analysis._isolate_function_tools_uncached
     calls = 0
 
@@ -321,7 +317,6 @@ def test_invalid_function_tool_health_is_cached_per_persisted_revision(
 
 
 def test_function_health_peek_tracks_tool_mutations_and_restore(monkeypatch) -> None:
-    monkeypatch.setattr(function_repair, "_health_cache", function_repair.OrderedDict())
     projections = Mock(side_effect=lambda options: {
         "enabled_count": len(options["functions"]),
         "validation_error": None,
@@ -770,7 +765,6 @@ async def test_cold_catalog_skips_tool_validation_for_multiple_agents(monkeypatc
         data={**agent_config_defaults(), "functions": _persisted_invalid_function_tools()},
     )
     entry.subentries[second.subentry_id] = second
-    function_repair._health_cache.clear()
     monkeypatch.setattr(
         loading, "management_function_tool_health",
         Mock(side_effect=AssertionError("catalog must not validate tools")),
@@ -797,7 +791,6 @@ async def test_large_catalog_keeps_expensive_work_constant(monkeypatch) -> None:
             data={**original.data, "functions": _persisted_invalid_function_tools()},
         )
         entry.subentries[subentry.subentry_id] = subentry
-    function_repair._health_cache.clear()
     expensive = {}
     for name in (
         "async_get_usage", "async_get_memory", "async_get_knowledge",
@@ -826,7 +819,6 @@ async def test_agent_catalog_keeps_invalid_function_tool_agent_visible(
 ) -> None:
     hass, _entry, subentry = _hass_with_agent()
     subentry.data["functions"] = _persisted_invalid_function_tools()
-    function_repair._health_cache.clear()
     result = await async_agent_catalog(hass, "admin", True)
 
     assert [agent["subentry_id"] for agent in result["agents"]] == ["agent-1"]
@@ -939,7 +931,6 @@ async def test_unavailable_native_full_get_reuses_one_quarantine_state(monkeypat
     monkeypatch.setattr(
         function_repair, "_persisted_projections", function_repair.OrderedDict()
     )
-    function_analysis._cached_isolated_function_tools.cache_clear()
     isolate = Mock(wraps=function_analysis._isolate_function_tools_uncached)
     monkeypatch.setattr(function_analysis, "_isolate_function_tools_uncached", isolate)
     strict = Mock(side_effect=AssertionError("repairable native tools must skip strict snapshot"))
@@ -1094,7 +1085,6 @@ async def test_repair_preflight_keeps_valid_sibling_collection_checks(monkeypatc
     monkeypatch.setattr(
         function_repair, "_persisted_projections", function_repair.OrderedDict()
     )
-    function_analysis._cached_isolated_function_tools.cache_clear()
 
     with pytest.raises(agent_config.AgentConfigError, match="duplicate tool name"):
         agent_config.validate_function_tools(tools)
@@ -1533,8 +1523,6 @@ async def test_unrelated_save_preserves_quarantine_without_reisolation(
     monkeypatch.setattr(
         function_repair, "_persisted_projections", function_repair.OrderedDict()
     )
-    function_analysis._cached_isolated_function_tools.cache_clear()
-    function_analysis._cached_function_tool_state.cache_clear()
     from custom_components.extended_openai_conversation_responses import (
         management_configuration_guidance as guidance,
     )
@@ -1696,8 +1684,6 @@ async def test_cold_repairable_save_uses_one_quarantine_state(monkeypatch, caplo
     monkeypatch.setattr(
         function_repair, "_persisted_projections", function_repair.OrderedDict()
     )
-    function_analysis._cached_isolated_function_tools.cache_clear()
-    function_analysis._cached_function_tool_state.cache_clear()
     from custom_components.extended_openai_conversation_responses import (
         management_configuration_guidance as guidance,
     )
@@ -2084,7 +2070,6 @@ async def test_overview_primary_does_not_initialize_storage_managers(monkeypatch
             name,
             AsyncMock(side_effect=AssertionError(f"{name} should stay cold")),
         )
-    function_repair._health_cache.clear()
     monkeypatch.setattr(
         loading, "management_function_tool_health",
         Mock(side_effect=AssertionError("primary must not validate tools")),
@@ -2112,7 +2097,6 @@ async def test_overview_primary_does_not_initialize_storage_managers(monkeypatch
 
 async def test_overview_selected_agent_resolves_health_once(monkeypatch) -> None:
     hass, entry, subentry = _hass_with_agent()
-    function_repair._health_cache.clear()
     health = {"enabled_count": 2, "usable_count": 2, "validation_error": None}
     projection = Mock(return_value=health)
     monkeypatch.setattr(loading, "management_function_tool_health", projection)

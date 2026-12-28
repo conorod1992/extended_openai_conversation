@@ -152,7 +152,7 @@ async def test_add_automation_requires_active_admin(
         str(automation_path),
     )
     monkeypatch.setattr(
-        "custom_components.extended_openai_conversation_responses.functions.native.automation.config._async_validate_config_item",
+        "custom_components.extended_openai_conversation_responses.functions.native._async_validate_automation",
         AsyncMock(return_value=None),
     )
     hass.auth.async_get_user = AsyncMock(

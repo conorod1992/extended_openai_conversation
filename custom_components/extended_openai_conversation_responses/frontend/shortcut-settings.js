@@ -13,11 +13,17 @@ const policies = [
   {value: "anyone", label: "Anyone using this assistant"},
 ];
 
-export function shortcutGrantText(grant) {
+export function shortcutGrantText(grant, readOnly = false) {
   if (!grant) return "";
   const policy = policies.find(({value}) => value === grant.policy)?.label || "Off";
   if (grant.policy === "off" || grant.mode === "disabled") return "Request Rule creation will be disabled.";
   const who = grant.policy === "selected" ? `${policy} (${grant.selected_users})` : policy;
+  if (readOnly) {
+    const proactive = grant.mode === "proactive" ? " The assistant could also suggest rules." : "";
+    const guest = grant.guest_mode ? "Guest Mode restrictions still apply." : "Guest Mode would block creation.";
+    const shared = grant.policy === "anyone" ? " This includes anyone using a shared satellite." : "";
+    return `If you turn off read-only, ${who.toLowerCase()} could create Request Rules on request.${shared}${proactive} ${guest}`;
+  }
   const satellite = grant.policy === "anyone" ? " Anyone speaking to a shared satellite using this assistant can create Request Rules." : "";
   return `Request Rule creation after import: ${grant.mode === "proactive" ? "Proactive" : "On request"}. ${who}. Guest Mode creation ${grant.guest_mode ? "allowed within Guest Mode restrictions" : "off"}.${satellite}`;
 }
@@ -30,8 +36,32 @@ export function cameraPermissionText(enabled, alreadyEnabled = false) {
     : "";
 }
 
-export function permissionChangeText(before, after) {
+export const readOnlyNotice = "Read-only blocks actions, scripts, external tools, cameras, web search, Skills and changes to memory or privacy settings in conversation.\n\nHome Assistant can act first through local handling or sentence triggers. Commands usually handled locally may reach your provider. Your history and usage settings still apply.";
+
+const sharedNotice = "In Assist and automations, choose this assistant’s conversation entity. The shared connection ID can reach a different assistant after reload.";
+
+export function sharesConnection(panel, assistant = panel?._selectedAgent?.()) {
+  return Boolean(assistant?.entry_id && panel._data?.agents?.some(item =>
+    item.entry_id === assistant.entry_id && item.subentry_id !== assistant.subentry_id));
+}
+
+export function importedAccessText(readOnly, camera, grant, shared) {
+  return [
+    readOnly && shared && sharedNotice,
+    readOnly && readOnlyNotice,
+    readOnly && camera
+      ? "If you turn off read-only, shared voice requests could send a still from an Assist camera to OpenAI. Camera inspection stays off during Guest Mode."
+      : cameraPermissionText(camera),
+    shortcutGrantText(grant, readOnly),
+  ].filter(Boolean).join("\n\n");
+}
+
+export function permissionChangeText(before, after, sharedConnection = false) {
   const changes = [];
+  if (before.read_only && after.read_only === false) {
+    changes.push("Saved permissions will apply again, including local actions, Request Rules and tools. Check that you trust the saved settings and anyone using this assistant.");
+    before = {};
+  }
   const camera = cameraPermissionText(after.camera_inspection, before.camera_inspection);
   if (camera) changes.push(camera);
   const old = before.shortcut_creation_mode === "disabled" ? "off" : before.shortcut_creation;
@@ -51,7 +81,14 @@ export function permissionChangeText(before, after) {
     }
     changes.push(guest ? "Creation is also allowed during Guest Mode. Guest Mode tool and device limits still apply." : "Guest Mode blocks creation.");
   }
-  return changes.join(" ");
+  if (after.read_only) {
+    if (changes.length) changes.unshift("These permissions apply only when read-only is off.");
+    if (!before.read_only) {
+      changes.unshift(readOnlyNotice + "\n\nPending Scheduled Actions must finish or be cancelled before you can turn this on.");
+      if (sharedConnection) changes.unshift(sharedNotice);
+    }
+  }
+  return changes.join("\n\n");
 }
 
 export function renderShortcutSettings(panel, config, select, toggle) {

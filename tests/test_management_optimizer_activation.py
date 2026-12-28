@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 import custom_components.extended_openai_conversation_responses as integration
 from custom_components.extended_openai_conversation_responses import management_ui
 from custom_components.extended_openai_conversation_responses.agent_config import (
@@ -35,6 +37,7 @@ def test_management_panel_dependencies_are_build_inputs() -> None:
     assert all((frontend / name).is_file() for name in required)
 
 
+@pytest.mark.usefixtures("hass")
 def test_single_pass_save_snapshot_keeps_frontend_function_shape() -> None:
     """Stored YAML tools are parsed without another full config normalization."""
     snapshot = _snapshot_normalized_configuration(agent_config_defaults())

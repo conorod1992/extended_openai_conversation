@@ -198,27 +198,29 @@ jobs:
           HA_DEV_SHA: ${{ needs.prepare.outputs.ha-core-sha }}
         run: |
           python -m pip install --upgrade pip
-          # Install the conversation matcher from the selected HA manifest
-          # below. The bootstrap pin conflicts with the oldest HA intents.
-          grep -v '^gazetteer-matcher==' requirements_test.txt > "$RUNNER_TEMP/ha-test-requirements.txt"
-          python -m pip install -r "$RUNNER_TEMP/ha-test-requirements.txt"
-          if [[ "$HA_POINT" == oldest ]]; then
-            MINIMUM="$(python -c 'import json; print(json.load(open("hacs.json"))["homeassistant"])')"
-            PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$MINIMUM")"
-            python ci/install_ha_test_plugin.py "$MINIMUM" "$PLUGIN_VERSION"
-          elif [[ "$HA_POINT" == stable ]]; then
-            VERSION="${{ needs.prepare.outputs.stable-ha-version }}"
-            if [ -z "$VERSION" ]; then
-              VERSION="$(python -c 'import json; from urllib.request import urlopen; print(json.load(urlopen("https://pypi.org/pypi/homeassistant/json"))["info"]["version"])')"
-            fi
-            PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$VERSION")"
-            python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"
-          else
+          if [[ "$HA_POINT" == dev ]]; then
             python -m pip install "git+https://github.com/home-assistant/core.git@$HA_DEV_SHA"
+            bash ci/reconcile_ha_dev_environment.sh
+          else
+            # Install the conversation matcher from the selected HA manifest
+            # below. The bootstrap pin conflicts with the oldest HA intents.
+            grep -v '^gazetteer-matcher==' requirements_test.txt > "$RUNNER_TEMP/ha-test-requirements.txt"
+            python -m pip install -r "$RUNNER_TEMP/ha-test-requirements.txt"
+            if [[ "$HA_POINT" == oldest ]]; then
+              MINIMUM="$(python -c 'import json; print(json.load(open("hacs.json"))["homeassistant"])')"
+              PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$MINIMUM")"
+              python ci/install_ha_test_plugin.py "$MINIMUM" "$PLUGIN_VERSION"
+            else
+              VERSION="${{ needs.prepare.outputs.stable-ha-version }}"
+              if [ -z "$VERSION" ]; then
+                VERSION="$(python -c 'import json; from urllib.request import urlopen; print(json.load(urlopen("https://pypi.org/pypi/homeassistant/json"))["info"]["version"])')"
+              fi
+              PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$VERSION")"
+              python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"
+            fi
+            python ci/install_ha_dependencies.py --manifest custom_components/extended_openai_conversation_responses/manifest.json
+            python -m pip check
           fi
-          python ci/install_ha_dependencies.py --manifest custom_components/extended_openai_conversation_responses/manifest.json
-          # Dev intentionally replaces the stable fixture package's Core pins.
-          if [[ "$HA_POINT" != dev ]]; then python -m pip check; fi
       - name: Report exact compatibility points
         env:
           HA_POINT: ${{ matrix.ha-version }}
@@ -246,7 +248,15 @@ jobs:
           if [[ "$HA_POINT" == dev ]]; then
             RUNNER=(python ci/run_ha_dev_pytest.py --core-sha "$EXPECTED_HA_CORE_SHA")
           fi
-          "${RUNNER[@]}" "${TEST_PATHS[@]}" -v --asyncio-mode=auto --timeout=600 --tb=short
+          "${RUNNER[@]}" "${TEST_PATHS[@]}" -p ci.pytest_ha_compatibility -v --asyncio-mode=auto --timeout=600 --tb=short
+      - name: Preserve HA interfaces and warning origins
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ha-surface-${{ matrix.ha-version }}${{ matrix.shard }}
+          path: ha-compatibility.json
+          retention-days: 14
+          if-no-files-found: error
       - name: Require every compatibility case to pass
         if: always() && (matrix.shard || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         env:
@@ -302,6 +312,19 @@ jobs:
           path: compatibility-evidence/certification.json
           if-no-files-found: error
           retention-days: 14
+      - name: Download HA interfaces at all three compatibility points
+        if: github.event_name != 'pull_request'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: ha-surface-*
+          path: ha-reports
+      - name: Compare minimum, stable and development Core boundaries
+        if: github.event_name != 'pull_request'
+        run: |
+          python ci/ha_surface.py \
+            ha-reports/ha-surface-oldest1/ha-compatibility.json \
+            ha-reports/ha-surface-stable/ha-compatibility.json \
+            ha-reports/ha-surface-dev/ha-compatibility.json
 
   stable:
     name: Genuine Home Assistant lifecycle (stable / ${{ matrix.shard }})
@@ -665,13 +688,6 @@ jobs:
         if: steps.dev-image.outputs.available != 'true'
         run: python -m pip install --upgrade pip
 
-      - name: Install upcoming test requirements without released HA
-        if: steps.dev-image.outputs.available != 'true'
-        run: |
-          grep -v '^pytest-homeassistant-custom-component' requirements_test.txt \
-            > "${RUNNER_TEMP}/requirements-real-ha-upcoming.txt"
-          pip install -r "${RUNNER_TEMP}/requirements-real-ha-upcoming.txt"
-
       - name: Cache upcoming Home Assistant Core wheel
         if: steps.dev-image.outputs.available != 'true'
         id: ha-dev-wheel-cache
@@ -692,50 +708,9 @@ jobs:
         if: steps.dev-image.outputs.available != 'true'
         run: pip install "${RUNNER_TEMP}"/ha-dev-wheel/homeassistant-*.whl
 
-      - name: Install Home Assistant pytest fixture plugin without stable HA
+      - name: Resolve development Core dependencies and check the base environment
         if: steps.dev-image.outputs.available != 'true'
-        run: |
-          PLUGIN_SPEC="$(grep '^pytest-homeassistant-custom-component' requirements_test.txt)"
-          test -n "$PLUGIN_SPEC"
-
-          pip install --no-deps "$PLUGIN_SPEC"
-          python - <<'PY'
-          from importlib.metadata import requires
-          from packaging.requirements import Requirement
-          from packaging.utils import canonicalize_name
-          from pathlib import Path
-
-          plugin = "pytest-homeassistant-custom-component"
-          filtered = []
-          for spec in requires(plugin) or []:
-              requirement = Requirement(spec)
-              if canonicalize_name(requirement.name) == "homeassistant":
-                  continue
-              if requirement.marker is not None and not requirement.marker.evaluate():
-                  continue
-              filtered.append(spec)
-
-          path = Path("/tmp/pytest-ha-plugin-deps.txt")
-          path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
-          print(path.read_text(encoding="utf-8"))
-          PY
-          pip install -r /tmp/pytest-ha-plugin-deps.txt
-
-      - name: Install integration dependency requirements
-        if: steps.dev-image.outputs.available != 'true'
-        run: |
-          python ci/install_ha_dependencies.py \
-            --manifest custom_components/extended_openai_conversation_responses/manifest.json
-
-      - name: Verify live upcoming test environment
-        if: steps.dev-image.outputs.available != 'true'
-        run: |
-          python - <<'PY'
-          from importlib.metadata import version
-          print("homeassistant=" + version("homeassistant"))
-          print("pytest-homeassistant-custom-component=" + version("pytest-homeassistant-custom-component"))
-          PY
-          echo "home-assistant-core-sha=${{ needs.prepare.outputs.ha-core-sha }}"
+        run: bash ci/reconcile_ha_dev_environment.sh
 
       - name: Run genuine Home Assistant acceptance tests against live fallback
         if: steps.dev-image.outputs.available != 'true'

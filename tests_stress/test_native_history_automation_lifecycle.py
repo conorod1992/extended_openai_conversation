@@ -100,7 +100,9 @@ async def test_native_automation_success_requires_generated_id_loaded(
             return value
 
         monkeypatch.setattr(NativeFunction, "add_automation", observed_add)
-        result = await _call_tool(hass, agent, user, yaml.safe_dump(added))
+        result = await _call_tool(
+            hass, agent, user, yaml.safe_dump(added), expect_error=True
+        )
         assert len(native_outcomes) == 1
         native = native_outcomes[0]
         diagnostic = native.get("error") if isinstance(native, dict) else str(native)

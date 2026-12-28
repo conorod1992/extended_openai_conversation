@@ -17,6 +17,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .built_in_functions import BUILT_IN_FUNCTION_PRESETS
 from .const import DEFAULT_CONF_FUNCTION_TOOLS
+from .exceptions import FunctionValidationInfrastructureError
 from .execution_arguments import prepare_service_arguments, prepare_service_target
 from .ha_actions import (
     ActionTargetCheck,
@@ -27,10 +28,13 @@ from .ha_actions import (
 from .ha_permissions import bind_active_ha_context
 from .ha_service_compat import (
     NativeTimingEffect,
+    PowerDelegates,
     PreparedServiceData,
     entity_may_forward_to_members,
     native_service_timing_effects,
+    power_delegates,
     prepare_native_service_data,
+    same_power_delegates,
 )
 from .regex_execution import match_native_schema_keys
 from .safety_hardening import _validate_execute_service_request
@@ -140,9 +144,12 @@ async def _async_without_authored_inputs(
         active = await hass.async_add_executor_job(
             match_native_schema_keys, parameters, validated, queries
         )
-    except HomeAssistantError:
-        raise NativeActionInputError(
-            "Could not validate the configured native Function Tool schema"
+    except HomeAssistantError, OSError:
+        # A failed or timed-out worker never determined that the input was
+        # invalid. Asking the model to change an action could change its scope.
+        raise FunctionValidationInfrastructureError(
+            "Could not validate the configured native Function Tool schema. "
+            "Check the tool definition and system load before retrying."
         ) from None
     if active is None:
         raise NativeActionInputError(
@@ -271,6 +278,9 @@ class NativeActionPlan:
 class PreparedNativeAction:
     action: NativeAction
     service_data: PreparedServiceData
+    # Live registration identities belong to this preparation only. A restored
+    # scheduled plan must acquire fresh registrations and permissions.
+    delegates: PowerDelegates
     require_due: Callable[[], None] | None = None
     fixed_targets: bool = False
 
@@ -339,6 +349,7 @@ def require_current_action(hass: HomeAssistant, prepared: PreparedNativeAction) 
     if (
         hass.services.async_services_for_domain(action.domain).get(action.service)
         is not prepared.service_data.handler
+        or not same_power_delegates(hass, action.service, prepared.delegates)
         or _scope(
             hass,
             resolve_action_entity_ids(
@@ -471,7 +482,13 @@ async def async_prepare_native_plan(
                     "Scheduled Action effect or target scope changed"
                 )
             item = PreparedNativeAction(
-                action, service_data, require_due, fixed_targets
+                action,
+                service_data,
+                power_delegates(
+                    hass, domain, service, (entity_id for entity_id, _ in scope)
+                ),
+                require_due,
+                fixed_targets,
             )
             await async_authorize_prepared_action(hass, item, context, exposed_entities)
             prepared.append(item)

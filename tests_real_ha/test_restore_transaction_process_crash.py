@@ -22,7 +22,7 @@ from tests.function_configuration_corpus import (
     FUNCTION_CONFIGURATION_CASES,
     corpus_config,
 )
-from tests_real_ha.process_harness import child_process_env, run_python_child
+from tests_real_ha.process_harness import child_process_env, isolated_ha_configuration, run_python_child
 from tests_real_ha.test_immediate_tool_process_crash import (
     DOMAIN,
     _assert_source_component,
@@ -680,7 +680,7 @@ def _configuration(name: str) -> str:
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
-    return f"homeassistant:\n  name: {name}\nhttp:\n  server_port: {port}\n"
+    return isolated_ha_configuration(name, port)
 
 
 def _env(config_dir: Path, phase: str, cut: str) -> dict[str, str]:

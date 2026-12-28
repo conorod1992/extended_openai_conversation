@@ -1,0 +1,204 @@
+{
+  "energy": {
+    "data": {
+      "device_consumption": [
+        {
+          "stat_consumption": "sensor.load"
+        }
+      ],
+      "device_consumption_water": [
+        {
+          "stat_consumption": "sensor.tap"
+        }
+      ],
+      "energy_sources": [
+        {
+          "cost_adjustment_day": 0.0,
+          "entity_energy_price": null,
+          "entity_energy_price_export": null,
+          "number_energy_price": null,
+          "number_energy_price_export": null,
+          "stat_compensation": null,
+          "stat_cost": "sensor.cost",
+          "stat_energy_from": "sensor.grid",
+          "stat_energy_to": null,
+          "type": "grid"
+        },
+        {
+          "stat_energy_from": "sensor.gas",
+          "type": "gas"
+        },
+        {
+          "stat_energy_from": "sensor.water",
+          "type": "water"
+        },
+        {
+          "power_config": {
+            "stat_rate_from": "sensor.power",
+            "stat_rate_to": "sensor.reverse"
+          },
+          "stat_energy_from": "sensor.discharge",
+          "stat_energy_to": "sensor.charge",
+          "stat_rate": "sensor.energy_battery_power_reverse_net_power",
+          "stat_soc": "sensor.soc",
+          "type": "battery"
+        }
+      ]
+    },
+    "key": "energy",
+    "minor_version": 3,
+    "version": 1
+  },
+  "extended_openai_conversation_responses.archive.fixture-entry.fixture-assistant.metadata": {
+    "data": {
+      "active": {
+        "fixture-session": "00000000000000000000000000000001"
+      },
+      "partitions": [
+        "2026-07"
+      ],
+      "sessions": [
+        {
+          "agent_subentry_id": "fixture-assistant",
+          "home_assistant_conversation_id": "fictional-conversation",
+          "last_activity_at": "2026-07-14T11:00:00+00:00",
+          "last_message_at": "2026-07-14T11:00:00+00:00",
+          "retention_state": "retained",
+          "scope_id": "user:fixture-owner",
+          "scope_source": "context",
+          "scope_type": "user",
+          "session_id": "00000000000000000000000000000001",
+          "source_device_id": null,
+          "started_at": "2026-07-14T11:00:00+00:00",
+          "title": "Question 1",
+          "turn_count": 2
+        }
+      ]
+    },
+    "key": "extended_openai_conversation_responses.archive.fixture-entry.fixture-assistant.metadata",
+    "minor_version": 1,
+    "version": 2
+  },
+  "extended_openai_conversation_responses.archive.fixture-entry.fixture-assistant.turns.2026-07": {
+    "data": {
+      "turns": [
+        {
+          "assistant_text": "Answer 1",
+          "run_id": "run-1",
+          "sequence": 0,
+          "session_id": "00000000000000000000000000000001",
+          "successful": true,
+          "timestamp": "2026-07-14T11:00:00+00:00",
+          "turn_id": "00000000000000000000000000000002",
+          "user_text": "Question 1"
+        },
+        {
+          "assistant_text": "Answer 2",
+          "run_id": "run-2",
+          "sequence": 1,
+          "session_id": "00000000000000000000000000000001",
+          "successful": true,
+          "timestamp": "2026-07-14T11:00:00+00:00",
+          "turn_id": "00000000000000000000000000000003",
+          "user_text": "Question 2"
+        }
+      ]
+    },
+    "key": "extended_openai_conversation_responses.archive.fixture-entry.fixture-assistant.turns.2026-07",
+    "minor_version": 1,
+    "version": 1
+  },
+  "extended_openai_conversation_responses.request_rules.fixture-entry.fixture-assistant": {
+    "data": {
+      "defaults": {
+        "word_forms": true,
+        "wording_alternatives": true
+      },
+      "groups": [],
+      "revision_generation": 1,
+      "rules": [
+        {
+          "action": {
+            "actions": [
+              {
+                "action": "script.turn_on",
+                "data": {},
+                "target": {
+                  "entity_id": [
+                    "script.goodnight"
+                  ]
+                }
+              }
+            ],
+            "canonical_signature": "[{\"action\":\"script.turn_on\",\"data\":{},\"target\":{\"entity_id\":[\"script.goodnight\"]}}]",
+            "continue_to_ai": false,
+            "failure_response": "Failed safely",
+            "success_response": "Done"
+          },
+          "action_type": "local_action",
+          "ai_input_capture": null,
+          "ai_input_mode": "original",
+          "conditions": [],
+          "enabled": true,
+          "group_id": null,
+          "id": "good-night",
+          "match_type": "equals",
+          "matching": {
+            "word_forms": true,
+            "wording_alternatives": true
+          },
+          "matching_behavior": "defaults",
+          "name": "Good night",
+          "order": 0,
+          "phrases": [
+            "good night"
+          ],
+          "slots": []
+        }
+      ],
+      "wording_groups": [
+        {
+          "alternatives": [
+            "switch on"
+          ],
+          "canonical": "turn on"
+        },
+        {
+          "alternatives": [
+            "switch off"
+          ],
+          "canonical": "turn off"
+        },
+        {
+          "alternatives": [
+            "shut"
+          ],
+          "canonical": "close"
+        },
+        {
+          "alternatives": [
+            "television"
+          ],
+          "canonical": "tv"
+        },
+        {
+          "alternatives": [
+            "raise",
+            "turn up"
+          ],
+          "canonical": "increase"
+        },
+        {
+          "alternatives": [
+            "lower",
+            "turn down"
+          ],
+          "canonical": "decrease"
+        }
+      ]
+    },
+    "key": "extended_openai_conversation_responses.request_rules.fixture-entry.fixture-assistant",
+    "minor_version": 1,
+    "version": 7
+  }
+}

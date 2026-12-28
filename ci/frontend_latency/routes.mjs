@@ -22,6 +22,7 @@ export const LATENCY_ROUTES = [
   {name: "usage-maintenance-backup-restore", path: "usage-maintenance/backup-restore"},
   {name: "usage-maintenance-retention", path: "usage-maintenance/retention"},
   {name: "usage-maintenance-request-debug", path: "usage-maintenance/request-debug"},
+  {name: "guide", path: "guide"},
 ];
 
 export function expectedRouteState(route) {
@@ -30,9 +31,13 @@ export function expectedRouteState(route) {
 }
 
 export async function managementRouteState(page) {
+  // evaluateAll resolves immediately, even before HA attaches the panel. A
+  // retrying assertion or locator.waitFor here can add hundreds of milliseconds
+  // of backoff to an otherwise ready page and distort a cold-load comparison.
   const panel = page.locator("extended-openai-management-panel");
-  if (await panel.count() === 0) return null;
-  return panel.evaluate((element) => {
+  return panel.evaluateAll((hosts) => {
+    if (hosts.length > 1) throw new Error("Multiple management panels are mounted");
+    const [element] = hosts;
     if (!element?.shadowRoot) return null;
     return {
       page: element._page || null,
@@ -46,39 +51,20 @@ export async function managementRouteState(page) {
 }
 
 export async function waitForManagementRouteReady(page, route, timeout) {
-  const panel = page.locator("extended-openai-management-panel");
-  await panel.waitFor({state: "attached", timeout});
-
   const deadline = Date.now() + timeout;
-  let lastState = null;
+  let state = null;
   while (Date.now() < deadline) {
-    lastState = await panel.evaluate((element, path) => {
-      if (!element?.shadowRoot) return null;
-      const [pageName, subsection = null] = path.split("/");
-      const state = {
-        page: element._page || null,
-        subsection: element._subsection || null,
-        busy: Boolean(element._busy),
-        error: element._error || null,
-        loading: Boolean(element.shadowRoot.querySelector("main .loading")),
-        renderedRoute: element._eocRenderedRoute || null,
-      };
-      state.ready = state.page === pageName
-        && state.subsection === subsection
-        && !state.busy
-        && !state.error
-        && !state.loading
-        && String(state.renderedRoute || "").endsWith(`|${path}`);
-      return state;
-    }, route.path).catch(() => null);
-    if (lastState?.ready) return;
-    await page.waitForTimeout(50);
+    state = await managementRouteState(page);
+    if (state && !routeStateMismatch(state, route) && !state.busy &&
+        !state.error && !state.loading && String(state.renderedRoute || "").endsWith(`|${route.path}`)) {
+      return;
+    }
+    await page.waitForTimeout(16);
   }
   throw new Error(
-    `Timed out waiting for management route ${route.path}; panel=${JSON.stringify(lastState)}`,
+    `Timed out waiting for management route ${route.path}; panel=${JSON.stringify(state)}`,
   );
 }
-
 
 export function routeStateMismatch(state, route) {
   if (!state) return false;

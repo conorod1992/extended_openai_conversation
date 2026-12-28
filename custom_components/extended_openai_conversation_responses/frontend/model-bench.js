@@ -4,7 +4,7 @@ import {beginOperation} from "./operation-ownership.js";
 
 export const benchMarkup = `<section class="content-card" id="model-bench">
   <h2>Model Test Bench</h2>
-  <p>Compare two or three model and tier choices using OpenAI Responses. Tests use fictional devices and send no home data. Home Assistant performs no device actions.</p>
+  <p>Compare two or three choices on OpenAI Responses. Tests use fictional devices. No home data is sent and no actions run.</p>
   <button type="button" class="secondary" id="bench-load">Choose models</button>
   <div class="config-stack" hidden id="bench-options">
     <label>Test scenario<select id="bench-preset" aria-describedby="bench-task">
@@ -19,7 +19,7 @@ export const benchMarkup = `<section class="content-card" id="model-bench">
     <button class="secondary" type="button" id="bench-toggle">Add third model</button>
     <label>Runs per choice<select id="bench-count"><option>3</option><option>4</option><option>5</option></select></label>
     <p>Each run sends one billable request at the recommended effort. Fast and Ultrafast may cost more. Auto uses the project setting. Leaving stops future runs.</p>
-    <p>Times include network, provider processing and tool call validation. The first request may take longer. The first choice is the baseline. Compare medians over several runs.</p>
+    <p>A pass needs one call with a usable ID, the right tool and the exact target. Times include the network and validation. Compare medians against the first choice.</p>
     <div class="section-actions"><button type="button" id="bench-run"></button><button type="button" class="secondary" id="bench-stop" hidden>Stop after this run</button></div>
   </div>
   <p role="status" id="bench-status"></p><div id="bench-results"></div>

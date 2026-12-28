@@ -123,6 +123,7 @@ def test_ai_task_cleanup_preserves_validator_reference_registry():
 
 
 @pytest.mark.parametrize("concurrent_save", [False, True])
+@pytest.mark.usefixtures("hass")
 async def test_failed_repair_rename_preserves_newer_configuration(
     monkeypatch, concurrent_save
 ):

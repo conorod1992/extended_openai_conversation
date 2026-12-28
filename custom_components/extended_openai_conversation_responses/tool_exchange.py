@@ -32,8 +32,10 @@ from .composite_scheduling import (
 )
 from .context import replace_chat_log_content
 from .delayed_tools import _delay_as_timedelta
+from .effect_summary import native_action_summary
 from .exceptions import (
     EffectOutcomeUnknown,
+    EffectReplayBlocked,
     FunctionNotFound,
     FunctionValidationInfrastructureError,
 )
@@ -80,10 +82,15 @@ from .native_action_plan import (
     native_batch_has_row_timing,
     stock_native_implementation,
 )
+from .provider_content import valid_tool_call_id
 from .public_errors import sanitize_backend_error
 from .request_context import _ACTIVE_TURN
 from .request_diagnostics import record_tool_decision
-from .safety_hardening import _validate_execute_service_request
+from .safety_hardening import (
+    _normalized_statistics_arguments,
+    _validate_execute_service_request,
+)
+from .statistics_report import statistics_request
 from .timing_dispatch import (
     FUTURE_TIMING,
     TimingAccess,
@@ -153,11 +160,7 @@ def validate_tool_call_ids(tool_calls: Iterable[llm.ToolInput]) -> None:
     """Reject one provider round whose call IDs cannot be paired unambiguously."""
     seen: set[str] = set()
     for tool_call in tool_calls:
-        if (
-            not isinstance(tool_call.id, str)
-            or not 1 <= len(tool_call.id) <= 1024
-            or not tool_call.id.isprintable()
-        ):
+        if not valid_tool_call_id(tool_call.id):
             raise HomeAssistantError("Provider returned an invalid tool call id")
         if tool_call.id in seen:
             raise HomeAssistantError(
@@ -499,26 +502,7 @@ def _native_dispatch_outcome(
     ledger = getattr(entity, "_execution_effect_receipts", None)
     if not isinstance(ledger, Mapping):
         return None
-    receipts = ledger.get(id(call), ())
-    completed = set()
-    uncertain = set()
-    for receipt in receipts:
-        if receipt.kind != "ha_service":
-            continue
-        index = receipt.child_path[0] + 1 if receipt.child_path else 1
-        if receipt.outcome == "completed":
-            completed.add(index)
-        elif receipt.outcome == "uncertain":
-            uncertain.add(index)
-    if not completed and not uncertain:
-        return None
-    return {
-        "effect_outcome": "uncertain"
-        if uncertain
-        else ("completed" if len(completed) == len(plan.actions) else "partial"),
-        "completed_actions": sorted(completed),
-        "uncertain_actions": sorted(uncertain),
-    }
+    return native_action_summary(ledger.get(id(call), ()), plan)
 
 
 def _call_access(
@@ -761,6 +745,10 @@ async def _async_preflight_timing_call(
                         authored_spec=tool["spec"],
                         authored_arguments=arguments,
                     )
+            except FunctionValidationInfrastructureError:
+                # Local checks failed before the action could be admitted.
+                # Never turn this into a provider correction or live dispatch.
+                raise
             except HomeAssistantError as err:
                 if (
                     native_name is not None
@@ -861,6 +849,16 @@ async def _async_validate_recoverable_call(
                 raise
             arguments = await async_validate_function_arguments(
                 entity.hass, spec, adapted, distinguish_infrastructure=True
+            )
+        if (
+            function.get("type") == "native"
+            and function.get("name") == "get_statistics"
+        ):
+            # Only argument errors are correctable. Keep exposure checks, SQL,
+            # metadata and any backend exceptions behind the execution boundary.
+            statistics_request(
+                _normalized_statistics_arguments(arguments),
+                measurements=function.get("statistics_format") == "measurements",
             )
         if legacy_delay_supported:
             _, legacy_delay = split_legacy_execution_delay(spec, arguments)
@@ -1246,9 +1244,9 @@ async def async_execute_tool_exchange(
         )
         raise
     if repeated:
-        error = HomeAssistantError(
-            "Provider repeated a tool call whose prior result was not acknowledged. "
-            "Start a new conversation, or complete a turn without this tool before retrying"
+        error = EffectReplayBlocked(
+            "I blocked a similar request because its prior result was not acknowledged. "
+            "Check the result before repeating the command."
         )
         append_unresolved_tool_results(
             chat_log, entity.entity_id, pending_tool_calls, error=error

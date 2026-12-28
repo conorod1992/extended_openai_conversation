@@ -74,14 +74,6 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
 
-@pytest.fixture
-def llm_component():
-    """Only platform tests require Core's newer LLM component."""
-    from homeassistant.components import llm as component
-
-    return component
-
-
 class Echo(llm.Tool):
     name = "echo"
     # HA dev now requires the providing integration to identify its tools.
@@ -157,6 +149,11 @@ def group(tool):
 
 
 def register(hass, api):
+    # Before 2026.8 the helper creates Assist on first use, even on a test
+    # double without a loaded entity registry. Start the unit registry with
+    # only the APIs each scenario explicitly registers, as on current Core.
+    if not hasattr(llm, "APIS_CACHE"):
+        hass.data.setdefault("llm", {})
     llm.async_register_api(hass, api)
     return api
 
@@ -837,6 +834,189 @@ async def test_namespaced_tools_are_preview_filtered_but_allowed_for_caller_api(
     assert caller_tools[0]["ha_available"] is True
 
 
+@pytest.fixture
+def mcp_server(hass, monkeypatch):
+    """Model the optional integration with HA's actual registry and wrapper."""
+    from homeassistant import components
+
+    class Native(Echo):
+        integration = "mcp"
+        server_url = "https://example.invalid/server"
+
+    class API(TestAPI):
+        pass
+
+    mcp = SimpleNamespace(
+        ModelContextProtocolAPI=API,
+        coordinator=SimpleNamespace(ModelContextProtocolTool=Native),
+    )
+    monkeypatch.setattr(components, "mcp", mcp, raising=False)
+
+    def serve(slug=None):
+        data = {"url": Native.server_url}
+        if slug is not None:
+            data["slug"] = slug
+        entry = SimpleNamespace(
+            domain="mcp", entry_id="test-server", data=data, disabled_by=None
+        )
+        hass.config_entries.async_get_entry.return_value = entry
+        original = Native()
+        original.config_entry = entry
+        api = register(hass, API(hass, f"mcp-{slug or entry.entry_id}", [original]))
+        api.coordinator = SimpleNamespace(config_entry=entry, data=[original])
+        return api, entry, original
+
+    return serve
+
+
+async def test_mcp_keeps_pre_namespace_references_and_dispatches_through_ha(
+    hass, mcp_server
+):
+    api, _, original = mcp_server()
+    # The earliest supported version only exposes the entry on the coordinator.
+    del original.config_entry
+    original.name = "very_long__native_name_" + "x" * 50
+    expected = reference(
+        "homeassistant.components.mcp.coordinator.ModelContextProtocolTool",
+        original.name,
+        api.id,
+        "api",
+    )
+    before = await async_discover(hass, context())
+    assert [tool.reference for tool in before.tools.values()] == [expected]
+    selected = new_reference_tool(expected, set())
+    for i, prefix in enumerate(("display", "renamed", "renamed-abcd")):
+        wrapper = llm.NamespacedTool(prefix, original)
+        wrapper.name = f"{prefix}__shortened_by_core_abcd"
+        api.tools = [wrapper]
+        user = context(f"caller-{i}")
+        current = await async_discover(hass, user, [expected])
+        (live,) = current.tools.values()
+        assert live.reference == expected and live.tool is wrapper
+        assert original.name in current.prompt_for(current.project([selected]))
+        assert wrapper.name not in current.prompt_for(current.project([selected]))
+        args = llm.ToolInput(
+            tool_name=selected["spec"]["name"],
+            tool_args={"value": prefix},
+            id=f"call-{i}",
+        )
+        assert await live.async_call(args) == {"value": prefix, "user": f"caller-{i}"}
+        dispatched, caller = original.calls[-1]
+        assert dispatched.tool_name == original.name and dispatched.id == args.id
+        assert caller is user
+    assert len(original.calls) == 3
+
+
+async def test_reused_mcp_app_slug_never_inherits_a_selection(hass, mcp_server):
+    api, entry, original = mcp_server("app")
+    first = await async_discover(hass, context())
+    (live,) = first.tools.values()
+    saved = live.reference
+    assert saved["source_id"].endswith(":test-server")
+    assert saved["api_id"] == api.id == "mcp-app"
+    legacy = {**saved, "source_id": saved["source_id"].split(":")[0]}
+    assert not (await async_discover(hass, context(), [legacy])).tools
+    entry.entry_id = "reinstalled"
+    assert not (await async_discover(hass, context(), [saved])).tools
+    with pytest.raises(HomeAssistantError, match="changed before dispatch"):
+        await live.async_call(
+            llm.ToolInput(tool_name="echo", tool_args={"value": "test"})
+        )
+    assert not original.calls
+    (replacement,) = (await async_discover(hass, context())).tools.values()
+    assert replacement.reference["source_id"].endswith(":reinstalled")
+    assert replacement.reference["tool_name"] == saved["tool_name"]
+
+
+@pytest.mark.parametrize(
+    "change", ["disabled", "removed", "domain", "slug", "missing", "instance"]
+)
+async def test_changed_mcp_sources_are_unavailable(hass, mcp_server, change):
+    api, entry, original = mcp_server()
+    if change == "disabled":
+        entry.disabled_by = "user"
+    elif change == "removed":
+        hass.config_entries.async_get_entry.return_value = None
+    elif change == "domain":
+        entry.domain = "other"
+    elif change == "slug":
+        entry.data["slug"] = "new"
+    elif change == "missing":
+        api.coordinator = None
+    else:
+        api.async_get_api_instance = TestAPI(hass).async_get_api_instance
+    updated = await async_discover(hass, context())
+    assert updated.unavailable_sources == [api.id]
+    assert not updated.tools and not original.calls
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "duplicate",
+        "refresh",
+        "entry",
+        "nested",
+        "renamed",
+        "url",
+        "missing_url",
+        "invalid_name",
+        "wrong_type",
+        "moved",
+    ],
+)
+async def test_mcp_never_dispatches_a_replaced_or_ambiguous_tool(
+    hass, mcp_server, monkeypatch, change
+):
+    api, entry, original = mcp_server()
+    wrapper = llm.NamespacedTool("kitchen", original)
+    api.tools = [wrapper]
+    (live,) = (await async_discover(hass, context())).tools.values()
+    replacement = type(original)()
+    if change == "duplicate":
+        api.coordinator.data.append(replacement)
+    elif change == "refresh":
+        api.coordinator.data = [replacement]
+    elif change == "entry":
+        original.config_entry = SimpleNamespace()
+    elif change == "nested":
+        wrapper.tool = llm.NamespacedTool("other", original)
+    elif change == "renamed":
+        original.name = "new"
+    elif change == "url":
+        entry.data["url"] = "https://example.invalid/replacement"
+    elif change == "missing_url":
+        entry.data.clear()
+    elif change == "invalid_name":
+        original.name = []
+    elif change == "moved":
+        from homeassistant import components
+
+        monkeypatch.delattr(components, "mcp")
+    else:
+        wrapper.tool = Echo()
+    current = await async_discover(hass, context(), [live.reference])
+    assert not current.tools
+    with pytest.raises(HomeAssistantError, match="changed before dispatch"):
+        await live.async_call(
+            llm.ToolInput(tool_name="echo", tool_args={"value": "test"})
+        )
+    assert not original.calls and not replacement.calls
+
+
+async def test_unregistered_mcp_api_cannot_receive_an_inflight_call(
+    hass, mcp_server, monkeypatch
+):
+    _, _, original = mcp_server()
+    (live,) = (await async_discover(hass, context())).tools.values()
+    monkeypatch.setattr(llm, "async_get_apis", lambda hass: [TestAPI(hass)])
+    with pytest.raises(HomeAssistantError, match="changed before dispatch"):
+        await live.async_call(
+            llm.ToolInput(tool_name="echo", tool_args={"value": "test"})
+        )
+    assert not original.calls
+
+
 async def test_bad_tool_schema_is_isolated_from_other_tools(hass, monkeypatch, caplog):
     """One converter failure must not make a sibling HA tool unavailable."""
     broken = Echo()
@@ -946,12 +1126,9 @@ async def test_discovery_without_component_module_still_supports_custom_api(
             raise ModuleNotFoundError("component unavailable", name=name)
         return real_import(name, package)
 
-    async def executor_job(function, *args):
-        return await asyncio.to_thread(function, *args)
-
-    hass.loop = asyncio.get_running_loop()
-    hass.async_add_import_executor_job = AsyncMock(side_effect=executor_job)
-    monkeypatch.delitem(sys.modules, module_name)
+    # Use the shared hass fixture's cold import path, even when Core has no
+    # component of this name or no earlier test imported it.
+    monkeypatch.delitem(sys.modules, module_name, raising=False)
     monkeypatch.setattr(importlib, "import_module", import_without_component_llm)
 
     snapshot = await ha_llm_tools.async_discover(hass, context())

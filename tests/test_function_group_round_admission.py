@@ -253,6 +253,7 @@ def test_remaining_groups_must_fit_and_offered_loader_uses_its_reserved_slot():
         session, ["big"], groups, configured, admission=admission
     )
     assert rejected["status"] == "error"
+    assert "3-tool limit" in rejected["error"]
     assert session.loaded_group_ids == {"first"}
 
     scheduled = scheduled_action_tools()

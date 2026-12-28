@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
@@ -62,7 +62,12 @@ from .model_catalog_manager import DATA_MANAGER
 from .model_lifecycle import async_inherited_openai_model_notice
 from .operational_errors import failure_diagnostic
 from .persistence_hardening import StorageRepairRequired
-from .request import build_provider_request_snapshot, conversation_tools_required
+from .read_only import read_only_enabled
+from .request import (
+    ProviderRequestSnapshot,
+    build_provider_request_snapshot,
+    conversation_tools_required,
+)
 from .request_rules import request_rule_counts
 from .restore_recovery import _active_agent
 from .shortcut_policy import shortcut_grant_summary
@@ -84,6 +89,28 @@ def _record_failure(payload: dict[str, Any], key: str, error: BaseException) -> 
     detail = failure_diagnostic(error)
     if detail.category != "backend" or detail.explanation:
         payload.setdefault("failure_details", {})[key] = detail.context()
+
+
+def diagnostic_provider_category(entry: ConfigEntry) -> str:
+    """Classify a connection without returning its URL or credentials."""
+    data = getattr(entry, "data", {})
+    if api_provider_from_data(data) == "azure":
+        return "azure"
+    if is_native_openai_connection(data, client=getattr(entry, "runtime_data", None)):
+        return "openai"
+    return "compatible"
+
+
+def diagnostic_request_snapshot(
+    entry: ConfigEntry, subentry: ConfigSubentry
+) -> ProviderRequestSnapshot:
+    """Resolve saved Conversation settings without sending a provider request."""
+    return build_provider_request_snapshot(
+        subentry.data,
+        getattr(entry, "data", {}),
+        tools_required=conversation_tools_required(subentry.data),
+        client=getattr(entry, "runtime_data", None),
+    )
 
 
 async def async_get_config_entry_diagnostics(
@@ -142,6 +169,7 @@ async def async_get_config_entry_diagnostics(
         }
         client = getattr(entry, "runtime_data", None)
         model = diagnostics["selected_model"]
+        diagnostics["read_only"] = read_only_enabled(subentry.data)
         camera = diagnostics["camera_inspection"] = {
             "enabled": subentry.data.get(CONF_CAMERA_INSPECTION) is True,
             "model_supported": isinstance(model, str) and model in CAMERA_MODELS,
@@ -162,12 +190,7 @@ async def async_get_config_entry_diagnostics(
             "runtime_loaded": repeat_loaded,
         }
         try:
-            snapshot = build_provider_request_snapshot(
-                subentry.data,
-                parent_data,
-                tools_required=conversation_tools_required(subentry.data),
-                client=client,
-            )
+            snapshot = diagnostic_request_snapshot(entry, subentry)
             diagnostics["effective_api_mode"] = snapshot.api_mode
             if client is not None:
                 camera["route_supported"] = camera_route_supported(
@@ -349,14 +372,6 @@ async def async_get_config_entry_diagnostics(
         sdk_version = None
     # Allowlist only: never serialize entry.data, catalogue models, prompts,
     # provider URLs, tool definitions or retained request-debug captures.
-    if api_provider_from_data(parent_data) == "azure":
-        provider_category = "azure"
-    elif is_native_openai_connection(
-        parent_data, client=getattr(entry, "runtime_data", None)
-    ):
-        provider_category = "openai"
-    else:
-        provider_category = "compatible"
     return {
         "conversation_agents": agents,
         **(
@@ -364,7 +379,7 @@ async def async_get_config_entry_diagnostics(
             if model_selection_notices
             else {}
         ),
-        "provider_category": provider_category,
+        "provider_category": diagnostic_provider_category(entry),
         "openai_sdk_version": sdk_version,
         "model_catalogue": {
             key: catalog_status.get(key)

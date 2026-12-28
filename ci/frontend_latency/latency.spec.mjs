@@ -1,7 +1,7 @@
 import {mkdir, writeFile} from "node:fs/promises";
 import {dirname} from "node:path";
 import {createRequire} from "node:module";
-import {expect, test} from "@playwright/test";
+import {test} from "@playwright/test";
 import {LATENCY_ROUTES, managementRouteState, waitForLatencyRoute, waitForManagementRouteReady} from "./routes.mjs";
 
 const require = createRequire(import.meta.url);
@@ -50,7 +50,6 @@ async function measureRoute(browser, authData, route, iteration) {
   const wallStarted = Date.now();
   try {
     await page.goto(`${baseUrl}/extended-openai/${route.path}`, {waitUntil: "domcontentloaded"});
-    await expect(page.locator("extended-openai-management-panel")).toHaveCount(1);
 
     const readiness = await waitForLatencyRoute({
       route,

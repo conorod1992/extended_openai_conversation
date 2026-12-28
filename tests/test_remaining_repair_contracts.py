@@ -143,6 +143,7 @@ async def test_prewarm_does_not_hide_non_function_configuration_error(hass):
     assert repair.persisted_config_projection(subentry).repair_state is None
 
 
+@pytest.mark.usefixtures("hass")
 def test_seeded_projection_eviction_preserves_revision_lineage(monkeypatch):
     monkeypatch.setattr(repair, "_persisted_projections", OrderedDict())
     monkeypatch.setattr(repair, "_revision_lineages", OrderedDict())

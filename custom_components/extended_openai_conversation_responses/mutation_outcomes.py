@@ -45,6 +45,19 @@ def after_confirmed_mutation(message: str) -> Iterator[None]:
         raise mark_mutation_failure(HomeAssistantError(message), "committed") from err
 
 
+def mutation_error_message(error: Exception) -> str:
+    """Keep OS paths and payloads out of WebSocket save failures."""
+    if isinstance(error, OSError):
+        from .operational_errors import storage_failure_reason
+
+        reason = storage_failure_reason(error.errno)
+        return (
+            f"{reason[0].upper()}{reason[1:]}. "
+            "Reload and check what was saved before retrying."
+        )
+    return str(error)
+
+
 def mutation_error_code(error: Exception) -> str:
     """Use HA's existing error-code field without changing successful payloads."""
     if (failure := mutation_failure(error)) is None:

@@ -162,6 +162,10 @@ class FunctionValidationInfrastructureError(HomeAssistantError):
     """When local Function Tool validation cannot complete safely."""
 
 
+class ReadOnlyDenied(HomeAssistantError):
+    """A deliberate assistant restriction, with a message suitable for Assist."""
+
+
 class TokenLengthExceededError(HomeAssistantError):
     """Provider reported a length ceiling, with or without a configured cap."""
 
@@ -185,6 +189,13 @@ class EffectReplayBlocked(HomeAssistantError):
     """A recovery guard stopped execution before a prior effect could repeat."""
 
 
+class RepeatedRuleCommand(EffectReplayBlocked):
+    """The model requested a command the local rule already handed to HA."""
+
+    def __init__(self) -> None:
+        super().__init__("I stopped the AI from repeating that command.")
+
+
 class NestedConversationRejected(HomeAssistantError):
     """A nested request was refused before it could enter its parent conversation."""
 
@@ -192,8 +203,13 @@ class NestedConversationRejected(HomeAssistantError):
 class EffectOutcomeUnknown(HomeAssistantError):
     """An attempted effect could not be confirmed."""
 
-    def __init__(self, detail: str = "") -> None:
-        message = "The action may have taken effect. Check the result before retrying."
+    def __init__(self, detail: str = "", *, lookup_failed: bool = False) -> None:
+        self.lookup_failed = lookup_failed
+        message = (
+            "I couldn't retrieve the data from Home Assistant. Check for earlier changes before retrying."
+            if lookup_failed
+            else "The action may have taken effect. Check the result before retrying."
+        )
         super().__init__(f"{detail}. {message}" if detail else message)
 
 

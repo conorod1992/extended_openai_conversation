@@ -139,7 +139,7 @@ jobs:
         if: matrix.shard == 1
         run: python3 ci/check_browser_collection.py
 
-      - name: Run shipped frontend browser smoke tests
+      - name: Run frontend smoke tests on source and packaged assets
         env:
           PLAYWRIGHT_WORKERS: "2"
         run: |

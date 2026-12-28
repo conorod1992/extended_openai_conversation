@@ -31,7 +31,7 @@ PROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
         ("guest-security", {"guest_mode"}, 1),
         ("ha-permissions", {"ha_permissions"}, 1),
         ("request-rules", {"request_rules"}, 1),
-        ("function-groups", {"function_groups"}, 1),
+        ("function-groups", {"function_groups"}, 2),
     ],
 )
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
@@ -81,11 +81,13 @@ def test_override_reports_only_selected_mutants_and_accepts_reviewable_survivors
     require_complete(results)
 
 
-def test_function_tool_default_accepts_generated_modules_without_decorated_budget():
+def test_function_tool_default_includes_generated_methods_on_decorated_budget():
     config = tomllib.loads(PROJECT.read_text(encoding="utf-8"))["tool"]
     selectors = config["mutation-campaigns"]["function-tools"]["selectors"]
-    # Mutmut 3.7.0 skips the decorated budget class; all generated mutants in
-    # the module allowlist must still run, as with the original unfiltered CLI.
+    budget = (
+        "custom_components.extended_openai_conversation_responses."
+        "function_call_budget.xǁFunctionCallBudgetǁclaim__mutmut_1"
+    )
     output = "\n".join(
         f"custom_components.extended_openai_conversation_responses.{module}.x_example__mutmut_1: killed"
         for module in (
@@ -94,7 +96,9 @@ def test_function_tool_default_accepts_generated_modules_without_decorated_budge
             "function_tool_policy",
         )
     )
-    assert len(selected_results(output, selectors)) == 3
+    results = selected_results(output + f"\n{budget}: killed", selectors)
+    assert len(results) == 4
+    assert results[budget] == "killed"
 
 
 @pytest.mark.parametrize(

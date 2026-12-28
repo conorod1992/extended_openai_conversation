@@ -712,3 +712,109 @@ async def test_authorization_runs_active_revalidator_after_stable_permission_che
 
     assert result == entity_ids
     revalidator.assert_called_once_with(hass, entity_ids)
+
+
+@pytest.mark.parametrize("service", ["toggle", "turn_on", "turn_off"])
+def test_handoff_matches_only_the_complete_prepared_power_command(service):
+    from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        rule_power_key,
+    )
+
+    data = {"entity_id": ["light.hall"]}
+    command = {
+        "domain": "light",
+        "service": service,
+        "user_id": "test-owner",
+        "target": {},
+        "return_response": False,
+        "data": data,
+    }
+    identity = rule_power_key(command)
+    assert identity is not None
+    for target in ("light.hall", ["light.hall"]):
+        for domain in ("homeassistant", "light"):
+            invocation = {**command, "domain": domain, "data": {"entity_id": target}}
+            assert rule_power_key(invocation) == identity
+    for change in (
+        {"user_id": "other"},
+        {"domain": "custom"},
+        {"data": {**data, "transition": 2}},
+        {"data": {"entity_id": "light.kitchen"}},
+    ):
+        assert rule_power_key({**command, **change}) != identity
+    for change in (
+        {"return_response": True},
+        {"service": "blink"},
+        {"data": None},
+        {"data": {"entity_id": ["light.hall", "light.desk"]}},
+        {"data": {"entity_id": "all"}},
+        {"data": {**data, "custom": object()}},
+    ):
+        assert rule_power_key({**command, **change}) is None
+    assert data == {"entity_id": ["light.hall"]}
+    assert "test-owner" not in repr(identity) and "light.hall" not in repr(identity)
+
+
+async def test_handoff_ignores_opaque_dispatchers_and_failed_submissions(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import ha_actions
+
+    hass = SimpleNamespace(services=SimpleNamespace(async_call=AsyncMock()))
+    payload = {"service_data": {"entity_id": "light.hall"}, "blocking": True}
+    accepted = []
+    await ha_actions.async_dispatch_ha_service(
+        hass, "light", "toggle", payload, accepted_power_command=accepted.append
+    )
+    assert accepted == [None]
+
+    registry = SimpleNamespace(async_call=AsyncMock(side_effect=RuntimeError("test")))
+    monkeypatch.setattr(
+        ha_actions,
+        "prepare_service_dispatch",
+        AsyncMock(
+            return_value=(
+                registry,
+                {"data": payload["service_data"], "target": {}},
+            )
+        ),
+    )
+    with pytest.raises(RuntimeError, match="test"):
+        await ha_actions.async_dispatch_ha_service(
+            hass, "light", "toggle", payload, accepted_power_command=accepted.append
+        )
+    assert accepted == [None]
+
+
+def test_handoff_failure_explanation_is_fixed_and_current():
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        RepeatedRuleCommand,
+    )
+    from custom_components.extended_openai_conversation_responses.public_errors import (
+        safe_operational_explanation,
+        sanitize_backend_error,
+    )
+    from custom_components.extended_openai_conversation_responses.request_context import (
+        _ACTIVE_TURN,
+        ConversationTurnContext,
+        RuleHandoff,
+        current_rule_handoff,
+    )
+
+    error = RepeatedRuleCommand()
+    error.args = ("device label should not be spoken",)
+    public = sanitize_backend_error(error)
+    assert type(public) is RepeatedRuleCommand
+    assert (
+        safe_operational_explanation(error)
+        == str(public)
+        == "I stopped the AI from repeating that command."
+    )
+    owner, nested = object(), object()
+    handoff = RuleHandoff(owner, "private")
+    token = _ACTIVE_TURN.set(ConversationTurnContext(rule_handoff=handoff))
+    try:
+        assert current_rule_handoff(owner) is handoff
+        assert current_rule_handoff(nested) is None
+        assert "private" not in repr(handoff)
+    finally:
+        _ACTIVE_TURN.reset(token)
+    assert current_rule_handoff(owner) is None

@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+
+
+def isolated_ha_configuration(name: str, port: int, *, recorder: bool = False) -> str:
+    """Keep process tests off the normal HA port and off external interfaces."""
+    config = (
+        f"homeassistant:\n  name: {json.dumps(name)}\n"
+        f"http:\n  server_host: 127.0.0.1\n  server_port: {port}\n"
+    )
+    return config + "recorder:\n" if recorder else config
 
 
 def child_process_env(

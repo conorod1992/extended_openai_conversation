@@ -1,13 +1,13 @@
 """Prepare genuine HA services once without changing the global registry.
 
-HA has no public prepared-call dispatch API. The sole private dependency here
-installs a copied registration into a call-local registry, preserving HA's job,
-events, context and response handling. Adapters use their own dispatch path and
+HA has no public prepared-call dispatch API. Keep Core callable shapes
+and the private, call-local registry here. Preserve HA's job, events, context
+and response handling. Adapters use their own dispatch path and
 remain opaque to replay matching. No traceback or frame inspection is needed:
 validation finishes before a receipt starts; later failures cannot prove refusal.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from functools import partial
@@ -94,6 +94,63 @@ def validate_scheduled_service_data(
             ) from err
 
 
+def registered_service_target(hass: HomeAssistant, domain: str, service: str) -> Any:
+    """Return the registered callable without unwrapping custom handlers."""
+    services_for_domain = getattr(
+        getattr(hass, "services", None), "async_services_for_domain", None
+    )
+    registered = (
+        services_for_domain(domain).get(service) if services_for_domain else None
+    )
+    return registered.job.target if registered is not None else None
+
+
+def is_entity_service_dispatcher(handler: Any) -> bool:
+    """Recognize Core dispatchers that resolve selectors, including callables."""
+    return isinstance(handler, partial) and (
+        handler.func is getattr(service_helpers, "entity_service_call", None)
+        or handler.func is getattr(service_helpers, "batched_entity_service_call", None)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EntityServiceRegistration:
+    """Only the dispatcher facts used to check participants before a call."""
+
+    entities: Mapping[str, Any]
+    required_features: Iterable[int] | None
+    device_classes: Iterable[str | None] | None
+
+
+def entity_service_registration(
+    hass: HomeAssistant, domain: str, service: str
+) -> EntityServiceRegistration | None:
+    """Read known HA entity-service registrations across Core versions."""
+    domain, service = domain.lower(), service.lower()
+    target = registered_service_target(hass, domain, service)
+    if not is_entity_service_dispatcher(target) or len(target.args) < 2:
+        return None
+    entities = target.args[1]
+    if callable(entities):
+        entities = entities()
+    # Older HA dispatch helpers receive the component's entity platforms.
+    if isinstance(entities, (list, tuple)):
+        entities = {
+            entity_id: entity
+            for platform in entities
+            for entity_id, entity in platform.entities.items()
+        }
+    if not isinstance(entities, Mapping):
+        return None
+    return EntityServiceRegistration(
+        entities,
+        target.keywords.get(
+            "required_features", target.args[4] if len(target.args) > 4 else None
+        ),
+        target.keywords.get("entity_device_classes"),
+    )
+
+
 def _entity_dispatcher(target: Any) -> str | None:
     """Only Core dispatchers with selector-stripping contracts are precise."""
     if not isinstance(target, partial):
@@ -101,15 +158,47 @@ def _entity_dispatcher(target: Any) -> str | None:
     if target.func is getattr(service_helpers, "batched_entity_service_call", None):
         return "batched"
     func = target.args[2] if len(target.args) > 2 else target.keywords.get("func")
-    if target.func is service_helpers.entity_service_call and isinstance(func, str):
+    if target.func is getattr(
+        service_helpers, "entity_service_call", None
+    ) and isinstance(func, str):
         return "entity"
     return None
 
 
+def is_power_dispatch(domain: str, service: str) -> bool:
+    return domain == "homeassistant" and service in {"turn_on", "turn_off", "toggle"}
+
+
+type PowerDelegates = tuple[tuple[str, Service | None], ...]
+
+
+def power_delegates(
+    hass: HomeAssistant, domain: str, service: str, entity_ids: Iterable[str]
+) -> PowerDelegates:
+    """Remember the live service registrations a generic command can reach."""
+    if not is_power_dispatch(domain, service):
+        return ()
+    domains = {item.partition(".")[0] for item in entity_ids}
+    return tuple(
+        (name, hass.services.async_services_for_domain(name).get(service))
+        for name in sorted(domains - {"homeassistant"})
+    )
+
+
+def same_power_delegates(
+    hass: HomeAssistant, service: str, registrations: PowerDelegates
+) -> bool:
+    """Two handlers for the same entity IDs can have different effects."""
+    return all(
+        hass.services.async_services_for_domain(name).get(service) is original
+        for name, original in registrations
+    )
+
+
 def _generic_power(target: Any, domain: str, service: str) -> bool:
     return (
-        domain == "homeassistant"
-        and service in {"turn_on", "turn_off", "toggle"}
+        is_power_dispatch(domain, service)
+        and not hasattr(target, "__wrapped__")
         and (getattr(target, "__module__", None), getattr(target, "__qualname__", None))
         in {
             (
@@ -139,7 +228,7 @@ def _consumes_entity_selection(handler: Any, domain: str, service: str) -> bool:
         or name is None
         or not (
             isinstance(handler, partial)
-            and handler.func is service_helpers.entity_service_call
+            and handler.func is getattr(service_helpers, "entity_service_call", None)
         )
     ):
         return False
@@ -437,6 +526,39 @@ async def _entity_target_identity(
     return identity, power
 
 
+def _prepared_registry(
+    hass: HomeAssistant,
+    domain: str,
+    service: str,
+    handler: Service,
+    processed: Any,
+) -> ServiceRegistry:
+    """Prove the private registration is isolated before starting any effect."""
+    try:
+        registry = ServiceRegistry(hass)
+        local = copy(handler)
+        if (
+            registry is hass.services
+            or not isinstance(registry._services, dict)
+            or registry._services
+            or local is handler
+            or local.job is not handler.job
+            or local.supports_response is not handler.supports_response
+        ):
+            raise TypeError
+        local.schema = schema_for_ha(lambda _data: processed)
+        registry._services = {domain: {service: local}}
+        if registry.async_services_for_domain(domain).get(service) is not local:
+            raise TypeError
+    except AttributeError, TypeError:
+        execution_refused()
+        raise HomeAssistantError(
+            "Home Assistant service registration has changed. No action was sent. "
+            "Check compatibility with this Home Assistant version."
+        ) from None
+    return registry
+
+
 async def prepare_service_dispatch(
     hass: HomeAssistant,
     domain: str,
@@ -495,10 +617,9 @@ async def prepare_service_dispatch(
         raise HomeAssistantError(
             "Home Assistant service changed during preparation; retry"
         )
-    prepared_handler = copy(handler)
-    prepared_handler.schema = schema_for_ha(lambda _data: processed)
-    prepared_registry = ServiceRegistry(hass)
-    prepared_registry._services = {domain.lower(): {service.lower(): prepared_handler}}
+    prepared_registry = _prepared_registry(
+        hass, domain.lower(), service.lower(), handler, processed
+    )
     # HA's service event contains raw input, including validator mutations.
     kwargs["service_data"] = raw
     kwargs.pop("target", None)

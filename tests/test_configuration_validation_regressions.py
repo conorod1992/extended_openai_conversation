@@ -185,6 +185,7 @@ def test_settings_writer_rejects_configuration_fields(settings):
 
 
 @pytest.mark.parametrize("revision", [None, "stale"])
+@pytest.mark.usefixtures("hass")
 async def test_settings_writer_requires_current_revision(monkeypatch, revision):
     entry, subentry = _residual_entry_pair()
     hass = _residual_hass(entry)

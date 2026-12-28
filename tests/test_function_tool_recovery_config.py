@@ -12,6 +12,7 @@ from custom_components.extended_openai_conversation_responses.const import (
 )
 
 
+@pytest.mark.usefixtures("hass")
 def test_function_tool_error_recovery_defaults_off() -> None:
     defaults = agent_config_defaults()
 
@@ -19,6 +20,7 @@ def test_function_tool_error_recovery_defaults_off() -> None:
     assert normalize_agent_config({})[CONF_FUNCTION_TOOL_ERROR_RECOVERY] is False
 
 
+@pytest.mark.usefixtures("hass")
 def test_function_tool_error_recovery_accepts_only_boolean() -> None:
     assert (
         normalize_agent_config({CONF_FUNCTION_TOOL_ERROR_RECOVERY: True})[

@@ -26,6 +26,12 @@ test("migrated release settings render, save, and reload through the candidate U
   await panel.locator('.subsection-nav button[data-subsection="basics"]').click();
 
   await title.fill(savedTitle);
+  const advanced = panel.getByText("Advanced request settings", {exact: true});
+  const limit = panel.getByRole("textbox", {name: "Model reply limit (seconds)"});
+  const satellite = panel.getByRole("textbox", {name: "Satellite reply limit (seconds)"});
+  await advanced.click();
+  await limit.fill("214");
+  await satellite.fill("49");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
   await panel.getByRole("button", {name: "Save changes", exact: true}).click();
   // The panel's dirty flag/save bar is the authoritative completion signal;
@@ -46,6 +52,9 @@ test("migrated release settings render, save, and reload through the candidate U
   await page.goto(realFixtureUrl("assistant/basics"));
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="__title"]')).toHaveValue(savedTitle);
+  await advanced.click();
+  await expect(limit).toHaveValue("214");
+  await expect(satellite).toHaveValue("49");
   await panel.locator('.subsection-nav button[data-subsection="model-responses"]').click();
   await expect(model).toHaveValue(expectedModel);
   await expect(panel.locator("#agent option:checked")).toHaveText(savedTitle);

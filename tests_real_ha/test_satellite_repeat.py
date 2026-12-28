@@ -395,3 +395,80 @@ async def test_admin_disable_then_reenable_does_not_restore_speech(
         assert _speech(await _ask(hass, agent, source)) == "Fresh."
         assert bool(agent._satellite_replies._answers) is enabled
     agent._satellite_replies.clear()
+
+
+@pytest.mark.parametrize(
+    ("language", "question", "answer", "followup", "second"),
+    [
+        (
+            "fr",
+            "Est-ce allumé ?",
+            "Non, c’est éteint.",
+            "Répète la commande.",
+            "Aucune commande.",
+        ),
+        (
+            "de",
+            "Ist es warm?",
+            "Nein, nur zwölf Grad.",
+            "Wiederhole den Befehl.",
+            "Kein Befehl.",
+        ),
+        (
+            "ko",
+            "켜져 있나요?",
+            "아니요, 꺼져 있습니다.",
+            "명령을 반복해 줘.",
+            "명령이 없습니다.",
+        ),
+        (
+            "pt-BR",
+            "Está ligado?",
+            "Não, está desligado.",
+            "Repita o comando.",
+            "Nenhum comando.",
+        ),
+    ],
+)
+async def test_localised_speech_does_not_add_replay_triggers(
+    hass, monkeypatch, language, question, answer, followup, second
+):
+    """Keep translated prompts and replies separate from local intent matching."""
+    instruction = f"{language} · {answer}"
+    agent = await _agent(
+        hass,
+        prompt=instruction,
+        repeat_last_response=True,
+        speech_processing_enabled=True,
+    )
+    source = _satellite(hass, "kitchen")
+    wire = _install_wire(
+        monkeypatch, agent, [_chat_sse_text(answer), _chat_sse_text(second)]
+    )
+
+    async def turn(text):
+        return await conversation.async_converse(
+            hass=hass,
+            text=text,
+            conversation_id=None,
+            language=language,
+            agent_id=agent.entry.entry_id,
+            satellite_id=source,
+            context=Context(),
+        )
+
+    try:
+        first = await turn(question)
+        assert _speech(first) == answer
+        assert first.response.language == language
+        body = wire.requests[0]["body"]
+        assert question in str(body) and instruction in str(body)
+        # This existing phrase is local, regardless of UI language.
+        assert _speech(await turn("Repeat that.")) == answer
+        assert len(wire.requests) == 1
+        # A request involving a command must still reach normal routing.
+        assert _speech(await turn(followup)) == second
+        assert len(wire.requests) == 2
+        assert followup in str(wire.requests[1]["body"])
+    finally:
+        agent._satellite_replies.clear()

@@ -168,6 +168,7 @@ async def test_released_config_can_inspect_its_own_private_backup(
     )
 
 
+@pytest.mark.usefixtures("hass")
 def test_recovery_does_not_admit_new_or_worsened_skill_incompatibilities(
     historical_config,
 ):
@@ -192,6 +193,7 @@ def test_unavailable_skill_recovery_does_not_hide_other_invalid_fields(
 
 
 @pytest.mark.parametrize("budget", [0, "0", "0.0"])
+@pytest.mark.usefixtures("hass")
 def test_recovery_rejects_hidden_new_blockers_and_allows_partial_repairs(budget):
     case = next(case for case in HISTORICAL["cases"] if case["id"] == "zero_budget")
     current = deepcopy({**HISTORICAL["base"], **case["overrides"]})

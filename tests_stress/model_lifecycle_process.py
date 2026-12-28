@@ -30,7 +30,7 @@ async def main():
     from homeassistant.core import Context
     from homeassistant.helpers import issue_registry as ir
     from tests_real_ha.test_delayed_tool_process_restart import _assert_source_component
-    from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _raw_client
+    from tests_real_ha.provider_wire_helpers import _chat_sse_text, _raw_client
 
     _assert_source_component(config_dir)
 

@@ -18,12 +18,13 @@ from .model_capabilities import (
     model_capability_snapshot,
     recommended_reasoning_effort,
 )
-from .model_catalog import catalog_picker_models
+from .model_catalog import catalog_generation, catalog_picker_models
 from .prompt_cache import (
     PromptCacheContext,
     cache_sdk_kwargs,
     optimize_responses_kwargs,
 )
+from .provider_content import valid_tool_call_id
 from .provider_credentials import require_provider_restore_complete
 from .provider_errors import (
     ensure_successful_responses_result,
@@ -128,19 +129,24 @@ _LARGE_TASK = (
 
 def _passed(response: Any, target: str) -> bool:
     """Only a single complete, correctly targeted action counts."""
-    items = [item for item in response.output if item.type != "reasoning"]
-    if len(items) != 1 or items[0].type != "function_call":
+    output = getattr(response, "output", None)
+    if not isinstance(output, list):
+        return False
+    items = [item for item in output if getattr(item, "type", None) != "reasoning"]
+    if len(items) != 1 or getattr(items[0], "type", None) != "function_call":
         return False
     call = items[0]
-    if call.name != _TOOL["name"] or getattr(call, "status", None) not in (
-        None,
-        "completed",
+    if (
+        getattr(call, "name", None) != _TOOL["name"]
+        or getattr(call, "status", None) not in (None, "completed")
+        or not valid_tool_call_id(getattr(call, "call_id", None))
     ):
         return False
-    if not isinstance(call.arguments, str) or len(call.arguments) > 1024:
+    arguments = getattr(call, "arguments", None)
+    if not isinstance(arguments, str) or len(arguments) > 1024:
         return False
     try:
-        args = strict_json_loads(call.arguments, reject_duplicate_keys=True)
+        args = strict_json_loads(arguments, reject_duplicate_keys=True)
     except ValueError, RecursionError:
         return False
     return isinstance(args, dict) and args == {"entity_id": target}
@@ -198,6 +204,7 @@ async def async_bench_trial(
     require_provider_restore_complete(hass, entry.entry_id)
     if preset not in ("simple", "large"):
         raise HomeAssistantError("Choose a supported test scenario.")
+    generation = catalog_generation()
     options = bench_models(entry)
     if model not in options:
         raise HomeAssistantError(
@@ -250,17 +257,23 @@ async def async_bench_trial(
     if kwargs.get("service_tier") != wire:
         raise HomeAssistantError("The requested processing tier could not be applied.")
     usage = await async_get_usage(hass, entry.entry_id, subentry.subentry_id)
-    require_provider_restore_complete(hass, entry.entry_id)
-    if (
-        hass.config_entries.async_get_entry(entry.entry_id) is not entry
-        or entry.subentries.get(subentry.subentry_id) is not subentry
-        or getattr(entry, "runtime_data", None) is not client
-        or auth != provider_authentication_snapshot(entry)
-        or getattr(client, "_eoai_authentication_snapshot", auth) not in (None, auth)
-    ):
-        raise HomeAssistantError(
-            "Connection changed. Refresh Diagnostics and try again."
-        )
+
+    def require_current() -> None:
+        require_provider_restore_complete(hass, entry.entry_id)
+        if (
+            hass.config_entries.async_get_entry(entry.entry_id) is not entry
+            or entry.subentries.get(subentry.subentry_id) is not subentry
+            or getattr(entry, "runtime_data", None) is not client
+            or auth != provider_authentication_snapshot(entry)
+            or getattr(client, "_eoai_authentication_snapshot", auth)
+            not in (None, auth)
+            or generation != catalog_generation()
+        ):
+            raise HomeAssistantError(
+                "Connection or model data changed. Refresh Diagnostics and try again."
+            )
+
+    require_current()
     if client is None:
         raise HomeAssistantError("API client is unavailable")
     measurements = RequestTokenMeasurements()
@@ -268,12 +281,14 @@ async def async_bench_trial(
     started = time.monotonic()
     successful = False
     try:
-        async with asyncio.timeout(30):
+        async with asyncio.timeout(30) as deadline:
             with normalize_provider_transport():
                 response = await endpoint.create(**kwargs)
         _capture_provider_usage(measurements, getattr(response, "usage", None))
+        if deadline.expired():
+            raise TimeoutError
         ensure_successful_responses_result(response)
-        if response.status != "completed":
+        if getattr(response, "status", None) != "completed":
             raise HomeAssistantError("The provider did not complete the test.")
         passed = _passed(response, target)
         successful = True
@@ -297,6 +312,7 @@ async def async_bench_trial(
             request_stage="test_assistant",
             affects_run_success=False,
         )
+    require_current()
     actual = getattr(response, "service_tier", None)
     if actual == "priority":
         actual = "fast"

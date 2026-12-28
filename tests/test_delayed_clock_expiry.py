@@ -534,6 +534,7 @@ def test_invalid_expiry_metadata_is_rejected(expiry):
         delayed_tools.DelayedToolCall.from_dict(raw)
 
 
+@pytest.mark.usefixtures("hass")
 def test_catch_up_configuration_requires_boolean():
     tool = {
         "spec": {"name": "wait"},

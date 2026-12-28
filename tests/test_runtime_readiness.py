@@ -118,6 +118,7 @@ async def test_request_preview_rejects_azure_tool_count_for_signed_in_caller(has
         ({}, "https://compatible.example/v1", None),
     ],
 )
+@pytest.mark.usefixtures("hass")
 def test_tool_limit_uses_the_effective_endpoint(
     monkeypatch, entry_data, client_url, expected
 ):
@@ -131,6 +132,7 @@ def test_tool_limit_uses_the_effective_endpoint(
     )
 
 
+@pytest.mark.usefixtures("hass")
 def test_official_sdk_query_preserves_the_cap_without_enabling_hosted_tools():
     client = SimpleNamespace(
         base_url="https://api.openai.com/v1",
@@ -284,6 +286,7 @@ async def test_preview_and_dispatch_share_loader_capacity(
     assert ("load_function_groups" in sent_names) is loader_admitted
 
 
+@pytest.mark.usefixtures("hass")
 def test_readiness_counts_only_advertised_persistent_memory_tools():
     from custom_components.extended_openai_conversation_responses.memory import (
         memory_tools,
@@ -1155,6 +1158,9 @@ async def test_shared_provider_restore_checks_sibling_ha_capacity_before_journal
     tx = RestoreHarness(monkeypatch)
     monkeypatch.setattr(restore_recovery, "_async_construct_provider_client", AsyncMock(return_value=object()))
     tx.hass.config = SimpleNamespace(language="en")
+    # This separate restore double also exercises a cold Core module lookup.
+    tx.hass.loop = hass.loop
+    tx.hass.async_add_import_executor_job = hass.async_add_import_executor_job
     target_config = _options()
     tx.subentry.data = deepcopy(target_config)
     tx.entry.state = ConfigEntryState.NOT_LOADED

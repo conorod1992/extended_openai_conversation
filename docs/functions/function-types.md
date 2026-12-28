@@ -10,7 +10,7 @@ Complete examples use the single-object format accepted by the Function Tool edi
 
 Native functions are implemented by the integration itself.
 
-Built-in native capabilities include service execution, automation creation, and entity-history retrieval. Inspect the current presets and configured tools in **Extended OpenAI → Capabilities → Functions**.
+Built-in native capabilities include service execution, automation creation, and entity-history retrieval. Inspect the current presets and configured tools in **Extended OpenAI → Capabilities → Function Tools**.
 
 A native implementation names the integration function to execute:
 

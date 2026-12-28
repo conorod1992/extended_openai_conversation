@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block announce %}
+  {% set other = page.url if page and page.file.src_uri[:-3] in config.extra.other_pages else "" %}
+  {% if config.extra.preview %}
+    <strong>Development preview</strong> · Features may be unreleased.
+    <a href="{{ base_url }}/../{{ other | e }}"><u>Open the {{ config.extra.release }} guide</u></a>
+  {% else %}
+    <strong>Release {{ config.extra.release }}</strong> ·
+    <a href="{{ base_url }}/preview/{{ other | e }}"><u>Open the development preview</u></a>
+  {% endif %}
+{% endblock %}
+{% block extrahead %}
+  {{ super() }}
+  <style>
+    .md-banner .md-typeset a,
+    .md-banner .md-typeset a:hover,
+    .md-banner .md-typeset a:focus-visible {
+      color: inherit;
+      text-underline-offset: .15em;
+    }
+    .md-banner a:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: 3px;
+    }
+  </style>
+  {% if config.extra.preview %}
+    <meta name="robots" content="noindex">
+  {% endif %}
+{% endblock %}

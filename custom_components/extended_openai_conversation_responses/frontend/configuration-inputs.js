@@ -1,31 +1,10 @@
-import {CONFIGURATION_CONTROLS, applyConfigurationControl, recordReasoningChoice} from "./configuration-controls.js";
+import {CONFIGURATION_CONTROLS, applyConfigurationControl, configurationControlValue, recordReasoningChoice, restoreDisabledTimeout} from "./configuration-controls.js";
 import {applyTargetedConfigDirty} from "./management-state-safety.js";
 import {refreshSettingEffects} from "./management-setting-metadata.js";
 import {configurationGuidanceChanged} from "./management-configuration-guidance.js";
 import {bindSingleRequestSave} from "./management-actions.js";
 import {discardConfigurationDraft} from "./configuration-acknowledgement.js";
-import {saveBarMarkup} from "./unsaved-state.js";
-import {enhancementChanged} from "./management-enhancement-state.js";
-
-export function refreshConfigurationSaveBar(panel) {
-  const root = panel.shadowRoot;
-  if (enhancementChanged(panel, "configuration-save-state", [Boolean(panel._configDirty)])) {
-    for (const id of ["duplicate-agent"]) {
-      const button = root.querySelector(`#${id}`);
-      if (!button) continue;
-      button.disabled = Boolean(panel._configDirty);
-      if (panel._configDirty) button.title = "Save or revert the shared draft first";
-      else button.removeAttribute("title");
-    }
-    const help = root.querySelector(".action-help");
-    if (help) help.hidden = !panel._configDirty;
-  }
-  const bar = root.querySelector("main #save-config")?.closest(".save-bar");
-  if (!panel._configDirty) { bar?.remove(); return; }
-  if (bar) return;
-  const anchor = root.querySelector("#save-bar-anchor") || root.querySelector("#memory-settings-save-anchor");
-  anchor?.insertAdjacentHTML("beforebegin", saveBarMarkup({configuration:true, pending:Boolean(panel._configurationSaving)}));
-}
+import {refreshConfigurationSaveBar} from "./configuration-save-dom.js";
 
 function setDependent(root, key, enabled) {
   const container = key === "memory_retrieval_mode" ? root.querySelector("[data-memory-hybrid]") : root.querySelector(`[data-dependent="${CSS.escape(key)}"]`);
@@ -47,13 +26,22 @@ export function updateConfigurationControl(panel, control, eventType = "input") 
   if (changed) {
     const root = panel.shadowRoot;
     if (control.dataset?.type === "boolean") setDependent(root, key, control.checked);
-    if (key === "conversation_continuity") setDependent(root, key, control.value !== "ha_default");
+    if (key === "speech_processing_enabled" || key === "speech_strip_markdown") {
+      const skip = root.querySelector('[data-config="speech_skip_struck"]');
+      if (skip) skip.disabled = !panel._draft.speech_processing_enabled || !panel._draft.speech_strip_markdown;
+    }
+    if (key === "conversation_continuity") {
+      const active = control.value !== "ha_default";
+      setDependent(root, key, active);
+      const input = root.getElementById("config-conversation_timeout_minutes");
+      if (input) input.hidden = !active || root.getElementById("conversation-timeout-preset")?.value !== "custom";
+    }
     if (key === "memory_retrieval_mode") setDependent(root, key, control.value === "hybrid");
     if (key === "prompt") {
       const counter = root.querySelector("#prompt-count");
       if (counter) counter.textContent = `${control.value.length.toLocaleString()} characters`;
     }
-    applyTargetedConfigDirty(panel, [key], control, false);
+    applyTargetedConfigDirty(panel, [key, restoreDisabledTimeout(panel, key)], control, false);
     refreshConfigurationSaveBar(panel);
     refreshSettingEffects(panel, control);
     configurationGuidanceChanged(panel, key);
@@ -91,6 +79,20 @@ export function bindConfigurationInputs(panel, handlers = {}) {
       else root.__eocConfigurationInputs.capabilityChanged?.(control);
     }
   };
+  root.addEventListener("keydown", event => {
+    const control = event.target;
+    if (!control.matches?.('input[data-type="number"][inputmode="numeric"]') || control.disabled
+        || event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey
+        || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    const value = configurationControlValue(control);
+    if (!Number.isSafeInteger(value)) return;
+    event.preventDefault();
+    const next = value + (event.key === "ArrowUp" ? 1 : -1);
+    if (!Number.isSafeInteger(next) || next < Number(control.dataset.min) || next > Number(control.dataset.max)) return;
+    control.value = String(next);
+    control.dispatchEvent(new Event("input", {bubbles:true}));
+    control.dispatchEvent(new Event("change", {bubbles:true}));
+  });
   root.addEventListener("input", handle);
   root.addEventListener("change", handle);
   root.addEventListener("click", (event) => {

@@ -163,7 +163,7 @@ class _BoundedSafeLoader(yaml.SafeLoader):
         self._composed_nodes = 0
         self._composition_depth = 0
 
-    def compose_node(self, parent: Node | None, index: Any) -> Node | None:
+    def compose_node(self, parent: Node | None, index: Any) -> Node:
         self._composed_nodes += 1
         if self._composed_nodes > self._limits.max_nodes:
             raise SerializedDocumentLimit("Document exceeds the node limit")
@@ -171,7 +171,11 @@ class _BoundedSafeLoader(yaml.SafeLoader):
             raise SerializedDocumentLimit("Document exceeds the nesting limit")
         self._composition_depth += 1
         try:
-            return super().compose_node(parent, index)
+            # Only get_single_node can return None for an empty document.
+            # Older PyYAML stubs also marked individual nodes as optional.
+            node = super().compose_node(parent, index)
+            assert node is not None
+            return node
         finally:
             self._composition_depth -= 1
 

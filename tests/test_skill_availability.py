@@ -572,6 +572,7 @@ def test_zero_usable_skills_hide_only_the_canonical_loader() -> None:
     assert tools_for_available_skills([canonical, other], True) == [canonical, other]
 
 
+@pytest.mark.usefixtures("hass")
 def test_config_mutations_cannot_break_selected_skill_loader() -> None:
     current = normalize_agent_config(
         {
@@ -587,6 +588,7 @@ def test_config_mutations_cannot_break_selected_skill_loader() -> None:
         merge_agent_config(current, {"max_function_calls_per_conversation": 0})
 
 
+@pytest.mark.usefixtures("hass")
 def test_config_allows_on_demand_skill_loader_but_rejects_disabled_group() -> None:
     normalized = normalize_agent_config(
         {

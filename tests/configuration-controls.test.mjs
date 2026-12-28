@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {CONFIGURATION_CONTROLS, configurationControlValue, applyConfigurationControl, readConfigurationDraft, readConfigurationPreview} from "../custom_components/extended_openai_conversation_responses/frontend/configuration-controls.js";
+import {CONFIGURATION_CONTROLS, configurationControlValue, applyConfigurationControl, readConfigurationDraft, readConfigurationPreview, restoreDisabledTimeout} from "../custom_components/extended_openai_conversation_responses/frontend/configuration-controls.js";
 
 import {saveConfiguration} from "../custom_components/extended_openai_conversation_responses/frontend/management-actions.js";
 
@@ -15,6 +15,13 @@ const cases = [
   ...[["true", true], ["false", false], ["0", 0], ["0.25", 0.25], ["", null],
       ["  ", "  "], ["typo", "typo"], ["1e999", "1e999"]].map(([value, expected]) =>
     [{dataset:{config:"temperature",type:"number"}, type:"text", value}, expected]),
+  ...[["0,1", 0.1], [",25", 0.25], [".7500", 0.75], ["٠٫٠", 0], ["۰٫۲۵", 0.25],
+      ["０.９０", 0.9], ["1e-7", 1e-7], [" 0,1 ", 0.1], ["+0.0", 0], ["0", 0],
+      ...["0,7.1", "1.00000000000000001", "0x1", "0,", "1e-999", "1 0", "⅕", "١٬٠٠٠", "1_0", "٫"].map(value => [value, value])]
+    .map(([value, expected]) => [{dataset:{config:"top_p", type:"number"}, type:"text", value}, expected]),
+  ...[["١٢", 12], ["15.0", 15], ["۹۰", 90], ["001", 1], ["10,1", "10,1"], ["1e2", "1e2"],
+      ["9007199254740993", "9007199254740993"], ["", ""]]
+    .map(([value, expected]) => [{dataset:{config:"max_tokens", type:"number"}, type:"text", value}, expected]),
   [{dataset:{config:"prompt"}, value:"  exact prompt\n"}, "  exact prompt\n"],
   [{dataset:{config:"__title"}, value:"New title"}, "New title"],
   [{dataset:{}, id:"voice-mappings", value:'{"device":"user"}'}, {device:"user"}],
@@ -137,3 +144,28 @@ unfinishedNumber.validity.badInput = false;
 unfinishedNumber.value = "3";
 assert.equal(applyConfigurationControl(invalidSave, unfinishedNumber).changed, true);
 assert.equal(invalidSave._draft.memory_auto_retrieve_limit, 3);
+
+for (const [key, parent, enabled, disabled] of [
+  ["archive_session_timeout_minutes", "archive_enabled", true, false],
+  ["conversation_timeout_minutes", "conversation_continuity", "device", "ha_default"],
+]) {
+  const control = {dataset:{config:key,type:"number"}, value:"10,1"};
+  const config = {[key]:30, [parent]:enabled};
+  const panel = {_configData:{config}, _draft:{...config,[key]:47}, shadowRoot:{
+    getElementById:()=>control, querySelector:()=>null, querySelectorAll:()=>[control],
+  }};
+  assert.equal(applyConfigurationControl(panel, control).changed, true);
+  assert.equal(panel._draft[key], "10,1");
+  assert.equal(restoreDisabledTimeout(panel, parent), null);
+  assert.deepEqual(readConfigurationPreview(panel), {[key]:"10,1"});
+  readConfigurationDraft(panel);
+  panel._draft[parent] = disabled;
+  assert.equal(restoreDisabledTimeout(panel, parent), key);
+  assert.equal(control.value, "47");
+  assert.deepEqual(panel._draft, {[key]:47,[parent]:disabled});
+  // Replacement and discarded drafts cannot inherit a previous assistant's edit.
+  panel._draft = {[key]:"", [parent]:disabled};
+  assert.equal(restoreDisabledTimeout(panel,parent), key);
+  assert.equal(control.value, "30");
+  assert.equal(panel._draft[key], 30);
+}

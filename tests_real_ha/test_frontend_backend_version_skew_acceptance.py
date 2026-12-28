@@ -37,6 +37,9 @@ class _SkewBridge:
         self.old_save_waiting = asyncio.Event()
         self.release_old_save = asyncio.Event()
         self.old_save_message: dict[str, Any] | None = None
+        self.old_read_revision: str | None = None
+        self.old_rejection = ""
+        self.writers: list[str] = []
         self.runner: web.AppRunner | None = None
         self.backend_url = ""
         self.control_url = ""
@@ -48,22 +51,28 @@ class _SkewBridge:
         from custom_components.extended_openai_conversation_responses.model_catalog_manager import (
             WS_CATALOG,
         )
+        from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
+            mutation_error_code,
+            mutation_error_message,
+        )
         from homeassistant.exceptions import HomeAssistantError
 
         headers = {"Access-Control-Allow-Origin": "*"}
 
         async def call_management(request: web.Request) -> web.Response:
+            client = request.query.get("client", "default")
+            writing = False
             try:
                 message = json.loads(await request.text())
                 if not isinstance(message, dict):
                     raise HomeAssistantError("Management message must be an object")
 
-                client = request.query.get("client", "default")
-                if (
-                    client == "old"
-                    and message.get("section") == "configuration"
-                    and message.get("action") in {"save", "update"}
-                ):
+                writing = message.get("section") == "configuration" and message.get(
+                    "action"
+                ) in {"save", "update"}
+                if writing:
+                    self.writers.append(client)
+                if writing and client == "old":
                     self.old_save_message = dict(message)
                     self.old_save_waiting.set()
                     async with asyncio.timeout(30):
@@ -80,9 +89,24 @@ class _SkewBridge:
                         True,
                         message,
                     )
+                    if (
+                        client == "old"
+                        and message.get("section") == "configuration"
+                        and message.get("action") == "get"
+                        and not self.old_save_waiting.is_set()
+                    ):
+                        self.old_read_revision = result["revision"]
             except (json.JSONDecodeError, HomeAssistantError, ValueError) as err:
+                # Preserve the same outcome as the HA WebSocket. A message
+                # alone makes a definite rejection look like a lost response.
+                error = {
+                    "code": mutation_error_code(err),
+                    "message": mutation_error_message(err),
+                }
+                if writing and client == "old":
+                    self.old_rejection = error["message"]
                 return web.json_response(
-                    {"message": str(err)},
+                    {"message": error["message"], "error": error},
                     status=400,
                     headers=headers,
                 )
@@ -205,8 +229,15 @@ async def test_released_frontend_cannot_overwrite_newer_candidate_state(
 
     assert bridge.old_save_waiting.is_set()
     assert bridge.old_save_message is not None
-    # The released 6.8.3 frontend predates revision-aware configuration saves.
-    assert "revision" not in bridge.old_save_message
+    assert bridge.writers == ["old", "new"]
+    assert bridge.old_read_revision
+    if os.environ[_OLD_VERSION_ENV].startswith("6."):
+        # 6.8.3 predates revision-aware configuration saves.
+        assert "revision" not in bridge.old_save_message
+        assert bridge.old_rejection.startswith("Configuration revision is required")
+    else:
+        assert bridge.old_save_message["revision"] == bridge.old_read_revision
+        assert bridge.old_rejection.startswith("Configuration changed in another tab")
 
     entry = hass.config_entries.async_get_entry(entry_id)
     assert entry is not None

@@ -22,6 +22,7 @@ from .guest_mode import (
 from .ha_permissions import cached_ha_user
 from .mutation_outcomes import mutation_failure
 from .native_action_plan import require_current_action
+from .read_only import READ_ONLY_DENIAL, read_only_enabled
 from .request_rules import (
     MAX_RULE_NAME_LENGTH,
     REQUEST_RULES_UNAVAILABLE,
@@ -68,6 +69,8 @@ def shortcut_unavailable_reason(
     catalogue: Sequence[Mapping[str, Any]],
 ) -> str | None:
     """Use one eligibility decision for a request and its management preview."""
+    if read_only_enabled(options):
+        return "Read-only assistants cannot create Request Rules."
     if creation_mode(options) == "disabled":
         return "Request Rule creation is disabled."
     if _shortcut_name_taken(catalogue):
@@ -199,6 +202,8 @@ async def async_create_simple_request_rule(
         ):
             raise HomeAssistantError("Select an EOAI conversation agent")
         source = subentry.data
+        if read_only_enabled(source):
+            raise HomeAssistantError(READ_ONLY_DENIAL)
         user = (
             await hass.auth.async_get_user(context.user_id) if context.user_id else None
         )

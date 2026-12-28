@@ -43,11 +43,16 @@ for (const bundled of [false,true]) for (const view of ["request-rules","guest-m
     const errors=trackPageErrors(page);
     await page.goto(fixtureUrl(route,`${suffix}&selector_load=fail`));
     const panel=page.locator("extended-openai-management-panel");
-    await expect(panel.locator(".route-error-state")).toContainText("Controlled native selector load failure");
+    const notice=panel.locator(".route-error-state");
+    await expect(notice.locator("strong")).toHaveText("Home Assistant selection controls are unavailable");
+    await expect(notice).toContainText("Check your connection and retry");
+    await expect(notice).toContainText("unsaved changes");
+    await expect(notice).not.toContainText("Controlled native selector load failure");
     expect(await panel.locator("ha-selector").count()).toBe(0);
     await page.evaluate(()=>{selectorFixture.fail=false;});
-    await panel.locator("#retry-route").click();
+    await notice.getByRole("button",{name:"Retry",exact:true}).press("Enter");
     await expect(panel.locator(view==="request-rules"?"#rule-add":".guest-intro")).toBeVisible();
+    await expect(notice).toHaveCount(0);
     expect(await page.evaluate(()=>selectorFixture.loads)).toBe(2);
     await expectHarnessClean(page,errors);
   });

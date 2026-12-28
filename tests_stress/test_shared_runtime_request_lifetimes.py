@@ -20,6 +20,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_API_MODE,
     CONF_CHAT_MODEL,
     CONF_FUNCTION_TOOLS,
+    CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
 )
 from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigFlow
@@ -97,7 +98,7 @@ async def _cancel(task):
         await asyncio.wait_for(task, 10)
 
 
-def _entry(mode, url, tools=None):
+def _entry(mode, url, tools=None, *, text_only=False):
     return _make_entry(
         "Shared runtime",
         include_ai_task=False,
@@ -106,6 +107,11 @@ def _entry(mode, url, tools=None):
             CONF_API_MODE: mode,
             CONF_CHAT_MODEL: "gpt-5.6",
             CONF_FUNCTION_TOOLS: tools or [],
+            **(
+                {CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 0}
+                if text_only
+                else {}
+            ),
         },
     )
 
@@ -292,6 +298,11 @@ async def test_nonzero_sdk_backoff_stops_with_its_owner(
     try:
         await _setup_entry(hass, entry)
         shared = get_async_client(hass)
+        # Production disables SDK retries. Inject a nonzero policy to retain the
+        # separate cancellation contract for a client with active backoff.
+        raw = _raw_client(conversation.async_get_agent(hass, entry.entry_id))
+        assert raw.max_retries == 0
+        raw.max_retries = 2
         active = asyncio.create_task(_say(hass, entry.entry_id, "Backoff"))
         await _wait_backoff(active)
         assert attempts == ["Backoff"] and not active.done()

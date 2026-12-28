@@ -110,12 +110,13 @@ test("renders schedule semantics and automation hooks in plain language", () => 
 
   assert.match(html, /Outside Quiet Hours/);
   assert.match(html, /Enable daily schedule/);
+  assert.match(html, /takes effect immediately after saving/);
   assert.match(html, /Starting volume limit/);
   assert.match(html, /Caps louder satellites/);
-  assert.match(html, /Caps louder satellites/);
+  assert.match(html, /keeps that choice for this period, even if you edit the limit/);
   assert.match(html, /when Quiet Hours starts or they become available/);
-  assert.match(html, /Later volume changes by you or automations are kept/);
-  assert.match(html, /Unchanged speakers restore their original volume/);
+  assert.match(html, /detects a later volume change by you or an automation/);
+  assert.match(html, /restores unchanged speakers at the end/);
   assert.match(html, /up to its original volume/);
   assert.match(html, /Other audio is affected too/);
   assert.match(html, /chime played when a satellite hears its wake word/);
@@ -134,6 +135,7 @@ test("shows device recovery independently of the schedule and sensor", () => {
       {entity_id: "media_player.quiet", status: "applied", available: true},
       {entity_id: "switch.waiting", status: "awaiting_feedback", available: true},
       {entity_id: "media_player.missing", status: "pending_restoration", available: false},
+      {entity_id: "media_player.initially_quiet", status: "already_quiet", available: true},
       {entity_id: "media_player.independent", status: "unowned", available: true},
       {entity_id: "media_player.old_target", status: "pending_retarget", available: true},
     ],
@@ -144,7 +146,8 @@ test("shows device recovery independently of the schedule and sensor", () => {
   assert.match(html, /media_player\.quiet<\/code> · Quiet effect applied/);
   assert.match(html, /switch\.waiting<\/code> · Awaiting device confirmation/);
   assert.match(html, /Restoration pending · Device unavailable/);
-  assert.match(html, /Already quiet or independently adjusted/);
+  assert.match(html, /initially_quiet<\/code> · No adjustment needed/);
+  assert.match(html, /independent<\/code> · Left unchanged for this period/);
   assert.match(html, /media_player\.old_target<\/code> · Quiet Hours adjustment pending/);
   assert.match(html, /Restoration is pending for 2 missing controls/);
   assert.match(html, /id="qh-volume"[^>]+min="0"[^>]+value="0"/);

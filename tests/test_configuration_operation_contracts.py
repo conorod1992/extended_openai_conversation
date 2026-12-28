@@ -132,6 +132,7 @@ async def test_model_change_resets_reasoning_but_unrelated_edit_keeps_omission(
 
 
 @pytest.mark.parametrize("effort", ["high", None])
+@pytest.mark.usefixtures("hass")
 def test_azure_deployment_alias_edit_preserves_reasoning_choice(effort):
     current = {
         "chat_model": "old-deployment",
@@ -149,6 +150,7 @@ def test_azure_deployment_alias_edit_preserves_reasoning_choice(effort):
     assert ("reasoning_effort" in saved) is (effort is not None)
 
 
+@pytest.mark.usefixtures("hass")
 def test_openai_model_edits_ignore_a_stale_azure_binding():
     current = {
         "chat_model": "gpt-5.2",
@@ -229,6 +231,7 @@ async def test_portable_schema_rejects_unknown_import(hass):
         _parse_import_document(exported)
 
 
+@pytest.mark.usefixtures("hass")
 async def test_degraded_configuration_save_preserves_raw_fields_and_omissions(
     monkeypatch,
 ):

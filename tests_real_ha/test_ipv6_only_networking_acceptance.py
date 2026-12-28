@@ -286,12 +286,15 @@ async def test_ipv6_only_provider_stream_rest_tool_and_failure_recovery(
         # Exercise a transport failure and then a fresh conversation. The first
         # request must fail without creating an IPv4 escape hatch; the next request
         # must reconnect successfully to the same IPv6-only provider.
-        # OpenAI's SDK retries transient failures internally. Three consecutive
-        # failures exhaust its normal retry budget, so this conversation genuinely
-        # crosses the user-visible failure boundary before the next one reconnects.
+        # Each explicit turn should consume just one failure. Exercise three
+        # failures over IPv6, checking that none causes an invisible retry.
         endpoint.provider_failures_remaining = 3
-        failed = await _say(hass, entry.entry_id, "Trigger the controlled failure.")
-        assert failed.response.error_code is not None
+        for remaining in (2, 1, 0):
+            before_failure = len(endpoint.provider_requests)
+            failed = await _say(hass, entry.entry_id, "Trigger the controlled failure.")
+            assert failed.response.error_code is not None
+            assert endpoint.provider_failures_remaining == remaining
+            assert len(endpoint.provider_requests) == before_failure + 1
         provider_count_after_failure = len(endpoint.provider_requests)
 
         recovered = await _say(

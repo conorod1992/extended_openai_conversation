@@ -416,6 +416,62 @@ def provider_diagnostics(
     return data
 
 
+_SUPPORT_PHASES = (
+    "identity_resolution",
+    "guest_policy",
+    "continuity_resolution",
+    "request_rules",
+    "request_rule_matched",
+    "local_repeat",
+    "local_routing",
+    "memory_retrieval",
+    "prompt_preparation",
+    "provider_dispatch",
+    "provider_response",
+    "function_tool_execution",
+    "function_tool_exchange",
+    "camera_acquisition",
+    "camera_continuation",
+    "conditional_finalizer_accepted",
+    "conditional_finalizer_retry",
+    "speech_processing",
+)
+
+
+def support_capture_status(trace: DebugTrace) -> dict[str, Any]:
+    """Project fixed categories only, without serializing any request content."""
+    # "completed" closes unsuccessful runs too. Report the last recorded
+    # processing step separately from the request result and tool effect.
+    phase = next(
+        (
+            event.get("phase")
+            for event in reversed(trace.timeline)
+            if event.get("phase") not in ("completed", "cancelled")
+        ),
+        None,
+    )
+    effect = next(
+        (
+            call["effect_outcome"]
+            for call in reversed(trace.memory.get(_INTERNAL_TOOL_CALLS, []))
+            if call.get("effect_outcome") is not None
+        ),
+        None,
+    )
+    return {
+        "incomplete": trace.is_capture_incomplete,
+        "result": "cancelled"
+        if trace.phase == "cancelled"
+        else "succeeded"
+        if trace.successful
+        else "failed",
+        "phase": phase if phase in _SUPPORT_PHASES else None,
+        "effect": effect
+        if effect in ("completed", "rejected", "uncertain", "partial", "scheduled")
+        else None,
+    }
+
+
 def trace_diagnostics(trace: DebugTrace, data: dict[str, Any]) -> dict[str, Any]:
     try:
         memory = dict(data.get("memory", {}))

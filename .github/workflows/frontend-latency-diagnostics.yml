@@ -113,9 +113,9 @@ jobs:
           EOAI_LATENCY_OUTPUT: latency-results/baseline.json
         run: |
           git checkout --force "$BASELINE_SHA"
-          # Always use the current diagnostic harness so both revisions exercise
-          # the same current route manifest, readiness contract, backend calls, and result schema.
-          git checkout "$CURRENT_SHA" -- ci/frontend_latency
+          # Keep the application at the baseline. Both measurements need the
+          # candidate's route checks and the environment schema used above.
+          git checkout "$CURRENT_SHA" -- ci/frontend_latency ci/enhanced_evidence.py ci/environment_fingerprint.py
           pytest ci/frontend_latency/test_latency_diagnostics.py::test_manual_frontend_latency_diagnostics \
             -q \
             --asyncio-mode=auto \

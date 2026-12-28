@@ -1934,7 +1934,11 @@ async def websocket_backup_transfer(
     msg: dict[str, Any],
 ) -> None:
     """Transfer bounded authenticated export/import files."""
-    from .mutation_outcomes import mutation_error_code, mutation_failure
+    from .mutation_outcomes import (
+        mutation_error_code,
+        mutation_error_message,
+        mutation_failure,
+    )
 
     try:
         from homeassistant.core import Context
@@ -1949,7 +1953,9 @@ async def websocket_backup_transfer(
     except (HomeAssistantError, RuntimeError, ValueError, OSError) as err:
         if isinstance(err, OSError) and mutation_failure(err) is None:
             raise
-        connection.send_error(msg["id"], mutation_error_code(err), str(err))
+        connection.send_error(
+            msg["id"], mutation_error_code(err), mutation_error_message(err)
+        )
         return
     connection.send_result(msg["id"], result)
 

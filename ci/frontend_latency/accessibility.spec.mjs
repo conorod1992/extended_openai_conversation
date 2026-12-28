@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const output = process.env.EOAI_ACCESSIBILITY_OUTPUT;
 test.skip(!process.env.REAL_HA_FRONTEND_URL || !output, "overnight genuine HA harness required");
 
-export const NARROW_ROUTES = ["assistant-basics", "assistant-voice", "capabilities-request-rules", "capabilities-functions", "usage-maintenance-backup-restore"];
+export const NARROW_ROUTES = ["assistant-basics", "assistant-voice", "capabilities-request-rules", "capabilities-functions", "usage-maintenance-backup-restore", "guide", "usage-maintenance-usage"];
 export const INTERACTIVE_STATES = {"capabilities-functions": ["tool-invalid", "tool-save-error", "destructive-confirmation", "destructive-error"], "usage-maintenance-backup-restore": ["restore-confirmation"]};
 
 async function settlePanel(panel) {

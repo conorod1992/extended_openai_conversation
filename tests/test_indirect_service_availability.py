@@ -5,15 +5,15 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-
-from homeassistant.core import Context, ServiceCall, State
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import service
+from tests.entity_service_fixtures import register_generic_power
 
 from custom_components.extended_openai_conversation_responses import ha_actions
 from custom_components.extended_openai_conversation_responses.functions.native import (
     NativeFunction,
 )
+from homeassistant.core import Context, ServiceCall, State
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import service
 
 
 @pytest.fixture
@@ -36,10 +36,7 @@ def selected_lights(hass, monkeypatch):
     registered = SimpleNamespace(
         job=SimpleNamespace(target=partial(service.entity_service_call, hass, entities))
     )
-    hass.services.async_services_for_domain.side_effect = lambda _domain: {
-        "turn_off": registered
-    }
-    hass.services.has_service.return_value = True
+    register_generic_power(hass, "turn_off", light=registered)
     hass.states.get.side_effect = lambda entity_id: State(
         entity_id, "on" if entities[entity_id].available else "unavailable"
     )

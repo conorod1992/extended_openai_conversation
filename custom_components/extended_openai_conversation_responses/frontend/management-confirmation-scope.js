@@ -37,7 +37,7 @@ function addScopeNode(container, className, agentLabel, subject = "") {
   if (!node) {
     node = document.createElement("p");
     node.className = className;
-    container.append(node);
+    container.prepend(node);
   }
   node.replaceChildren();
   const strong = document.createElement("strong");
@@ -53,5 +53,22 @@ export function enhanceConfirmationScope(panel, subject, agent) {
   addScopeNode(body, "eoc-confirm-scope", assistantScopeLabel(agent), subject);
   const scope = body?.querySelector(".eoc-confirm-scope");
   if (scope) scope.id = "confirm-scope";
-  dialog?.setAttribute("aria-describedby", scope ? "confirm-message confirm-scope" : "confirm-message");
+  dialog?.setAttribute("aria-describedby", scope ? "confirm-scope confirm-message" : "confirm-message");
+}
+
+export function prepareConfirmationDetails(dialog) {
+  const body = dialog.querySelector(".dialog-body");
+  body.scrollTop = 0;
+  // Give the first Shift+Tab a target immediately. ResizeObserver can arrive
+  // a frame later, and is still needed for text or viewport changes.
+  if (typeof ResizeObserver === "undefined") { body.tabIndex = 0; return; }
+  const update = () => {
+    if (body.scrollHeight > body.clientHeight) body.tabIndex = 0;
+    else body.removeAttribute("tabindex");
+  };
+  update();
+  if (body.__eocConfirmationObserver) return;
+  const observer = body.__eocConfirmationObserver = new ResizeObserver(update);
+  observer.observe(body);
+  observer.observe(dialog.querySelector("#confirm-message"));
 }

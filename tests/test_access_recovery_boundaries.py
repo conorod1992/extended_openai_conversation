@@ -200,7 +200,7 @@ async def test_prepared_entity_service_requires_every_current_grant(
     monkeypatch.setattr(
         ha_actions, "_resolve_action_targets", lambda *_a, **_kw: (targets, targets)
     )
-    monkeypatch.setattr(ha_actions, "_registered_entity_service", lambda *_a: None)
+    monkeypatch.setattr(ha_actions, "entity_service_registration", lambda *_a: None)
     monkeypatch.setattr(
         ha_actions, "service_target_entity_ids", lambda *_a, **_kw: set(targets)
     )

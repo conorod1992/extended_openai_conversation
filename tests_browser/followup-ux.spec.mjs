@@ -70,7 +70,7 @@ test("inactive Local Handling summarizes saved exclusions and restores the edita
     host._draft.local_intents_enabled=false;
     host._draft.local_intent_exclusions=["HassTurnOn","HassSetTimer"];
     host._draft.local_intent_delayed_commands_to_ai=true;
-    host._result.local_handling={supported:true,intents:[
+    host._result.local_handling={supported:true,pipeline_conflicts:[{name:"Upstairs"}],intents:[
       {intent:"HassTurnOn",label:"Turn on devices"},
       {intent:"HassSetTimer",label:"Set a timer"},
       {intent:"HassGetState",label:"Check device state"},
@@ -78,8 +78,11 @@ test("inactive Local Handling summarizes saved exclusions and restores the edita
     host._render();
   });
 
+  const warning=panel.getByRole("status").filter({hasText:"Prefer handling commands locally"});
+  await expect(warning).toContainText("is on for Upstairs");
   const choices=panel.locator(".local-handling-dependent");
   await expect(choices.locator(".local-handling-saved-summary")).toContainText("2 command types are set to continue to AI");
+  await expect(choices.locator(".local-handling-review>summary")).toHaveText("Command types sent to AI");
   await expect(choices.locator(".local-handling-review")).not.toHaveAttribute("open", "");
   await expect(choices.locator("[data-local-intent-choice]:visible")).toHaveCount(0);
   await expect(choices.locator('[data-local-intent-exclusion][value="HassTurnOn"]')).toBeChecked();

@@ -88,6 +88,7 @@ from .const import (
     CONF_SHARED_MEMORY_MODE,
     CONF_SPEECH_PROCESSING_ENABLED,
     CONF_SPEECH_REGEX_REPLACEMENTS,
+    CONF_SPEECH_SKIP_STRUCK,
     CONF_SPEECH_STRIP_MARKDOWN,
     CONF_SPEECH_STRIP_URLS,
     CONF_USAGE_REQUEST_RETENTION_DAYS,
@@ -236,11 +237,13 @@ from .model_catalog_manager import require_current_configuration_catalogue
 from .mutation_outcomes import (
     after_confirmed_mutation,
     mutation_error_code,
+    mutation_error_message,
     mutation_failure,
 )
 from .operation_settlement import async_settle_owned_operation
 from .operational_errors import log_handled_failure
 from .persistence_hardening import StorageRepairRequired
+from .read_only import read_only_enabled, require_read_only_preserved
 from .regex_execution import async_process_speech_text
 from .request import (
     async_capacity_ha_snapshot as _async_capacity_ha_snapshot,
@@ -436,6 +439,7 @@ _RULE_INDEPENDENT_CONFIGURATION_FIELDS = (
     frozenset(
         {
             CONF_SPEECH_PROCESSING_ENABLED,
+            CONF_SPEECH_SKIP_STRUCK,
             CONF_SPEECH_STRIP_MARKDOWN,
             CONF_SPEECH_STRIP_URLS,
             CONF_SPEECH_REGEX_REPLACEMENTS,
@@ -786,6 +790,8 @@ def _parse_import_document(
             provider=provider,
         ),
     )
+    if destination is not None:
+        require_read_only_preserved(destination.data, normalized)
     return {
         "title": validate_agent_title(
             value.get("title"), default="Imported conversation agent"
@@ -1642,7 +1648,10 @@ async def _async_add_configured_assistant(
         persisted_subentry_matches,
     )
 
-    if shortcut_grant_summary(subentry.data)["policy"] == "off":
+    if (
+        not read_only_enabled(subentry.data)
+        and shortcut_grant_summary(subentry.data)["policy"] == "off"
+    ):
         hass.config_entries.async_add_subentry(entry, subentry)
         return
     gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
@@ -1660,7 +1669,7 @@ async def _async_add_configured_assistant(
                         subentry.title,
                         subentry.data,
                     ),
-                    "Imported Request Rule permissions could not be durably verified",
+                    "Imported assistant permissions could not be durably verified",
                 )
             except Exception:
                 hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
@@ -2618,6 +2627,8 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             selected = message.get("tools")
             if not isinstance(selected, list) or len(selected) > 1000:
                 raise HomeAssistantError("Select up to 1000 individual HA tools")
+            if not selected:
+                raise HomeAssistantError("Select at least one Home Assistant tool")
             try:
                 references = [validate_reference(ref) for ref in selected]
             except ValueError as err:
@@ -2647,6 +2658,7 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             raise HomeAssistantError("Agent no longer exists")
         entry = latest_entry
         subentry = entry.subentries[subentry_id]
+        discovered_count = len(ha_catalog_snapshot.tools)
         ha_catalog_snapshot = ha_catalog_snapshot.with_delayed_action_preference(
             subentry.data
         )
@@ -2656,6 +2668,19 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
         }
         if action == "ha_catalog":
             return {
+                "discovery": {
+                    "registered_apis": ha_catalog_snapshot.registered_apis,
+                    "denied_sources": ha_catalog_snapshot.denied_sources,
+                    "invalid_tools": ha_catalog_snapshot.invalid_tools,
+                    "ambiguous_tools": ha_catalog_snapshot.ambiguous_tools,
+                    "withheld_commands": discovered_count
+                    - len(ha_catalog_snapshot.tools),
+                    "disabled_mcp": sum(
+                        entry.disabled_by is not None
+                        for entry in hass.config_entries.async_entries("mcp")
+                    ),
+                    "read_only": read_only_enabled(subentry.data),
+                },
                 "preview_devices": [
                     {"device_id": device_id, "name": name}
                     for device_id, name in sorted(
@@ -2666,7 +2691,7 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
                 "tools": [
                     {
                         "reference": live.reference,
-                        "name": live.tool.name,
+                        "name": live.reference["tool_name"],
                         "description": live.spec.get("description", ""),
                         "source": live.source_label,
                         "already_added": key in ha_existing,
@@ -3220,6 +3245,13 @@ async def async_diagnostics_command(request: _ManagementRequest) -> dict[str, An
     entry = request.entry
     subentry = request.subentry
     action = request.message["action"]
+    if action == "support_preview":
+        from .support_report import async_support_preview
+
+        _require_admin(request.is_admin)
+        return await async_support_preview(
+            hass, entry, subentry, request.message.get("settings", {})
+        )
     if action in {"bench_models", "bench_trial"}:
         from .model_bench import async_bench_trial, bench_models
 
@@ -3535,6 +3567,101 @@ async def _async_temporary_memories_command(
     )
 
 
+async def _async_memory_explanation(
+    request: _ManagementRequest, scope_id: str
+) -> dict[str, Any]:
+    """Explain one current item in an already authorized Memory view."""
+    from .const import (
+        CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
+        CONF_REPEAT_LAST_RESPONSE,
+        CONF_TEMPORARY_MEMORY,
+        DEFAULT_MEMORY_AUTO_RETRIEVE_LIMIT,
+        DEFAULT_TEMPORARY_MEMORY,
+        TEMPORARY_MEMORY_OFF,
+    )
+    from .conversation_archive import live_session_is_private
+    from .conversation_id_ownership import latest_default_memory_use
+    from .memory import MemoryRecord, memory_enabled
+    from .temporary_memory import TemporaryMemoryRecord, _valid_owner_scope_id
+
+    kind = request.message.get("scope_kind")
+    memory_id = request.message.get("memory_id")
+    if (
+        kind not in ("memory", "temporary")
+        or not isinstance(memory_id, str)
+        or not memory_id
+    ):
+        raise HomeAssistantError("Choose a saved memory to explain")
+    hass, entry, agent = request.hass, request.entry_id, request.subentry_id
+    data = request.subentry.data
+    item: MemoryRecord | TemporaryMemoryRecord | None
+    if kind == "temporary":
+        if not _valid_owner_scope_id(scope_id):
+            raise HomeAssistantError("Choose a personal or shared short-term memory")
+        temporary = await async_get_temporary_memory(hass, entry, agent)
+        item = await temporary.async_owned_snapshot(scope_id, memory_id)
+        automatic = (
+            data.get(CONF_TEMPORARY_MEMORY, DEFAULT_TEMPORARY_MEMORY)
+            != TEMPORARY_MEMORY_OFF
+        )
+    else:
+        owner = _memory_scope(scope_id)
+        manager = await async_get_memory(hass, entry, agent)
+        records = await manager.async_get_many([(owner, memory_id)], [owner])
+        item = records[0] if records else None
+        automatic = (
+            memory_enabled(data)
+            and owner != ANONYMOUS_USER_ID
+            and (
+                owner != SHARED_HOUSEHOLD_SCOPE_ID
+                or data.get(CONF_SHARED_MEMORY_MODE, DEFAULT_SHARED_MEMORY_MODE)
+                != SHARED_MEMORY_DISABLED
+            )
+            and normalized_agent_integer(
+                data,
+                CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
+                DEFAULT_MEMORY_AUTO_RETRIEVE_LIMIT,
+            )
+            > 0
+        )
+    if item is None:
+        return {"available": False}
+    # The Memory read has already authorized this owner. An ID in another
+    # owner's selection (including a shared fact on a personal turn) is private.
+    continuity = async_get_continuity(hass, entry, agent)
+    managed = await continuity.async_latest_memory_use(
+        entry,
+        scope_id,
+        normalized_agent_integer(
+            data,
+            CONF_CONVERSATION_TIMEOUT_MINUTES,
+            DEFAULT_CONVERSATION_TIMEOUT_MINUTES,
+        ),
+    )
+    native = latest_default_memory_use(hass, entry, agent, scope_id)
+    latest = max(
+        (use for use in (managed, native) if use is not None),
+        key=lambda pair: pair[0].at,
+        default=None,
+    )
+    if latest and live_session_is_private(hass, entry, agent, latest[2]):
+        latest = None
+    return {
+        "available": True,
+        "updated_at": item.updated_at,
+        "automatic_enabled": automatic,
+        "repeat_enabled": data.get(CONF_REPEAT_LAST_RESPONSE, True) is True,
+        "session": latest[0].explain(
+            temporary=kind == "temporary",
+            memory_id=memory_id,
+            updated_at=item.updated_at,
+            expires_at=latest[1],
+        )
+        if latest
+        else None,
+    }
+
+
 async def async_memories_command(request: _ManagementRequest) -> dict[str, Any]:
     """Handle the memories Management section."""
     hass = request.hass
@@ -3555,6 +3682,8 @@ async def async_memories_command(request: _ManagementRequest) -> dict[str, Any]:
     scope_id = _selected_scope(
         request.user_id, request.is_admin, request.message.get("scope_id")
     )
+    if action == "explain":
+        return await _async_memory_explanation(request, scope_id)
     if action.startswith("temporary_"):
         # Preserve initialization on unrecognized legacy temporary actions.
         await async_get_temporary_memory(hass, entry_id, subentry_id)
@@ -4381,7 +4510,9 @@ async def websocket_management(
     except (HomeAssistantError, RuntimeError, ValueError, OSError) as err:
         if isinstance(err, OSError) and mutation_failure(err) is None:
             raise
-        connection.send_error(msg["id"], mutation_error_code(err), str(err))
+        connection.send_error(
+            msg["id"], mutation_error_code(err), mutation_error_message(err)
+        )
         return
     from .function_yaml import management_function_response
 

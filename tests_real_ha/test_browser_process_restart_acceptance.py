@@ -103,19 +103,25 @@ async def _start_ha_child(
     log_file: Path,
 ) -> tuple[asyncio.subprocess.Process, Any]:
     """Start one independent Home Assistant Python process."""
-    log_handle = log_file.open("wb")
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        str(test_file),
-        cwd=config_dir,
-        env={
-            **os.environ,
+    from tests_real_ha.process_harness import child_process_env
+
+    env = child_process_env(
+        test_file,
+        {
             _CHILD_ENV: "1",
             _CONFIG_DIR_ENV: str(config_dir),
             _PORT_ENV: str(port),
             _GENERATION_ENV: str(generation),
             _SYNC_DIR_ENV: str(sync_dir),
         },
+        working_directory=config_dir,
+    )
+    log_handle = log_file.open("wb")
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        str(test_file),
+        cwd=config_dir,
+        env=env,
         stdout=log_handle,
         stderr=asyncio.subprocess.STDOUT,
     )
@@ -179,9 +185,24 @@ async def _run_playwright(
     )
 
 
-def _write_onboarding_store(config_dir: Path) -> None:
-    """Persist completed onboarding so Chromium reaches the HA application shell."""
+def _write_browser_configuration(
+    config_dir: Path, port: int, name: str, *, time_zone: str | None = None
+) -> None:
+    """Start a new local profile without a timed HTTP trial over the editor."""
     from homeassistant.components import onboarding
+
+    from ci.browser_http import uses_legacy_http_yaml, write_local_http_config
+
+    config = f"homeassistant:\n  name: {json.dumps(name)}\n"
+    if time_zone is not None:
+        config += f"  time_zone: {json.dumps(time_zone)}\n"
+    if uses_legacy_http_yaml():
+        config += f"http:\n  server_host: 127.0.0.1\n  server_port: {port}\n"
+    else:
+        write_local_http_config(config_dir, port)
+    (config_dir / "configuration.yaml").write_text(
+        config + "frontend:\nwebsocket_api:\napi:\n", encoding="utf-8"
+    )
 
     storage_dir = config_dir / ".storage"
     storage_dir.mkdir(parents=True, exist_ok=True)
@@ -212,23 +233,7 @@ async def test_open_browser_survives_true_home_assistant_process_restart(
     shutil.copytree(source_component, destination)
 
     port = _free_port()
-    (config_dir / "configuration.yaml").write_text(
-        "\n".join(
-            [
-                "homeassistant:",
-                "  name: Browser Process Restart Acceptance",
-                "http:",
-                "  server_host: 127.0.0.1",
-                f"  server_port: {port}",
-                "frontend:",
-                "websocket_api:",
-                "api:",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    _write_onboarding_store(config_dir)
+    _write_browser_configuration(config_dir, port, "Browser Process Restart Acceptance")
 
     sync_dir = tmp_path / "restart-sync"
     sync_dir.mkdir()
@@ -336,7 +341,7 @@ async def test_open_browser_survives_true_home_assistant_process_restart(
 
 async def _ensure_entry(hass: Any) -> Any:
     """Create the persisted integration entry on first boot, reuse it thereafter."""
-    from homeassistant.config_entries import ConfigEntryState, SOURCE_USER
+    from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
     from homeassistant.const import CONF_API_KEY, CONF_NAME
     from homeassistant.data_entry_flow import FlowResultType
 
@@ -375,26 +380,32 @@ async def _ensure_entry(hass: Any) -> Any:
     return entry
 
 
-async def _ensure_browser_auth(hass: Any, sync_dir: Path, base_url: str) -> None:
-    """Create one persisted owner refresh token and expose its browser token shape."""
+async def _ensure_browser_auth(hass: Any, sync_dir: Path, port: int) -> None:
+    """Check each process before creating or reusing the browser session."""
+    from ci.browser_http import require_local_listener
+
+    await require_local_listener(hass, port)
+    base_url = f"http://127.0.0.1:{port}"
     auth_path = sync_dir / _AUTH_FILE
     if auth_path.exists():
         return
 
     from homeassistant.auth.const import GROUP_ID_ADMIN
-    from pytest_homeassistant_custom_component.common import CLIENT_ID
 
+    # This fresh HA process has no pytest plugin aliases. Use the actual
+    # loopback frontend origin for both sides of the test browser session.
+    client_id = f"{base_url}/"
     user = await hass.auth.async_create_user(
         "Browser Process Restart Admin", group_ids=[GROUP_ID_ADMIN]
     )
-    refresh_token = await hass.auth.async_create_refresh_token(user, CLIENT_ID)
+    refresh_token = await hass.auth.async_create_refresh_token(user, client_id)
     access_token = hass.auth.async_create_access_token(refresh_token)
     expires_in = int(refresh_token.access_token_expiration.total_seconds())
     auth_path.write_text(
         json.dumps(
             {
                 "hassUrl": base_url,
-                "clientId": CLIENT_ID,
+                "clientId": client_id,
                 "expires": int(time.time() * 1000) + expires_in * 1000,
                 "refresh_token": refresh_token.token,
                 "access_token": access_token,
@@ -431,8 +442,7 @@ async def _child_main() -> None:
     await hass.async_start()
 
     entry = await _ensure_entry(hass)
-    base_url = f"http://127.0.0.1:{port}"
-    await _ensure_browser_auth(hass, sync_dir, base_url)
+    await _ensure_browser_auth(hass, sync_dir, port)
 
     if generation == 2:
         conversation_titles = {

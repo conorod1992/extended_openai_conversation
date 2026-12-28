@@ -31,7 +31,11 @@ async def test_compact_native_frontend_version_contract(
 ):
     shell = real_ha_shell
     entry = shell["entry"]
-    subentry = next(iter(entry.subentries.values()))
+    subentry = next(
+        item
+        for item in entry.subentries.values()
+        if item.subentry_type == "conversation"
+    )
     hass.config_entries.async_update_subentry(
         entry,
         subentry,
@@ -65,5 +69,7 @@ async def test_compact_native_frontend_version_contract(
     assert wire.requests[0]["path"] == "/v1/chat/completions"
     # Saving other settings keeps the configured model. The saved rule still
     # selects its own model for the live Assist request.
-    assert subentry.data[CONF_CHAT_MODEL] == "gpt-5.2"
+    saved = entry.subentries[subentry.subentry_id]
+    assert saved.title == "A renamed assistant"
+    assert saved.data[CONF_CHAT_MODEL] == "gpt-5.2"
     assert wire.requests[0]["body"]["model"] == "gpt-5-mini"

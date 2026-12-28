@@ -6,9 +6,11 @@ Quiet Hours gives Assist satellites a daily night-time schedule. When that perio
 
 ## Volume behaviour
 
-Think of the configured volume as a **starting volume limit**, not a ceiling that is continuously enforced. When Quiet Hours starts, a louder satellite is turned down and an already quieter satellite is left alone. Satellites that become available later can also be adjusted.
+The configured volume is a **starting volume limit**. When Quiet Hours starts, a louder satellite is turned down and an already quieter satellite is left alone. Satellites that become available later can also be adjusted.
 
-When Extended OpenAI changes a speaker, it remembers the earlier volume. If you or an automation changes the volume afterwards, Quiet Hours respects that independent change for the rest of that quiet period instead of continually lowering it again. When Quiet Hours ends, the earlier volume is restored only if the speaker has not been independently changed.
+When Extended OpenAI changes a speaker, it remembers the earlier volume. If the device reports a different volume after you or an automation adjusts it, Quiet Hours leaves it alone for the rest of that period, including after a schedule edit, discovery check or restart. The earlier volume is restored at the end only when the quiet setting is still in effect.
+
+**No adjustment needed** means the device already met the setting when checked. A tighter limit can still lower an untouched speaker. **Left unchanged for this period** means Quiet Hours has released control or cannot verify that the starting value is unchanged. This can happen during the first active period after an upgrade. A new period or explicitly disabling and enabling the schedule starts a fresh check.
 
 A speaker that advertises Home Assistant volume features must support absolute volume setting. Devices can round the requested limit to a supported step. Saving a new limit during an active period retargets retained speakers up to each speaker's original volume. A 0% limit can make voice responses and other audio inaudible on speakers Quiet Hours adjusts.
 

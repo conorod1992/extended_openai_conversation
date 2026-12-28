@@ -21,6 +21,7 @@ if os.environ.get("HACS_ACCEPTANCE_CHILD_PHASE"):
     os.environ.setdefault("UPGRADE_ACCEPTANCE_CHILD_PHASE", "hacs-helper")
 
 from tests_real_ha import test_release_upgrade_acceptance as upgrade_helpers
+from tests_real_ha.process_harness import isolated_ha_configuration
 
 DOMAIN = "extended_openai_conversation_responses"
 HACS_DOMAIN = "hacs"
@@ -611,6 +612,7 @@ def _simulate_interrupted_candidate_overlay(config_dir: Path) -> dict[str, Any]:
 
 def test_hacs_installs_release_updates_candidate_and_preserves_state(
     socket_enabled: Any,
+    unused_tcp_port: int,
     tmp_path: Path,
 ) -> None:
     """Run a genuine HACS release install and candidate update across HA restarts."""
@@ -619,9 +621,7 @@ def test_hacs_installs_release_updates_candidate_and_preserves_state(
     config_dir.mkdir()
     _stage_hacs(config_dir)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n"
-        "  name: Genuine HACS Acceptance\n"
-        "recorder:\n",
+        isolated_ha_configuration("Genuine HACS Acceptance", unused_tcp_port, recorder=True),
         encoding="utf-8",
     )
 
@@ -644,6 +644,7 @@ def test_hacs_installs_release_updates_candidate_and_preserves_state(
 
 def test_hacs_recovers_from_interrupted_candidate_replacement(
     socket_enabled: Any,
+    unused_tcp_port: int,
     tmp_path: Path,
 ) -> None:
     """A partially overlaid EOAI tree is repaired by the next genuine HACS update."""
@@ -652,9 +653,7 @@ def test_hacs_recovers_from_interrupted_candidate_replacement(
     config_dir.mkdir()
     _stage_hacs(config_dir)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n"
-        "  name: Interrupted HACS Replacement Acceptance\n"
-        "recorder:\n",
+        isolated_ha_configuration("Interrupted HACS Replacement Acceptance", unused_tcp_port, recorder=True),
         encoding="utf-8",
     )
 

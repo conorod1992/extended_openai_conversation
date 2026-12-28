@@ -1340,7 +1340,11 @@ async def _async_construct_provider_client(
     hass: HomeAssistant, provider_data: dict[str, Any]
 ) -> Any:
     """Construct the SDK client locally, without probing the provider."""
-    from .helpers import configured_api_provider, get_authenticated_client
+    from .helpers import (
+        configured_api_provider,
+        connection_options,
+        get_authenticated_client,
+    )
 
     return await get_authenticated_client(
         hass,
@@ -1350,6 +1354,7 @@ async def _async_construct_provider_client(
         provider_data.get("organization"),
         skip_authentication=True,
         api_provider=configured_api_provider(provider_data),
+        **connection_options(provider_data),
     )
 
 
@@ -1662,6 +1667,7 @@ async def _async_restore_backup_recoverably(
     only the backup lock; both full and selective restores share its journal and
     rollback implementation without nesting maintenance-gate ownership.
     """
+    from .read_only import require_read_only_restore
     from .transfer import (
         async_inspect_legacy_management_backup,
         async_materialize_restore,
@@ -1742,6 +1748,7 @@ async def _async_restore_backup_recoverably(
                 from .restore_references import CONFIRM_DESTINATION_REFERENCES
 
                 raise backup.BackupError(CONFIRM_DESTINATION_REFERENCES)
+        require_read_only_restore(hass, entry, subentry, prepared.config)
         if prepared.journaled_sections is not None:
             rollback = replace(rollback, journaled_sections=prepared.journaled_sections)
         verified_live = (

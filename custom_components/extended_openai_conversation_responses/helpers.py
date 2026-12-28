@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from functools import partial
 from inspect import isawaitable
 import logging
 import os
-from typing import Annotated, Any, cast, get_args, get_origin
+from typing import Annotated, Any, TypeGuard, cast, get_args, get_origin
 from urllib.parse import SplitResult, parse_qsl, urlsplit
 
 import httpx
+import openai
 from openai import (
     APIConnectionError,
     APIStatusError,
     AsyncAzureOpenAI,
     AsyncClient,
     AsyncOpenAI,
+    omit,
 )
 
 from homeassistant.components import conversation
@@ -27,8 +30,20 @@ from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.template import Template
 
 from .const import (
+    API_MODE_CHAT_COMPLETIONS,
+    API_MODE_RESPONSES,
+    CONF_API_MODE,
     CONF_CHAT_MODEL,
+    CONF_COMPATIBLE_REPLIES,
+    CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CURRENT_DATETIME_ENABLED,
     CONF_EXPLICIT_OPENAI_APIM,
+    CONF_EXPOSED_ENTITIES_ENABLED,
+    CONF_FUNCTION_GROUPS,
+    CONF_FUNCTION_TOOLS,
+    CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
+    CONF_PROMPT,
+    CONF_SETUP_MODEL,
     DEFAULT_API_PROVIDER,
     DEFAULT_CONF_BASE_URL,
 )
@@ -52,6 +67,7 @@ _LOGGER = logging.getLogger(__name__)
 
 AZURE_DOMAINS = ("openai.azure.com", "azure-api.net", "services.ai.azure.com")
 _EXPLICIT_OPENAI_APIM = "openai-apim"
+_MODEL_LIST_TIMEOUT = 10
 DEFAULT_OPENAI_SETUP_MODEL = "gpt-6.1-terra"
 _OPENAI_ENDPOINT = urlsplit(DEFAULT_CONF_BASE_URL)
 _OPENAI_HOSTED_TOOL_HOSTS = frozenset(
@@ -263,6 +279,10 @@ class ProviderEndpointError(HomeAssistantError):
     """A locally invalid provider endpoint."""
 
 
+class AzureEnvironmentConflict(ProviderEndpointError):
+    """A dated Azure client could use an inherited token ahead of the selected key."""
+
+
 def _endpoint_query(query: str) -> dict[str, str]:
     """Parse the scalar parameters the SDK can send without changing their meaning."""
     try:
@@ -361,13 +381,65 @@ def inherits_direct_openai_model(
     )
 
 
+def provider_label(data: Mapping[str, Any]) -> str:
+    """Keep gateways distinct from direct OpenAI on HA device pages."""
+    if api_provider_from_data(data) == "azure":
+        return "Azure OpenAI"
+    return "OpenAI" if is_native_openai_connection(data) else "OpenAI-compatible"
+
+
+def uses_compatible_replies(data: Mapping[str, Any], *, client: Any = None) -> bool:
+    """Keep the minimal wire format specific to selected compatible servers."""
+    return (
+        data.get(CONF_COMPATIBLE_REPLIES) is True
+        and api_provider_from_data(data) != "azure"
+        and not is_native_openai_connection(data, client=client)
+    )
+
+
+def valid_model_id(value: Any) -> TypeGuard[str]:
+    """Accept opaque deployment and model IDs, including slashes and tags."""
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= 256
+        and value.isprintable()
+        and "`" not in value
+        and value.strip() == value
+    )
+
+
 def new_agent_options(
     defaults: Mapping[str, Any], entry_data: Mapping[str, Any], *, client: Any = None
 ) -> dict[str, Any]:
-    """Give new direct-OpenAI agents a supported model at creation time."""
+    """Start guided connections with the chosen model and no home controls."""
     options = dict(defaults)
     if is_native_openai_connection(entry_data, client=client):
         options[CONF_CHAT_MODEL] = DEFAULT_OPENAI_SETUP_MODEL
+    elif (
+        isinstance(model := entry_data.get(CONF_SETUP_MODEL), Mapping)
+        and valid_model_id(model.get(CONF_CHAT_MODEL))
+        and model.get(CONF_API_MODE) in (API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES)
+    ):
+        for key in (CONF_CHAT_MODEL, CONF_API_MODE):
+            options[key] = model[key]
+        if api_provider_from_data(entry_data) == "azure" and valid_model_id(
+            model.get("azure_model")
+        ):
+            options["azure_model"] = model["azure_model"]
+        if CONF_PROMPT in defaults:
+            options.update(
+                {
+                    CONF_FUNCTION_TOOLS: "[]",
+                    CONF_FUNCTION_GROUPS: [],
+                    CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 0,
+                    CONF_EXPOSED_ENTITIES_ENABLED: False,
+                    CONF_CURRENT_DATETIME_ENABLED: False,
+                    CONF_PROMPT: (
+                        "Give a concise plain text answer. Only claim to have performed "
+                        "an action after a tool confirms it."
+                    ),
+                }
+            )
     return options
 
 
@@ -446,6 +518,75 @@ def _prepare_openai_client(client: AsyncClient) -> None:
     _warm_response_stream_adapter()
 
 
+def connection_options(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the saved connection boundary through checks, startup and restore."""
+    if data.get(CONF_CONNECTION_HEADERS_ONLY) is True:
+        return {"connection_headers_only": True}
+    return {}
+
+
+def _connection_headers(
+    api_key: str, organization: str | None, legacy_azure: bool
+) -> dict[str, Any]:
+    """Override SDK account defaults locally, never modifying the HA environment."""
+    # SDK 2.45 and 3 also fold custom headers into client copies.
+    # Use the SDK omission sentinel, never empty secret values.
+    headers: dict[str, Any] = {
+        "OpenAI-Organization": organization or omit,
+        "OpenAI-Project": omit,
+    }
+    for line in os.getenv("OPENAI_CUSTOM_HEADERS", "").splitlines():
+        name, separator, _ = line.partition(":")
+        name = name.strip()
+        if not separator:
+            continue
+        if name.lower() == "authorization":
+            # An inherited Authorization value can supersede an explicit
+            # API key. The dated Azure route authenticates via api-key.
+            # SDK 2.45 merges custom fields by exact spelling before HTTP
+            # normalization. SDK 3 handles all casing when given an explicit
+            # Authorization field and expects a single string for bearer auth.
+            if openai.__version__.startswith("2."):
+                headers[name] = omit
+            headers["Authorization"] = omit if legacy_azure else f"Bearer {api_key}"
+        elif name.lower() == "api-key" and legacy_azure:
+            headers[name] = omit
+            headers["api-key"] = api_key
+        else:
+            headers.setdefault(name, omit)
+    return headers
+
+
+async def _async_model_list(response: Any, *, check_rows: bool) -> list[str]:
+    """Read one SDK page. A successful HTML response is not a model list."""
+    invalid = "The provider did not return a usable model list"
+    try:
+        # SDK 2 returns an async paginator immediately. SDK 3 returns a
+        # coroutine. Materialize either awaitable exactly once.
+        page = await response if isawaitable(response) else response
+        raise_for_provider_error(page)
+        if not check_rows:
+            # Keep supporting providers that only expose an async iterator.
+            async for _ in page:
+                break
+            return []
+    except (AttributeError, TypeError, ValueError) as err:
+        # Some SDKs fail while attaching pagination to a non-JSON response.
+        raise ProviderStreamError(invalid) from err
+    rows = getattr(page, "data", None)
+    if not isinstance(rows, list):
+        raise ProviderStreamError(invalid)
+    # Never request more pages. An empty list still permits manual entry.
+    candidates: list[str] = []
+    for row in rows[:200]:
+        name = getattr(row, "id", None)
+        if valid_model_id(name) and name not in candidates:
+            candidates.append(name)
+    if rows and not candidates:
+        raise ProviderStreamError(invalid)
+    return candidates
+
+
 async def get_authenticated_client(
     hass: HomeAssistant,
     api_key: str,
@@ -456,6 +597,8 @@ async def get_authenticated_client(
     skip_authentication: bool = False,
     *,
     allow_transient_probe_failure: bool = False,
+    listed_models: list[str] | None = None,
+    connection_headers_only: bool = False,
 ) -> AsyncClient:
     """Build the provider client and validate credentials with a model probe."""
 
@@ -464,6 +607,15 @@ async def get_authenticated_client(
         base_url = os.environ.get("OPENAI_BASE_URL")
     legacy_azure = provider == "azure" and not _is_azure_v1_endpoint(base_url)
     query_options: dict[str, Any] = {}
+    if connection_headers_only:
+        if legacy_azure and os.getenv("AZURE_OPENAI_AD_TOKEN") is not None:
+            raise AzureEnvironmentConflict(
+                "The dated Azure client could use AZURE_OPENAI_AD_TOKEN. "
+                "Use the Azure v1 endpoint when available or review that environment setting."
+            )
+        query_options["default_headers"] = _connection_headers(
+            api_key, organization, legacy_azure
+        )
     if base_url is not None:
         endpoint = urlsplit(base_url)
         # The SDK appends resource paths to its base URL. Keep query parameters
@@ -478,6 +630,8 @@ async def get_authenticated_client(
 
     # Match HA core: retain its shared HTTPX client and TLS/connection policy.
     # SDK 3 supports this client at runtime, while typing targets HTTPX2.
+    # One SDK submission per operation. Hidden retries can consume the whole
+    # turn budget and send a post-action prompt again without a new receipt.
     client: AsyncClient
     if legacy_azure:
         assert base_url is not None  # Required by resolve_provider_endpoint.
@@ -486,6 +640,7 @@ async def get_authenticated_client(
             azure_endpoint=base_url,
             api_version=api_version,
             organization=organization,
+            max_retries=0,
             http_client=cast(Any, get_async_client(hass)),
             **query_options,
         )
@@ -494,6 +649,7 @@ async def get_authenticated_client(
             api_key=api_key,
             base_url=base_url,
             organization=organization,
+            max_retries=0,
             http_client=cast(Any, get_async_client(hass)),
             **query_options,
         )
@@ -509,17 +665,20 @@ async def get_authenticated_client(
 
     try:
         response = await hass.async_add_executor_job(
-            partial(client.models.list, timeout=10)
+            partial(client.models.list, timeout=_MODEL_LIST_TIMEOUT)
         )
-
-        # SDK 2 returns an async paginator immediately; SDK 3 returns a
-        # coroutine. Materialize either awaitable exactly once before iterating.
-        page = await response if isawaitable(response) else response
-        # The SDK can iterate a 200 error object like an empty model list.
-        # Check before accepting the probe, including pages with no items.
-        raise_for_provider_error(page)
-        async for _ in page:
-            break
+        # The SDK's read timeout resets on every chunk. Bound the whole
+        # response even when the gateway delivers a few bytes at a time.
+        async with asyncio.timeout(_MODEL_LIST_TIMEOUT) as deadline:
+            candidates = await _async_model_list(
+                response,
+                check_rows=listed_models is not None or connection_headers_only,
+            )
+        if deadline.expired():
+            # A transport may have caught cancellation and returned late data.
+            raise TimeoutError
+        if listed_models is not None:
+            listed_models.extend(candidates)
     except ProviderStreamError as err:
         # Never validate a candidate on a failed probe. Existing connections
         # can still answer when a gateway only rejects the model-list feature.

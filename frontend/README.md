@@ -19,6 +19,38 @@ npm run build
 `custom_components/extended_openai_conversation_responses/frontend/dist/`.
 The Vite entry point is the production `management-panel.js` module.
 
+## Loading and recovering a section
+
+The Vite build uses [Rolldown code splitting](https://rolldown.rs/reference/TypeAlias.CodeSplittingGroup)
+and follows static importers back to `management-panel.js`. Helpers already
+required on every initial load share one compressed module. Keep references
+to infrequent editors behind `import()` so other pages do not download them.
+Check both the entry and its dependencies when reviewing a size change.
+
+Run `python ci/check_frontend_bundle.py` from the repository root after
+building. It verifies the compressed copies, counts the entry's static scripts
+and styles once, and measures that total plus the largest single dynamic
+import and its static dependencies. This last number is a comparison across
+builds. Opening a page can trigger several dynamic imports. Use the
+`ci/frontend_latency` browser runs for actual route downloads and timings.
+
+The bundle uses native ES imports. A failed module preload can survive reload
+in [affected WebKit versions](https://bugs.webkit.org/show_bug.cgi?id=270357).
+`parallel-imports.ts` lets browsers discover a route’s static dependencies
+together without preloading the other routes. It uses the bundler’s
+[`renderChunk` hook](https://rolldown.rs/reference/Interface.Plugin#renderchunk)
+before hashing. The manifest still describes the original dependency graph.
+Keep the entry and route graph tests, including reloads with a failed child
+asset, when changing [Vite build options](https://vite.dev/config/build-options.html).
+
+## Settings search and field labels
+
+Edit `contracts/management-settings.mjs` to change a setting name, description,
+search term, destination or result format. Run `npm run build` before verifying
+a change. The generator writes the field lookup, search order, edit destinations
+and model parameters. Search shares the lookup with form validation. The route
+and order tests compare the complete assembled index with the authoring file.
+
 ## Open tabs upgrading from 7.0.0
 
 `public/assets/` contains three unchanged re-export modules from the 7.0.0

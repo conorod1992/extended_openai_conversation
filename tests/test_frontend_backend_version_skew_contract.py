@@ -40,6 +40,11 @@ def test_skew_journey_uses_two_frontend_generations_and_delayed_old_write() -> N
     assert "old_save_waiting" in backend
     assert "release_old_save" in backend
     assert '"revision" not in bridge.old_save_message' in backend
+    assert 'bridge.old_save_message["revision"] == bridge.old_read_revision' in backend
+    assert 'bridge.writers == ["old", "new"]' in backend
+    assert "mutation_error_code(err)" in backend
+    assert "The saved configuration changed" in browser
+    assert "Configuration revision is required" in browser
     assert 'client: "old"' in browser
     assert 'client: "new"' in browser
     assert "authoritativeTitle" in browser

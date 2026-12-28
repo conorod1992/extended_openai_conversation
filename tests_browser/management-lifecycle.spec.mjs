@@ -1,5 +1,6 @@
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
+import {frontendAsset, shipped} from "./fixture-assets.mjs";
 
 for (const bundled of [false, true]) for (const supported of [false, true]) {
 test(`saved sampling booleans remain visible until explicitly repaired (${supported ? "supported" : "inactive"}, ${bundled ? "bundle" : "source"})`, async ({page}) => {
@@ -39,6 +40,8 @@ test(`saved sampling booleans remain visible until explicitly repaired (${suppor
   await expect(topP).toBeEnabled();
   await expect(panel.locator('[data-error="temperature"]')).toContainText("Saved boolean");
   await temperature.fill("0.25");
+  await expect(panel.locator('[data-error="temperature"]')).toBeEmpty();
+  await expect(temperature).not.toHaveAttribute("aria-invalid", "true");
   await panel.locator("#save-config").click();
   await expect.poll(() => page.evaluate(() => window.samplingSubmissions.length)).toBe(1);
   expect(await page.evaluate(() => browserHarness.panel._draft.top_p)).toBe(false);
@@ -50,15 +53,15 @@ test(`saved sampling booleans remain visible until explicitly repaired (${suppor
   await expect(topP).toBeEnabled();
   await expect(topP).toHaveValue("typo");
   await panel.locator("#save-config").click();
-  await expect.poll(() => page.evaluate(() => window.samplingSubmissions.length)).toBe(2);
-  expect(await page.evaluate(() => window.samplingSubmissions[1].config)).toEqual({temperature:0.25, top_p:"typo"});
   await expect(topP).toHaveValue("typo");
-  await expect(panel.locator('[data-error="top_p"]')).toContainText("must be a int or float");
+  await expect(topP).toHaveAttribute("aria-invalid", "true");
+  await expect(topP).toHaveAccessibleDescription(/Enter 0 to 1/);
+  expect(await page.evaluate(() => window.samplingSubmissions)).toHaveLength(1);
 
   await topP.fill("");
   await panel.locator("#save-config").click();
-  await expect.poll(() => page.evaluate(() => window.samplingSubmissions.length)).toBe(3);
-  expect(await page.evaluate(() => window.samplingSubmissions[2].config)).toEqual({temperature:0.25, top_p:null});
+  await expect.poll(() => page.evaluate(() => window.samplingSubmissions.length)).toBe(2);
+  expect(await page.evaluate(() => window.samplingSubmissions[1].config)).toEqual({temperature:0.25, top_p:null});
   await expect(panel.locator("#save-config")).toHaveCount(0);
   expect(await page.evaluate(() => browserHarness.getState().configuration.config.top_p)).toBeNull();
   if (supported) {
@@ -190,12 +193,9 @@ for (const bundled of [false, true]) {
       };
     });
     expect(style.inlineStyles).toBe(0);
-    expect(style.href).toMatch(bundled
-      ? /\/frontend\/dist\/assets\/management-[^/]+\.css$/
-      : /\/frontend\/management\.css$/);
-    expect(requested.some(pathname => bundled
-      ? /\/frontend\/dist\/assets\/management-[^/]+\.css$/.test(pathname)
-      : pathname.endsWith("/frontend/management.css"))).toBe(true);
+    const stylesheet = frontendAsset("management.css", bundled);
+    expect(new URL(style.href).pathname).toBe(stylesheet);
+    expect(requested).toContain(stylesheet);
     await expectHarnessClean(page, errors);
   });
 }
@@ -712,26 +712,37 @@ test("voice and memory settings implementations load only when their routes are 
   await page.goto(fixtureUrl("overview"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".dashboard-grid")).toBeVisible();
-  expect(loaded.some(url => url.endsWith("/voice-identity-ui.js"))).toBe(false);
-  expect(loaded.some(url => url.endsWith("/memory-settings-ui.js"))).toBe(false);
+  const downloaded = file => loaded.filter(url => new URL(url).pathname === frontendAsset(file));
+  const voice = "voice-identity-core.js";
+  const memory = "memory-settings-ui.js";
+  const mappings = "voice-identity-ui.js";
+  expect(downloaded(mappings)).toHaveLength(0);
+  expect(downloaded(voice)).toHaveLength(0);
+  expect(downloaded(memory)).toHaveLength(0);
+  // A separate import of the source registry cannot observe Vite's private
+  // module state. Check its entries in source and the actual requests in both.
   const featureLoaded = view => page.evaluate(async name => Boolean(
     (await import("/custom_components/extended_openai_conversation_responses/frontend/management-route.js")).getRouteFeature(name)
   ), view);
-  expect(await featureLoaded("assistant/voice")).toBe(false);
-  expect(await featureLoaded("data-memory/memory-settings")).toBe(false);
+  if (!shipped) {
+    expect(await featureLoaded("assistant/voice")).toBe(false);
+    expect(await featureLoaded("data-memory/memory-settings")).toBe(false);
+  }
   await panel.evaluate(host => host._navigate("assistant", "voice"));
-  expect(loaded.some(url => url.endsWith("/voice-identity-core.js"))).toBe(true);
-  expect(loaded.some(url => url.endsWith("/voice-identity-ui.js"))).toBe(false);
+  expect(downloaded(voice)).toHaveLength(1);
+  expect(downloaded(mappings)).toHaveLength(0);
+  expect(downloaded(memory)).toHaveLength(0);
   await expect(panel.locator(".voice-identity-flow")).toBeHidden();
   await expect(panel.locator(".voice-identity-help > summary")).toBeVisible();
   await expect(panel.locator("#voice-current-summary")).toBeVisible();
-  expect(await featureLoaded("assistant/voice")).toBe(true);
+  if (!shipped) expect(await featureLoaded("assistant/voice")).toBe(true);
   await panel.locator('[data-config="voice_scope_policy"]').selectOption("device_mapping");
   await expect(panel.locator("#voice-mappings")).toBeVisible();
-  expect(loaded.some(url => url.endsWith("/voice-identity-ui.js"))).toBe(true);
+  expect(downloaded(mappings)).toHaveLength(1);
   await panel.evaluate(host => host._navigate("data-memory", "memory-settings"));
   await expect(panel.locator("[data-memory-config]").first()).toBeVisible();
-  expect(await featureLoaded("data-memory/memory-settings")).toBe(true);
+  expect(downloaded(memory)).toHaveLength(1);
+  if (!shipped) expect(await featureLoaded("data-memory/memory-settings")).toBe(true);
   await expectHarnessClean(page, errors);
 });
 
@@ -768,7 +779,7 @@ test("expired Knowledge list renders immediately and unchanged refresh preserves
 test("overview uses the native registry and defers unrelated feature code", async ({page}) => {
   const errors = trackPageErrors(page);
   const modules = new Set();
-  page.on("request", request => modules.add(new URL(request.url()).pathname.split("/").pop()));
+  page.on("request", request => modules.add(new URL(request.url()).pathname));
   await page.addInitScript(() => {
     for (const name of ["define", "get", "whenDefined"]) {
       Object.defineProperty(customElements, name, {value:customElements[name], writable:false, configurable:false});
@@ -777,16 +788,16 @@ test("overview uses the native registry and defers unrelated feature code", asyn
   await page.goto(fixtureUrl("overview") + "&predefine=1");
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".dashboard-grid")).toBeVisible();
-  for (const name of ["agent-config-editor.js", "backup-transfer-ui.js", "exposed-attributes-ui.js", "management-provider-credentials.js", "usage-chart.js", "usage-input-footprint.js",
+  for (const name of ["agent-config-editor.js", "backup-transfer-ui.js", "exposed-attributes-ui.js", "management-provider-credentials.js", "usage-chart.js", "usage-data.js",
     "management-history-pagination.js", "quiet-hours-ui.js", "debug-management.js", "debug-panel.js", "management-function-repair.js"]) {
-    expect(modules.has(name), name).toBe(false);
+    expect(modules.has(frontendAsset(name)), name).toBe(false);
   }
   await panel.evaluate(host => host._navigate("assistant", "prompt-context"));
   await expect(panel.locator("#prompt-preview-dialog")).toHaveCount(1);
-  expect(modules.has("agent-config-editor.js")).toBe(true);
+  expect(modules.has(frontendAsset("agent-config-editor.js"))).toBe(true);
   await expect(panel.locator("#tool-dialog, #group-dialog, #restore-dialog")).toHaveCount(0);
   await panel.evaluate(host => host._navigate("usage-maintenance", "diagnostics"));
-  expect(modules.has("management-provider-credentials.js")).toBe(true);
+  expect(modules.has(frontendAsset("management-provider-credentials.js"))).toBe(true);
   await expect(panel.locator("#test-agent")).toBeVisible();
   await panel.evaluate(host => host._navigate("overview"));
   await expect(panel.locator("#prompt-preview-dialog, #tool-dialog, #restore-dialog, #rule-dialog")).toHaveCount(0);
@@ -1035,7 +1046,7 @@ test("Quiet Hours and request debugging initialize on first entry without global
 test("a delayed first route import cannot start obsolete data work after navigation", async ({page}) => {
   let release;
   const requested = new Promise(resolve => {
-    page.route("**/management-history-pagination.js", async route => {
+    page.route(frontendAsset("management-history-pagination.js"), async route => {
       await new Promise(unblock => { release = unblock; resolve(); });
       await route.continue();
     });
@@ -1056,7 +1067,7 @@ test("a delayed first route import cannot start obsolete data work after navigat
 
 test("repairable configuration reads use the normal route before the Function Tools editor is imported", async ({page}) => {
   const modules = new Set();
-  page.on("request", request => modules.add(new URL(request.url()).pathname.split("/").pop()));
+  page.on("request", request => modules.add(new URL(request.url()).pathname));
   await page.goto(fixtureUrl("overview"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".dashboard-grid")).toBeVisible();
@@ -1074,6 +1085,6 @@ test("repairable configuration reads use the normal route before the Function To
     return readCalls;
   });
   expect(calls).toEqual([["configuration", "get"]]);
-  expect(modules.has("management-function-repair.js")).toBe(false);
+  expect(modules.has(frontendAsset("management-function-repair.js"))).toBe(false);
   await expect(panel.locator('[data-config="__title"]')).toBeVisible();
 });

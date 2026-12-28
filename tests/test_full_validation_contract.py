@@ -14,6 +14,35 @@ import pytest
 DEV_SHA = "a" * 40
 
 
+def test_documented_validation_scope_tracks_the_workflow_and_scan_inventories():
+    from ci.frontend_latency.review import expected_scans, routes
+    from ci.release_certification import SUPPORTED_SDK_LANES
+    from ci.upgrade_policy import UPGRADE_EPOCHS
+    from ci.validation_inventory import (
+        OPTIONAL_RELEASE_CHECKS,
+        TEST_WORKFLOWS,
+        release_workflow_names,
+    )
+
+    docs = Path("docs/development")
+    full = (docs / "full-validation.md").read_text(encoding="utf-8")
+    workflows = dict(TEST_WORKFLOWS)
+    least = len(release_workflow_names(workflows, ()))
+    most = len(release_workflow_names(workflows, OPTIONAL_RELEASE_CHECKS))
+    assert f"{least} to {most} test workflows" in full
+
+    release = (docs / "release-certification.md").read_text(encoding="utf-8")
+    for version in (*UPGRADE_EPOCHS[1:], *SUPPORTED_SDK_LANES):
+        assert f"`{version}`" in release
+
+    stress = (docs / "enhanced-stress.md").read_text(encoding="utf-8")
+    scans = expected_scans()
+    narrow = {route for route, _, _, width in scans if width == 390}
+    assert f"{len(scans)} required scans" in stress
+    assert f"{len(routes())} desktop routes and {len(narrow)} narrow routes" in stress
+    assert f"total to {len(expected_scans(diagnostic_picker=True))} scans" in stress
+
+
 def test_release_enhanced_drops_only_the_two_reviewed_planner_cases():
     from ci.actions_schedule import enhanced_plan, python_matrix
     from ci.execution_contract import CONTRACT, expected_cases
@@ -31,13 +60,26 @@ def test_release_enhanced_drops_only_the_two_reviewed_planner_cases():
     all_cases = expected_cases(contract, "feature-crossroads")
     release_cases = expected_cases(contract, "feature-crossroads", release=True)
     assert len(all_cases - release_cases) == 2
-    assert len(release_cases) == 326
+    assert len(release_cases) == 334
+    assert {
+        "tests_real_ha/test_assist_streaming_speech_processing.py"
+        f"::test_tts_preserves_conditions_and_never_acts_on_text[{case}]"
+        for case in (
+            "after", "amount", "condition", "correction", "fence", "mixed", "text", "time"
+        )
+    } <= release_cases
     for campaign in ("minimum-ha-features", "public-version-journeys"):
         moved = expected_cases(contract, "lifecycle-matrix") - {
             node for node in contract["pytest"] if "/test_public_version_journeys.py::" in node
         }
         assert len(moved) == 3
         assert moved <= expected_cases(contract, campaign)
+        historical = {
+            node for node in contract["pytest"]
+            if "/test_historical_state_compatibility.py::" in node
+        }
+        assert len(historical) >= 9
+        assert historical <= expected_cases(contract, campaign)
 
 
 def test_focused_process_recovery_keeps_atomic_restore_and_inflight_effects():
@@ -213,6 +255,17 @@ def test_validation_mode_dispatches_expected_inventory(
     assert {row["workflow"] for row in cohort["runs"]} == expected
     summary = driver.SUMMARY_PATH.read_text()
     assert f"Mode: **{mode}**" in summary
+    assert ("and intermediate versions" in summary) is specialist_changes
+    assert ("from `latest`, `6.2.0`" in summary) is specialist_changes
+    assert f"latest at `{'c' * 40}`" in summary
+    assert "Long-lifetime soaks" in summary
+    selected, excluded = [
+        set(line.split(" — ")[1].replace("`", "").split(", ")) - {"none"}
+        for line in summary.splitlines()
+        if line.startswith("- Conditional checks")
+    ]
+    assert selected == (OPTIONAL_RELEASE_CHECKS if specialist_changes else set())
+    assert excluded == OPTIONAL_RELEASE_CHECKS - selected
     if mode == "quick":
         assert "`nightly-programme.yml` | skipped | quick mode" in summary
 

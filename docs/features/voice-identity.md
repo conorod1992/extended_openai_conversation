@@ -12,6 +12,8 @@ The separate [Repeat last response](local-handling.md#repeat-last-response) sett
 
 ## How a voice source is identified
 
+Before sharing a speaker, choose **Review repeat setting** to check whether another person can replay answers. To check the identity used for automatic recall, open [Why did it remember this?](persistent-memory.md#why-did-it-remember-this) on a saved item.
+
 Extended OpenAI uses the Home Assistant device ID when available. If Assist only supplies a registered satellite, Extended OpenAI looks up its device ID. When there is no saved assignment for that device ID, a saved satellite assignment can still apply. If neither supplies a usable assignment, Extended OpenAI uses the configured fallback for an unassigned source.
 
 ## Voice scope policies

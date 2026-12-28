@@ -26,6 +26,9 @@ async function setup(page, bundle, hold = false) {
   }, hold);
   await panel.locator("#bench-load").click();
   await expect(panel.locator("#bench-first")).toBeFocused();
+  await expect(panel.locator("#bench-options")).toContainText("one billable request");
+  await expect(panel.locator("#bench-options")).toContainText("usable ID");
+  expect(await page.evaluate(() => window.trials)).toEqual([]);
   return panel;
 }
 

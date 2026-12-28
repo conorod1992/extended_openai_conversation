@@ -10,25 +10,32 @@ import pytest
 
 from custom_components.extended_openai_conversation_responses.exceptions import (
     FunctionNotFound,
+    ParseArgumentsFailed,
+)
+from custom_components.extended_openai_conversation_responses.function_tool_policy import (
+    is_integration_owned_read_only_tool,
+    is_shortcut_creation_tool,
+    runtime_function_tool_names,
 )
 from custom_components.extended_openai_conversation_responses.function_tool_recovery import (
     ToolRecoveryState,
     bind_tool_recovery_state,
     correctable_validation_failure,
+    provider_argument_text,
     recovery_tool_result,
     should_report_uncertain_effects,
     strict_execution_failures_enabled,
 )
 from custom_components.extended_openai_conversation_responses.function_tool_resolution import (
     configured_function_tool_for_execution,
+    current_configuration_data,
     latest_function_tool_for_execution,
+    require_enabled_function_group,
 )
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
 )
-from custom_components.extended_openai_conversation_responses.function_tool_policy import (
-    is_integration_owned_read_only_tool,
-)
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
 
@@ -134,6 +141,50 @@ def test_recovery_feedback_has_bounded_text_and_stable_protocol_fields() -> None
     }
 
 
+def test_malformed_arguments_keep_private_replay_and_safe_correction_separate() -> None:
+    """Keep the original input for replay and never put it in model feedback."""
+    state = ToolRecoveryState(enabled=True)
+    raw = '{"private_input":"café'
+    retained = state.remember_malformed("call-1", raw)
+    assert provider_argument_text(retained) == raw
+    assert state.pop_malformed("other") is None
+    failure = state.pop_malformed("call-1")
+    assert failure is not None
+    assert failure.stage == "provider_argument_decoding"
+    assert failure.code == "invalid_json"
+    assert isinstance(failure.original, ParseArgumentsFailed)
+    assert failure.original.arguments == raw
+    assert "corrected JSON" in failure.message
+    assert "private_input" not in failure.message
+    assert state.pop_malformed("call-1") is None
+
+
+def test_reserved_generated_tools_do_not_confuse_custom_namesakes() -> None:
+    """Reserve each family independently and check operation before special handling."""
+    assert runtime_function_tool_names("knowledge") == frozenset(
+        {"knowledge_search", "knowledge_get", "knowledge_list"}
+    )
+    name = "create_request_rule"
+    generated = {"type": "simple_request_rule", "operation": "create"}
+    assert runtime_function_tool_names("simple_request_rule") == {name}
+    assert is_shortcut_creation_tool(_tool(name, generated)) is True
+    for changed in ({"type": "custom"}, {"operation": "delete"}):
+        assert is_shortcut_creation_tool(_tool(name, generated | changed)) is False
+    assert is_shortcut_creation_tool({"spec": {"name": name}}) is False
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"type": ["native"], "name": "get_history"},
+        {"type": "native", "name": ["get_history"]},
+        {"type": "knowledge", "operation": ["search"]},
+    ],
+)
+def test_unhashable_metadata_cannot_claim_read_access(metadata) -> None:
+    assert is_integration_owned_read_only_tool(_tool("read", metadata)) is False
+
+
 def test_read_only_classification_rejects_malformed_function_metadata() -> None:
     """Missing or malformed function metadata must never be classified as integration-owned reads."""
     assert is_integration_owned_read_only_tool({"spec": {"name": "missing"}}) is False
@@ -164,6 +215,89 @@ def test_configured_resolution_uses_live_entry_and_allows_enabled_group() -> Non
     entry_lookup.assert_called_once_with("entry-1")
 
 
+def test_changed_service_definition_reports_the_advertised_tool_name() -> None:
+    advertised = _tool("notify", {"type": "service", "service": "notify.first"})
+    changed = _tool("notify", {"type": "service", "service": "notify.second"})
+    agent, lookup, resolver = _resolution_agent([changed])
+    with pytest.raises(FunctionNotFound) as caught:
+        latest_function_tool_for_execution(agent, advertised)
+    assert caught.value.function == "notify"
+    lookup.assert_called_once_with("entry-1")
+    resolver.assert_called_once_with(lookup.return_value.subentries["agent-1"].data)
+
+
+def test_live_group_resolves_only_the_healthy_member(hass) -> None:
+    """Resolve the live group without widening it or losing the quarantined entry."""
+    from tests.test_function_degraded_mode import _mixed_grouped_data
+
+    persisted, valid, invalid = _mixed_grouped_data()
+    agent, lookup, _ = _resolution_agent([valid])
+    lookup.return_value.subentries["agent-1"].data = persisted
+    valid_name = valid["spec"]["name"]
+    invalid_name = invalid["spec"]["name"]
+    assert configured_function_tool_for_execution(agent, valid_name) is valid
+    with pytest.raises(FunctionNotFound):
+        configured_function_tool_for_execution(agent, invalid_name)
+    assert persisted["function_groups"][0]["functions"] == [valid_name, invalid_name]
+
+
+def test_incomplete_candidates_do_not_match_a_named_tool() -> None:
+    """An incomplete record cannot select a sibling's valid implementation."""
+    valid = _tool("who", {"type": "native", "name": "get_user_from_user_id"})
+    nameless = {"function": valid["function"]}
+    agent, lookup, resolver = _resolution_agent([nameless, valid])
+    lookup.return_value.subentries["agent-1"].data = {}
+    assert latest_function_tool_for_execution(agent, nameless) is nameless
+    resolver.assert_not_called()
+    with pytest.raises(FunctionNotFound) as caught:
+        configured_function_tool_for_execution(agent, "missing")
+    assert caught.value.function == "missing"
+    # A missing group list is expected on an older entry.
+    resolver.return_value = [valid]
+    assert configured_function_tool_for_execution(agent, "who") is valid
+
+
+def test_incomplete_group_metadata_preserves_default_and_disabled_membership() -> None:
+    """Empty records cannot hide a later explicitly disabled membership."""
+    groups = [
+        {"id": "empty"},
+        {"id": "enabled_by_default", "functions": ["lookup"]},
+        {"id": "off", "functions": ["notify"], "enabled": False},
+    ]
+    require_enabled_function_group("lookup", groups)
+    with pytest.raises(HomeAssistantError, match="off"):
+        require_enabled_function_group("notify", groups)
+
+
+def test_bound_read_only_settings_survive_absent_live_entry() -> None:
+    """The bound access restriction remains visible when Core lookup is unavailable."""
+    bound = {"read_only": True}
+    agent, lookup, resolver = _resolution_agent([])
+    agent.subentry.data = bound
+    lookup.return_value.subentries.clear()
+    assert current_configuration_data(agent) is bound
+    lookup.return_value = None
+    assert current_configuration_data(agent) is bound
+    del agent.hass
+    assert current_configuration_data(agent) is bound
+    del agent.entry
+    assert current_configuration_data(agent) is bound
+    with pytest.raises(HomeAssistantError, match="read-only"):
+        latest_function_tool_for_execution(agent, _tool("notify", {"type": "service"}))
+    resolver.assert_not_called()
+
+
+def test_missing_entry_id_avoids_an_unscoped_core_lookup() -> None:
+    agent, lookup, _ = _resolution_agent([])
+    del agent.entry
+    assert current_configuration_data(agent) is agent.subentry.data
+    lookup.assert_not_called()
+    agent.entry = SimpleNamespace(entry_id="entry-1")
+    del agent.subentry.data
+    lookup.return_value.subentries.clear()
+    assert current_configuration_data(agent) is None
+
+
 def test_missing_resolver_fails_closed_with_requested_name() -> None:
     """A missing configured-tool resolver yields the public not-found contract."""
     agent = SimpleNamespace()
@@ -192,6 +326,23 @@ def test_truthy_non_string_tool_name_keeps_request_round_definition() -> None:
 
     assert latest_function_tool_for_execution(agent, request_tool) is request_tool
     resolver.assert_not_called()
+
+
+def test_read_only_live_revision_blocks_previously_advertised_write() -> None:
+    """No schema resolver or dispatch runs after an access restriction."""
+    advertised = _tool("notify", {"type": "service", "service": "notify.current"})
+    agent, entry_lookup, resolver = _resolution_agent([advertised])
+    entry_lookup.return_value.subentries["agent-1"].data["read_only"] = True
+    with pytest.raises(HomeAssistantError, match="read-only"):
+        latest_function_tool_for_execution(agent, advertised)
+    resolver.assert_not_called()
+    entry_lookup.assert_called_once_with("entry-1")
+    with pytest.raises(HomeAssistantError, match="read-only"):
+        configured_function_tool_for_execution(agent, "notify")
+    allowed = _tool("who", {"type": "native", "name": "get_user_from_user_id"})
+    resolver.return_value = [allowed]
+    assert latest_function_tool_for_execution(agent, allowed) is allowed
+    assert configured_function_tool_for_execution(agent, "who") is allowed
 
 
 def test_ha_llm_reference_match_preserves_request_round_schema() -> None:

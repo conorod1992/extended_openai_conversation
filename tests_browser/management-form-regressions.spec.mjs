@@ -9,7 +9,7 @@ test("an empty tool-call limit is rejected and explicit zero is saved", async ({
   await expect(limit).toHaveValue("8");
   await limit.fill("");
   await panel.locator("#save-config").click();
-  await expect(panel.locator('[data-error="max_function_calls_per_conversation"]')).toHaveText("Enter a number.");
+  await expect(panel.locator('[data-error="max_function_calls_per_conversation"]')).toHaveText("Enter a whole number without commas or spaces.");
   await expect(limit).toBeFocused();
   expect(await page.evaluate(() => browserHarness.calls.some(call => call.section === "configuration" && call.action === "save"))).toBe(false);
 
@@ -18,7 +18,7 @@ test("an empty tool-call limit is rejected and explicit zero is saved", async ({
   await expect.poll(() => page.evaluate(() => browserHarness.getState().configuration.config.max_function_calls_per_conversation)).toBe(0);
 });
 
-test("Guest Mode distinguishes an incomplete start from an intentionally empty one", async ({page}) => {
+test("Guest Mode distinguishes an incomplete start from an intentionally empty one", async ({page, browserName}) => {
   await page.goto(fixtureUrl("capabilities/guest-mode"));
   const panel = page.locator("extended-openai-management-panel");
   const start = panel.locator("#guest-start");
@@ -26,9 +26,14 @@ test("Guest Mode distinguishes an incomplete start from an intentionally empty o
   await start.fill("2030-11-20T18:30");
   await start.focus();
   await start.press("Delete");
-  expect(await start.evaluate(input => input.validity.badInput)).toBe(true);
-  await panel.locator("#guest-update").click();
-  await expect(panel.locator("#toast")).toContainText("Complete the start time");
+  if (browserName === "webkit" && await start.inputValue() === "2030-11-20T18:30") {
+    // This native picker keeps the whole date when Delete is pressed.
+    expect(await start.evaluate(input => input.checkValidity())).toBe(true);
+  } else {
+    expect(await start.evaluate(input => input.validity.badInput)).toBe(true);
+    await panel.locator("#guest-update").click();
+    await expect(panel.locator("#toast")).toContainText("Complete the start time");
+  }
   expect(await page.evaluate(() => browserHarness.calls.some(call => call.section === "guest_mode" && call.action === "update"))).toBe(false);
 
   await start.fill("");

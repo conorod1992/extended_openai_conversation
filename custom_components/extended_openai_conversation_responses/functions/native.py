@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Iterator, Mapping
+from contextlib import contextmanager
 from copy import deepcopy
 from io import StringIO
 import logging
 import os
 from pathlib import Path
 import re
+import stat
+from tempfile import NamedTemporaryFile
 from textwrap import indent
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
+from sqlalchemy.exc import SQLAlchemyError
 import voluptuous as vol
 import yaml
 
@@ -27,7 +31,7 @@ from homeassistant.util.yaml import Secrets, parse_yaml
 
 from ..broadcast_input import validate_native_broadcast
 from ..const import DOMAIN, EVENT_AUTOMATION_REGISTERED
-from ..exceptions import CallServiceError, NativeNotFound
+from ..exceptions import CallServiceError, InvalidFunction, NativeNotFound
 from ..execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import backend_failure
@@ -50,6 +54,7 @@ from ..helpers import get_exposed_entities
 from ..indirect_targets import validate_indirect_targets
 from ..intercom import async_get_intercom
 from ..native_action_plan import (
+    NativeActionInputError,
     NativePreparationRefusal,
     PreparedNativeAction,
     PreparedNativePlan,
@@ -58,6 +63,11 @@ from ..native_action_plan import (
 )
 from ..native_read_scope import current_native_read_entities, record_history_read
 from ..operational_errors import log_handled_failure
+from ..public_errors import (
+    AutomationValidationError,
+    RecorderProblem,
+    RecorderReadError,
+)
 from ..recorder_budget import bounded_history, bounded_statistics
 from ..recorder_state_history import async_state_history
 from ..request_origin import get_request_satellite
@@ -68,6 +78,7 @@ from ..safety_hardening import (
     _validate_history_request,
 )
 from ..state_history_contract import STATE_HISTORY_TOOLS, state_history_request
+from ..statistics_report import bounded_measurements, statistics_request
 from ..yaml_serialization import SecretReference, dump_yaml, validate_yaml_structure
 from .base import Function
 
@@ -331,23 +342,39 @@ def _automation_event_config(value: Any) -> Any:
     return value
 
 
-async def _async_validate_automation_with_secrets(
-    hass: HomeAssistant, config: dict[str, Any], path: Path
+async def _async_validate_automation(
+    hass: HomeAssistant, config: dict[str, Any], secret_path: Path | None
 ) -> None:
+    """Use the validator behind HA's editor without rewriting the authored YAML."""
     try:
-        resolved = await hass.async_add_executor_job(
-            _resolve_automation_secrets, config, path, Path(hass.config.config_dir)
+        # Some HA versions rename keys in place. Never publish a normalized
+        # object or resolved secrets to the file, event or action receipt.
+        submitted = (
+            await hass.async_add_executor_job(
+                _resolve_automation_secrets,
+                config,
+                secret_path,
+                Path(hass.config.config_dir),
+            )
+            if secret_path is not None
+            else deepcopy(config)
         )
-        await automation.config._async_validate_config_item(hass, resolved, True, False)
+        # Bind the ID and config by name. A changed contract must stop the
+        # write, even if the replacement validator accepts three arguments.
+        validated = await automation.config.async_validate_config_item(
+            hass, config_key=config["id"], config=submitted
+        )
+        if (
+            validated is not None
+            and validated.get("id") == config["id"]
+            and validated.validation_status is automation.config.ValidationStatus.OK
+        ):
+            return
     except Exception:
-        # HA validation errors can contain expanded secret values. Raise outside
-        # the handler so the exception carries no link to the private failure.
+        # HA errors may contain expanded secret values. Raise outside the
+        # handler so no private exception is attached, including via __context__.
         pass
-    else:
-        return
-    raise HomeAssistantError(
-        "Could not resolve or validate automation YAML containing !secret references"
-    )
+    raise AutomationValidationError()
 
 
 def _read_optional_text(path: Path) -> str | None:
@@ -358,12 +385,90 @@ def _read_optional_text(path: Path) -> str | None:
         return handle.read()
 
 
+_AUTOMATION_CONFLICT = (
+    "automations.yaml changed while it was being updated. "
+    "Review the saved automations and please retry only if yours is missing."
+)
+_AUTOMATION_RECOVERY = (
+    "An editor changed automations.yaml during the save. "
+    "Compare the file with the hidden .eoai-recovery-* file beside it "
+    "before reloading or retrying."
+)
+
+
 def _assert_automation_file_unchanged(path: Path, expected: str | None) -> None:
-    """Abort instead of overwriting an automation file changed by another writer."""
+    """Compare contents, including line endings, before touching the destination."""
+    if _read_optional_text(path) != expected:
+        raise HomeAssistantError(_AUTOMATION_CONFLICT)
+
+
+def _link_automation_file(source: Path, destination: Path) -> None:
+    """Pin one revision, or publish a new file without clobbering a creator."""
+    try:
+        os.link(source, destination, follow_symlinks=False)
+    except (FileExistsError, FileNotFoundError) as err:
+        raise HomeAssistantError(_AUTOMATION_CONFLICT) from err
+    except OSError as err:
+        raise HomeAssistantError(
+            "Cannot protect automations.yaml on this filesystem. "
+            "Check write access and hard link support, or use Home Assistant's editor."
+        ) from err
+
+
+def _automation_revision(path: Path) -> tuple[int, ...]:
+    """Identify a file and changes made during the final content check."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError as err:
+        raise HomeAssistantError(_AUTOMATION_CONFLICT) from err
+    if not stat.S_ISREG(info.st_mode):
+        raise HomeAssistantError(_AUTOMATION_CONFLICT)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def _guard_automation_revision(
+    path: Path, expected: str, recovery: Path | None = None
+) -> Iterator[None]:
+    """Pin the old inode so an in-place edit at replace/unlink remains recoverable.
+
+    HA's editor does not share our async lock. A separate atomic rename between
+    the final stat and our syscall still requires coordination with that writer.
+    """
+    _assert_automation_file_unchanged(path, expected)
+    pinned = recovery or path.with_name(f".eoai-recovery-{uuid4().hex}")
+    _link_automation_file(path, pinned)
+    keep = False
+    try:
+        revision = _automation_revision(pinned)
+        if (
+            _read_optional_text(pinned) != expected
+            or _automation_revision(path) != revision
+        ):
+            raise HomeAssistantError(_AUTOMATION_CONFLICT)
+        yield
+        keep = True
+        if _read_optional_text(pinned) != expected:
+            raise HomeAssistantError(_AUTOMATION_RECOVERY)
+        keep = recovery is not None
+    finally:
+        if not keep:
+            pinned.unlink(missing_ok=True)
+
+
+def _finish_automation_write(
+    path: Path, expected: str | None, recovery: Path, previous: str | None
+) -> None:
+    """Release the recovery link only after the written revision is confirmed."""
     if _read_optional_text(path) != expected:
         raise HomeAssistantError(
-            "automations.yaml changed while it was being updated; please retry"
+            "automations.yaml changed during reload. Review the saved file "
+            "and any .eoai-recovery-* file beside it before retrying."
         )
+    if previous is not None:
+        if _read_optional_text(recovery) != previous:
+            raise HomeAssistantError(_AUTOMATION_RECOVERY)
+        recovery.unlink()
 
 
 def _atomic_write_text(
@@ -371,26 +476,38 @@ def _atomic_write_text(
     content: str,
     *,
     expected_previous: object = _UNCONDITIONAL_WRITE,
+    recovery: Path | None = None,
 ) -> None:
-    """Atomically replace text, optionally requiring an unchanged source file."""
+    """Stage private text and publish it only against the expected revision."""
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode if path.exists() else None
-    temp_path = path.with_name(f".{path.name}.tmp-{uuid4().hex}")
+    temp_path: Path | None = None
     try:
-        with temp_path.open("w", encoding="utf-8", newline="") as handle:
+        with NamedTemporaryFile(
+            mode="w",
+            dir=path.parent,
+            prefix=f".{path.name}.tmp-",
+            encoding="utf-8",
+            newline="",
+            delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
         if mode is not None:
             os.chmod(temp_path, mode)
-        if expected_previous is not _UNCONDITIONAL_WRITE:
-            _assert_automation_file_unchanged(
-                path, expected_previous if isinstance(expected_previous, str) else None
-            )
-        os.replace(temp_path, path)
+        if expected_previous is _UNCONDITIONAL_WRITE:
+            os.replace(temp_path, path)
+        elif isinstance(expected_previous, str):
+            with _guard_automation_revision(path, expected_previous, recovery):
+                os.replace(temp_path, path)
+        else:
+            _assert_automation_file_unchanged(path, None)
+            _link_automation_file(temp_path, path)
     finally:
-        if temp_path.exists():
-            temp_path.unlink()
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def _append_yaml_block(prefix: str, body: str) -> str:
@@ -464,9 +581,9 @@ def _disambiguate_yaml_anchors(body: str, reserved: set[str]) -> str:
 
 
 def _append_automation_atomic(
-    path: Path, config: dict[str, Any]
+    path: Path, config: dict[str, Any], recovery: Path | None = None
 ) -> tuple[str | None, str, str]:
-    """Append one automation without overwriting a concurrent external edit."""
+    """Validate a staged append and protect the source through publication."""
     previous = _read_optional_text(path)
     existing_text = previous or ""
     try:
@@ -548,7 +665,7 @@ def _append_automation_atomic(
     ):
         raise HomeAssistantError("Unable to append to the automations YAML")
 
-    _atomic_write_text(path, updated, expected_previous=previous)
+    _atomic_write_text(path, updated, expected_previous=previous, recovery=recovery)
     return previous, raw_config, updated
 
 
@@ -557,10 +674,18 @@ def _restore_automation_file(
 ) -> None:
     """Rollback only if no external writer changed our just-written file."""
     if previous is None:
-        _assert_automation_file_unchanged(path, expected_current)
-        path.unlink(missing_ok=True)
+        with _guard_automation_revision(path, expected_current):
+            path.unlink()
         return
     _atomic_write_text(path, previous, expected_previous=expected_current)
+
+
+def _recorder(hass: HomeAssistant) -> recorder.Recorder:
+    """Distinguish a missing Recorder from an empty set of readings."""
+    try:
+        return recorder.get_instance(hass)
+    except KeyError as err:
+        raise RecorderReadError(RecorderProblem.UNAVAILABLE) from err
 
 
 class NativeFunction(Function):
@@ -576,7 +701,23 @@ class NativeFunction(Function):
                 raise vol.Invalid(f"unknown native implementation: {value}")
             return value
 
-        super().__init__(vol.Schema({vol.Required("name"): implementation}))
+        super().__init__(
+            vol.Schema(
+                {
+                    vol.Required("name"): implementation,
+                    vol.Optional("statistics_format"): vol.In(("rows", "measurements")),
+                }
+            )
+        )
+
+    def validate_schema(self, function_config: dict[str, Any]) -> dict[str, Any]:
+        """Only the statistics implementation can select a result format."""
+        result = super().validate_schema(function_config)
+        if "statistics_format" in result and result["name"] != "get_statistics":
+            raise InvalidFunction("native") from vol.Invalid(
+                "statistics_format applies only to get_statistics"
+            )
+        return result
 
     @owns_execution_receipts
     async def execute(
@@ -758,6 +899,17 @@ class NativeFunction(Function):
             exposed_entities,
             require_available=action_requires_available_entities(domain, service),
         )
+        if (
+            domain == "light"
+            and service in {"turn_on", "toggle"}
+            and service_data.keys() & {"color_temp", "kelvin"}
+        ):
+            raise NativeActionInputError(
+                f"For light.{service}, use color_temp_kelvin alone for colour "
+                "temperature, in kelvin within the light's supported range. "
+                "Remove kelvin and color_temp. A color_temp value is in mireds "
+                "and must be converted before use."
+            )
 
     def _prepare_native_service(
         self,
@@ -997,23 +1149,21 @@ class NativeFunction(Function):
         automation_path = Path(
             os.path.join(hass.config.config_dir, AUTOMATION_CONFIG_PATH)
         )
-        if has_secrets:
-            await _async_validate_automation_with_secrets(hass, config, automation_path)
-        else:
-            await automation.config._async_validate_config_item(
-                hass, config, True, False
-            )
+        await _async_validate_automation(
+            hass, config, automation_path if has_secrets else None
+        )
         event_config = _automation_event_config(config) if has_secrets else config
         lock = hass.data.setdefault(_AUTOMATION_WRITE_LOCK_KEY, asyncio.Lock())
 
         async def update() -> str:
+            recovery = automation_path.with_name(f".eoai-recovery-{uuid4().hex}")
             previous, raw_config, written = await hass.async_add_executor_job(
-                _append_automation_atomic, automation_path, config
+                _append_automation_atomic, automation_path, config, recovery
             )
             rollback_failed = False
             try:
                 await hass.services.async_call(
-                    automation.config.DOMAIN, SERVICE_RELOAD, blocking=True
+                    automation.DOMAIN, SERVICE_RELOAD, blocking=True
                 )
                 component = hass.data.get(automation.DOMAIN)
                 if component is None or not any(
@@ -1029,19 +1179,27 @@ class NativeFunction(Function):
                     await hass.async_add_executor_job(
                         _restore_automation_file, automation_path, previous, written
                     )
+                    await hass.async_add_executor_job(
+                        _finish_automation_write,
+                        automation_path,
+                        previous,
+                        recovery,
+                        previous,
+                    )
                 except Exception as rollback_err:
                     if not has_secrets:
                         if isinstance(rollback_err, HomeAssistantError):
                             raise HomeAssistantError(
                                 "Automation reload failed and automations.yaml changed before "
-                                "rollback; external changes were preserved"
+                                "rollback. Check the saved file and any .eoai-recovery-* "
+                                "file beside it before retrying."
                             ) from rollback_err
                         raise
                     rollback_failed = True
                 else:
                     try:
                         await hass.services.async_call(
-                            automation.config.DOMAIN, SERVICE_RELOAD, blocking=True
+                            automation.DOMAIN, SERVICE_RELOAD, blocking=True
                         )
                     except Exception:
                         _LOGGER.error(
@@ -1051,6 +1209,15 @@ class NativeFunction(Function):
                 if not has_secrets:
                     raise
             else:
+                # A concurrent editor may have saved during HA's asynchronous reload.
+                # Never attempt a rollback over that save or announce stale success.
+                await hass.async_add_executor_job(
+                    _finish_automation_write,
+                    automation_path,
+                    written,
+                    recovery,
+                    previous,
+                )
                 hass.bus.async_fire(
                     EVENT_AUTOMATION_REGISTERED,
                     {"automation_config": event_config, "raw_config": raw_config},
@@ -1108,15 +1275,17 @@ class NativeFunction(Function):
         minimal_response = arguments.get("minimal_response", True)
         no_attributes = arguments.get("no_attributes", True)
 
-        self.validate_entity_ids(
-            hass,
-            entity_ids,
-            current_native_read_entities(hass, exposed_entities),
-            require_available=False,
-        )
+        def verify_visibility() -> None:
+            self.validate_entity_ids(
+                hass,
+                entity_ids,
+                current_native_read_entities(hass, exposed_entities),
+                require_available=False,
+            )
 
+        verify_visibility()
         try:
-            result = await recorder.get_instance(hass).async_add_executor_job(
+            result = await _recorder(hass).async_add_executor_job(
                 bounded_history,
                 hass,
                 start_time,
@@ -1128,9 +1297,12 @@ class NativeFunction(Function):
                 minimal_response,
                 no_attributes,
             )
-        except (RuntimeError, OSError) as err:
-            raise HomeAssistantError("History is temporarily unavailable") from err
+        except (RuntimeError, OSError, SQLAlchemyError) as err:
+            raise RecorderReadError(RecorderProblem.HISTORY_READ) from err
 
+        verify_visibility()
+        for entity_id in entity_ids:
+            record_history_read(entity_id)
         return result
 
     async def get_energy(
@@ -1195,31 +1367,44 @@ class NativeFunction(Function):
         # Recorder uses '<domain>:<statistic>' for integration-owned/external
         # statistic IDs. All other IDs are entity-backed and must remain inside
         # the same Assist/HA READ exposure boundary as current state/history.
-        exposed_entity_ids = _exposed_entity_ids(
-            current_native_read_entities(hass, exposed_entities)
-        )
-        unexposed = sorted(
-            {
-                statistic_id
-                for statistic_id in raw_statistic_ids
-                if not recorder.statistics.valid_statistic_id(statistic_id)
-                and statistic_id not in exposed_entity_ids
-            }
-        )
-        if unexposed:
-            raise entity_access_error(hass, unexposed)
-
         statistic_ids = set(raw_statistic_ids)
-        return await recorder.get_instance(hass).async_add_executor_job(
-            bounded_statistics,
-            hass,
-            arguments["start_time"],
-            arguments["end_time"],
-            statistic_ids,
-            arguments.get("period", "day"),
-            arguments.get("units"),
-            arguments.get("types", {"change"}),
-        )
+        entity_ids = {
+            key
+            for key in statistic_ids
+            if not recorder.statistics.valid_statistic_id(key)
+        }
+
+        def verify_visibility() -> None:
+            allowed = _exposed_entity_ids(
+                current_native_read_entities(hass, exposed_entities)
+            )
+            if hidden := entity_ids - allowed:
+                raise entity_access_error(hass, sorted(hidden))
+
+        verify_visibility()
+        measurements = function_config.get("statistics_format") == "measurements"
+        request = statistics_request(arguments, measurements=measurements)
+        try:
+            run = _recorder(hass).async_add_executor_job
+            if measurements:
+                result = await run(bounded_measurements, hass, statistic_ids, request)
+            else:
+                result = await run(
+                    bounded_statistics,
+                    hass,
+                    request.start,
+                    request.recorder_end,
+                    statistic_ids,
+                    request.period,
+                    request.units,
+                    set(request.types or ("change",)),
+                )
+        except (RuntimeError, OSError, SQLAlchemyError) as err:
+            raise RecorderReadError(RecorderProblem.STATISTICS_READ) from err
+        verify_visibility()
+        for key in entity_ids:
+            record_history_read(key)
+        return result
 
     def as_dict(self, state: State | dict[str, Any]) -> dict[str, Any]:
         if isinstance(state, State):

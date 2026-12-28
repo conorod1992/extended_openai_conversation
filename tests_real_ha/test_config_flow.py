@@ -95,6 +95,19 @@ async def test_openai_flow_creates_an_apim_unified_model_connection(hass, monkey
         result = await hass.config_entries.flow.async_configure(
             flow_id, {CONF_BASE_URL: endpoint}
         )
+        assert result["step_id"] == "compatible_credentials"
+        assert not sent
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_API_KEY: "test-key"}
+        )
+        assert result["step_id"] == "setup_model"
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_CHAT_MODEL: "home-model"}
+        )
+        assert result["step_id"] == "setup_review"
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"decision": "save"}
+        )
         assert result["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
         entry = result["result"]
@@ -208,6 +221,12 @@ async def test_provider_retry_suggests_original_display_values_without_persistin
         assert _suggested_values(independent["data_schema"]) == {}
 
         result = await hass.config_entries.flow.async_configure(flow_id, dict(corrected))
+        if provider == "azure" or corrected.get(CONF_BASE_URL) == "https://compatible.example/v1":
+            assert result["step_id"] == "setup_model"
+            field = "deployment" if provider == "azure" else CONF_CHAT_MODEL
+            result = await hass.config_entries.flow.async_configure(flow_id, {field: "test-model"})
+            assert result["step_id"] == "setup_review"
+            result = await hass.config_entries.flow.async_configure(flow_id, {"decision": "save"})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_API_KEY] == corrected.get(CONF_API_KEY, "initial")
     for key in (CONF_API_VERSION, CONF_ORGANIZATION, CONF_SKIP_AUTHENTICATION):
@@ -956,3 +975,170 @@ async def test_text_only_agent_diagnostic_accepts_provider_without_functions(has
     assert checks["Function calling"].status == "Skipped"
     create.assert_awaited_once()
     await _unload_entry(hass, entry)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "clear_temperature",
+        "basic_first",
+        "same_field",
+        "removed",
+        "provider",
+        "provider_removed",
+        "unloaded",
+        "sibling",
+        "sequential",
+    ],
+)
+async def test_ai_task_native_forms_protect_overlapping_edits(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Overlapping form submissions must not resurrect stale provider options."""
+    from types import MappingProxyType
+
+    from homeassistant.components import ai_task
+    from homeassistant.config_entries import ConfigSubentry
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.extended_openai_conversation_responses.const import (
+        API_MODE_CHAT_COMPLETIONS,
+    )
+    from tests_real_ha.test_ai_task_provider_wire import _text_reply, _wire
+
+    mode = API_MODE_CHAT_COMPLETIONS
+    saved = {
+        CONF_CHAT_MODEL: "gpt-4.1-mini",
+        CONF_API_MODE: mode,
+        CONF_MAX_TOKENS: 500,
+        CONF_TEMPERATURE: 0.2,
+    }
+    entry = _make_entry(ai_task_data=saved)
+    await _setup_entry(hass, entry)
+    flows = hass.config_entries.subentries
+    configure = flows.async_configure
+    task_id = _subentry_id(entry, "ai_task_data")
+
+    async def open_form():
+        form = await entry.start_subentry_reconfigure_flow(hass, task_id)
+        assert form["type"] is FlowResultType.FORM
+        assert form["step_id"] == "init"
+        return form["flow_id"]
+
+    try:
+        if change == "sibling":
+            other = ConfigSubentry(
+                subentry_type="ai_task_data",
+                title="Other task",
+                unique_id=None,
+                data=MappingProxyType(dict(saved)),
+            )
+            assert hass.config_entries.async_add_subentry(entry, other)
+            await _settle_entry(hass, entry)
+
+        stale_fields = {CONF_MAX_TOKENS: 1371, CONF_ADVANCED_OPTIONS: False}
+        expected = dict(saved)
+        first = await open_form()
+        if change in {"clear_temperature", "basic_first", "sequential"}:
+            advanced = await configure(first, {CONF_ADVANCED_OPTIONS: True})
+            assert advanced["step_id"] == "advanced"
+            if change == "basic_first":
+                basic = await open_form()
+                result = await configure(basic, stale_fields)
+                expected[CONF_MAX_TOKENS] = 1371
+                expected[CONF_ADVANCED_OPTIONS] = False
+                pending = first
+                stale_fields = {"clear_temperature": True}
+            else:
+                if change != "sequential":
+                    pending = await open_form()
+                result = await configure(first, {"clear_temperature": True})
+                del expected[CONF_TEMPERATURE]
+                expected[CONF_ADVANCED_OPTIONS] = True
+            assert result["reason"] == "reconfigure_successful"
+        else:
+            pending = first
+            if change == "same_field":
+                result = await configure(await open_form(), {CONF_MAX_TOKENS: 912})
+                assert result["reason"] == "reconfigure_successful"
+                expected[CONF_MAX_TOKENS] = 912
+            elif change == "removed":
+                assert hass.config_entries.async_remove_subentry(entry, task_id)
+            elif change == "provider":
+                assert hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_ORGANIZATION: "org-replacement"}
+                )
+            elif change == "provider_removed":
+                await hass.config_entries.async_remove(entry.entry_id)
+                await hass.async_block_till_done()
+                result = await configure(pending, stale_fields)
+                assert result["type"] is FlowResultType.ABORT
+                assert result["reason"] == "entry_not_loaded"
+                assert hass.config_entries.async_get_entry(entry.entry_id) is None
+                return
+            elif change == "unloaded":
+                await _unload_entry(hass, entry)
+                rejected = await configure(pending, stale_fields)
+                assert rejected["errors"] == {"base": "task_changed"}
+                assert dict(entry.subentries[task_id].data) == expected
+                flows.async_abort(pending)
+                return
+            else:
+                assert hass.config_entries.async_update_subentry(
+                    entry, other, data={**saved, CONF_MAX_TOKENS: 978}
+                )
+        await _settle_entry(hass, entry)
+        if change == "sequential":
+            pending = await open_form()
+        if change != "removed":
+            assert dict(entry.subentries[task_id].data) == expected
+        if change in {"sibling", "sequential"}:
+            accepted = await configure(pending, stale_fields)
+            assert accepted["reason"] == "reconfigure_successful"
+            expected.update(stale_fields)
+        else:
+            for _ in range(2):
+                rejected = await configure(pending, stale_fields)
+                assert rejected["type"] is FlowResultType.FORM
+                assert rejected["errors"] == {"base": "task_changed"}
+                assert rejected["step_id"] == (
+                    "advanced" if change == "basic_first" else "init"
+                )
+                suggestions = _suggested_values(rejected["data_schema"])
+                for key, value in stale_fields.items():
+                    assert suggestions[key] == value
+            flows.async_abort(pending)
+        await _settle_entry(hass, entry)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await _settle_entry(hass, entry)
+        if change == "removed":
+            assert task_id not in entry.subentries
+            return
+        assert dict(entry.subentries[task_id].data) == expected
+        if change == "sibling":
+            assert entry.subentries[other.subentry_id].data[CONF_MAX_TOKENS] == 978
+
+        # Inspect actual serialized JSON with a mock HTTP transport, including
+        # key absence (a JSON null is not equivalent to removing an override).
+        entity_id = er.async_get(hass).async_get_entity_id(
+            ai_task.DOMAIN, DOMAIN, task_id
+        )
+        assert entity_id is not None
+        wire = _wire(monkeypatch, entry, [_text_reply(mode, "Done")])
+        reply = await ai_task.async_generate_data(
+            hass, task_name="Review edits", entity_id=entity_id, instructions="Say Done"
+        )
+        assert reply.data == "Done"
+        (request,) = wire.requests
+        body = request["body"]
+        assert body["model"] == saved[CONF_CHAT_MODEL]
+        assert (
+            body.get("max_completion_tokens", body.get("max_tokens"))
+            == expected[CONF_MAX_TOKENS]
+        )
+        if CONF_TEMPERATURE in expected:
+            assert body[CONF_TEMPERATURE] == expected[CONF_TEMPERATURE]
+        else:
+            assert CONF_TEMPERATURE not in body
+    finally:
+        await _unload_entry(hass, entry)

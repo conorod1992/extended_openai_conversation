@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tests_real_ha.process_harness import run_python_child
+from tests_real_ha.process_harness import isolated_ha_configuration, run_python_child
 
 DOMAIN = "extended_openai_conversation_responses"
 _CHILD_PHASE = "PENDING_STORE_WRITE_PHASE"
@@ -249,7 +249,9 @@ def _assert_child_ok(
 
 
 @pytest.mark.parametrize("mode", ["before_commit", "after_commit"])
+@pytest.mark.usefixtures("socket_enabled")
 def test_shutdown_during_pending_store_write_recovers_complete_generation(
+    unused_tcp_port: int,
     tmp_path: Path,
     mode: str,
 ) -> None:
@@ -261,7 +263,7 @@ def test_shutdown_during_pending_store_write_recovers_complete_generation(
     destination.parent.mkdir(parents=True)
     shutil.copytree(source, destination)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Pending Store Write Acceptance\n",
+        isolated_ha_configuration("Pending Store Write Acceptance", unused_tcp_port),
         encoding="utf-8",
     )
 

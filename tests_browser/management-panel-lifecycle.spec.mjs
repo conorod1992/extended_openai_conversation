@@ -760,7 +760,10 @@ test("HA tool chooser retains filtered selections by identity and selected group
   await panel.evaluate(host => {
     const call = host.hass.callWS.bind(host.hass);
     host.hass.callWS = async message => {
-      if (message.section === "tools" && message.action === "ha_catalog") return {tools:["Alpha", "Beta"].map(name => ({name, description:name, source:name, reference:{source_id:name, api_id:name, tool_name:name}}))};
+      if (message.section === "tools" && message.action === "ha_catalog") return {
+        preview_devices:window.__deviceRemoved ? [] : [{device_id:"kitchen", name:"Kitchen"}],
+        tools:["Alpha", "Beta"].map(name => ({name, description:name, source:name, reference:{source_id:name, api_id:name, tool_name:name}})),
+      };
       if (message.section === "tools" && message.action === "ha_add") {
         window.__addedReferences = message.tools;
         const saved = await call({...message, section:"configuration", action:"get"});
@@ -772,16 +775,23 @@ test("HA tool chooser retains filtered selections by identity and selected group
   await panel.locator("#function-add").click();
   await panel.locator("#add-ha-tools").click();
   let dialog = panel.locator("#ha-llm-tools-dialog");
+  await dialog.locator("[data-device]").selectOption("kitchen");
   await dialog.locator('[data-search]').fill("Alpha");
   await dialog.locator('input[type="checkbox"]').check();
   await dialog.locator('[data-search]').fill("Beta");
   await dialog.locator('input[type="checkbox"]').check();
   await dialog.locator('[data-group]').evaluate(select => { const option=new Option("Retained group", "retained-group"); select.append(option); select.value=option.value; select.dispatchEvent(new Event("change")); });
+  await page.evaluate(() => { window.__deviceRemoved = true; });
   await replacePanel(page);
   dialog = panel.locator("#ha-llm-tools-dialog");
   await expect(dialog).toHaveJSProperty("open", true);
   await expect(dialog.locator('input[type="checkbox"]:checked')).toHaveCount(2);
   await expect(dialog.locator('[data-group]')).toHaveValue("retained-group");
+  await expect(dialog.locator("[data-device]")).toHaveValue("kitchen");
+  await expect(dialog.locator("[data-summary]")).toContainText("Choose an available preview device");
+  await expect(dialog.locator("[data-add]")).toBeDisabled();
+  await dialog.locator("[data-device]").selectOption("");
+  await expect(dialog.locator("[data-summary]")).toContainText("Choose an available Function Group");
   await expect(dialog.locator('[data-add]')).toBeDisabled(); // Missing group needs review.
   await dialog.locator('[data-group]').selectOption("");
   await dialog.locator('[data-add]').click();

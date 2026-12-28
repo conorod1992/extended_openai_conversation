@@ -117,7 +117,7 @@ await checkButton.click();
 assert.equal(refreshes, 3, "a failed manual check must not be reported as an update");
 assert.equal(
   status.textContent,
-  "Unable to check for model data updates. The existing model data is still in use. Try again from Model & responses.",
+  "Unable to check for model data updates. The existing model data is still in use. Try again from Model & provider.",
 );
 assert.equal(checkButton.disabled, false);
 assert.equal(resetButton.disabled, false);

@@ -6,6 +6,7 @@ from functools import wraps
 from inspect import signature
 from pathlib import Path
 import sys
+from threading import get_ident
 from unittest.mock import DEFAULT, AsyncMock, MagicMock
 
 # Add config directory to path for custom_components imports
@@ -60,6 +61,18 @@ if "result" in signature(conversation.ToolResultContent).parameters:
 
 
 @pytest.fixture
+def llm_component():
+    """Only platform tests require the LLM integration introduced in Core 2026.8."""
+    from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
+
+    if (MAJOR_VERSION, MINOR_VERSION) < (2026, 8):
+        pytest.skip("This HA release provides LLM helpers without platform discovery")
+    from homeassistant.components import llm as component
+
+    return component
+
+
+@pytest.fixture
 def hass(tmp_path: Path, monkeypatch) -> Iterator[MagicMock]:
     """Mock Home Assistant instance."""
     hass = MagicMock()
@@ -105,12 +118,29 @@ def hass(tmp_path: Path, monkeypatch) -> Iterator[MagicMock]:
         return func(*args)
 
     hass.async_add_executor_job = AsyncMock(side_effect=run_executor_job)
+    # Core only awaits the import executor on a cold lookup. A plain MagicMock
+    # hides this path when an earlier test already imported the integration.
+    # Concurrent requests also share the future created by Core's import cache.
+    hass.async_add_import_executor_job = asyncio.to_thread
+    hass.loop.create_future = lambda: asyncio.get_running_loop().create_future()
 
-    # Set hass in thread-local storage for cv.template validation
-    cv._hass.hass = hass
-    # Current HA obtains schema context from the event loop before the legacy
-    # thread-local fallback. Unit schemas must use this test's own HA double.
-    monkeypatch.setattr(cv, "_async_get_hass_or_none", lambda: hass, raising=False)
+    # Provide Core only to the fixture's thread. A direct write to the schema
+    # validator's thread-local storage leaks into later tests without hass.
+    from custom_components.extended_openai_conversation_responses import agent_config
+
+    owner = get_ident()
+
+    def on_owner_thread(lookup):
+        # A real worker may have its own validation context. Do not lend it
+        # the loop's Home Assistant instance or the loop's tool cache.
+        return lambda: hass if get_ident() == owner else lookup()
+
+    for module in (agent_config, cv):
+        monkeypatch.setattr(
+            module,
+            "async_get_hass_or_none",
+            on_owner_thread(module.async_get_hass_or_none),
+        )
 
     yield hass
 

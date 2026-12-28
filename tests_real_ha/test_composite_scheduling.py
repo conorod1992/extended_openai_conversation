@@ -456,10 +456,38 @@ async def test_deferred_script_does_not_start_before_its_due_time(
 async def test_legacy_job_keeps_id_time_and_workflow_after_opt_in(
     hass, monkeypatch, freezer
 ):
+    await _legacy_job_after_opt_in(
+        hass, monkeypatch, freezer, _APIS[0], _tool(mode=None), _tool()
+    )
+
+
+@pytest.mark.parametrize("api", _APIS)
+@pytest.mark.parametrize("depth", [1, 3])
+async def test_nested_legacy_job_runs_once_after_deferred_opt_in(
+    hass, monkeypatch, freezer, api, depth
+):
+    """Retain the exact old job and avoid applying new timing to its children."""
+    old_tool = _tool(mode=None)
+    for _ in range(depth):
+        old_tool["function"] = {
+            "type": "composite",
+            "sequence": [old_tool["function"]],
+        }
+    deferred = {
+        **old_tool,
+        "function": {
+            **old_tool["function"],
+            "scheduling": {"mode": "deferred", "targets": "dynamic"},
+        },
+    }
+    await _legacy_job_after_opt_in(hass, monkeypatch, freezer, api, old_tool, deferred)
+
+
+async def _legacy_job_after_opt_in(
+    hass, monkeypatch, freezer, api, old_tool, updated_tool
+):
     freezer.move_to(_AT)
     hass.config.time_zone = "UTC"
-    api = _APIS[0]
-    old_tool = _tool(mode=None)
     agent = await _timed_agent(hass, api, tool=old_tool)
     effects = await _install_timing_lights(hass, _TARGET, _OTHER)
     arguments = _arguments()
@@ -474,7 +502,7 @@ async def test_legacy_job_keeps_id_time_and_workflow_after_opt_in(
     assert record.native_plan is None
     entry_id = agent.entry.entry_id
     data = normalize_agent_config(
-        {**agent.subentry.data, CONF_FUNCTION_TOOLS: [_tool()]}
+        {**agent.subentry.data, CONF_FUNCTION_TOOLS: [updated_tool]}
     )
     hass.config_entries.async_update_subentry(agent.entry, agent.subentry, data=data)
     await hass.async_block_till_done()
@@ -482,8 +510,10 @@ async def test_legacy_job_keeps_id_time_and_workflow_after_opt_in(
     await hass.async_block_till_done()
     assert manager._records == {record.call_id: record}
     assert record.due_at == "2026-12-02T23:00:00+00:00"
+    assert not effects
     await _execute_now(hass, manager, record.call_id, freezer)
     assert effects == [(_TARGET, 60)]
+    assert not manager._records
 
 
 @pytest.mark.parametrize(

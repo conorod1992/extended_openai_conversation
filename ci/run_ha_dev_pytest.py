@@ -14,9 +14,11 @@ import sys
 import tempfile
 
 try:
+    from . import check_ha_dev_environment
     from .ha_dev_snapshot import resolve_ha_dev_sha
     from .install_ha_test_plugin import extract_source
 except ImportError:
+    import check_ha_dev_environment
     from ha_dev_snapshot import resolve_ha_dev_sha
     from install_ha_test_plugin import extract_source
 
@@ -53,6 +55,10 @@ def main() -> int:
     source.add_argument("--core-root", type=Path)
     options, args = parser.parse_known_args()
     if options.core_root:
+        # Installing Core's own pytest package can change more than pytest.
+        # Check the final child environment before a test can report success.
+        if status := check_ha_dev_environment.main(require_native=True):
+            return status
         return run_pytest(options.core_root, args)
     sha = resolve_ha_dev_sha(options.core_sha)
     with ExitStack() as cleanup:

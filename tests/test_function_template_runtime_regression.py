@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from custom_components.extended_openai_conversation_responses.agent_config import (
-    _cached_configured_tools,
+    _configured_tools_cache,
     configured_function_tools_from_data,
 )
 from custom_components.extended_openai_conversation_responses.const import (
@@ -49,7 +49,7 @@ def test_cached_template_bearing_tool_fixtures_remain_hydrated(
     hass, fixture_name: str
 ) -> None:
     """Every real template-bearing tool family stays hydrated across cache hits."""
-    _cached_configured_tools.cache_clear()
+    _configured_tools_cache().cache_clear()
     raw_tools = load_function_tool_yaml(fixture_name)
     data = {CONF_FUNCTION_TOOLS: yaml.safe_dump(raw_tools, sort_keys=False)}
 
@@ -66,14 +66,14 @@ def test_cached_template_bearing_tool_fixtures_remain_hydrated(
     assert first is not second
     assert first[0] is not second[0]
 
-    cache_info = _cached_configured_tools.cache_info()
+    cache_info = _configured_tools_cache().cache_info()
     assert cache_info.misses == 1
     assert cache_info.hits == 1
 
 
 async def test_cached_persisted_template_tool_remains_executable(hass) -> None:
     """Cached runtime copies must not turn a hydrated Template back into a string."""
-    _cached_configured_tools.cache_clear()
+    _configured_tools_cache().cache_clear()
     tool = {
         "spec": {
             "name": "render_value",
@@ -115,6 +115,46 @@ async def test_cached_persisted_template_tool_remains_executable(hass) -> None:
     )
     assert result == "working"
 
-    cache_info = _cached_configured_tools.cache_info()
+    cache_info = _configured_tools_cache().cache_info()
     assert cache_info.misses == 1
     assert cache_info.hits == 1
+
+
+@pytest.mark.parametrize("large", [False, True])
+async def test_same_revision_keeps_each_home_assistant_template_owner(
+    hass, monkeypatch, large
+):
+    """Model two Core environments plus isolated worker validation in one process."""
+    from unittest.mock import MagicMock
+
+    from custom_components.extended_openai_conversation_responses import (
+        agent_config,
+        function_configuration_repair,
+    )
+    from homeassistant.helpers import config_validation as cv
+
+    raw = yaml.safe_dump(load_function_tool_yaml("template_example.yaml"))
+    if large:
+        raw += "# " + "x" * 32768
+    data = {CONF_FUNCTION_TOOLS: raw}
+    assert agent_config.cacheable_authored_config(raw) is not large
+    second = MagicMock(data={})
+    projection = function_configuration_repair.resolved_function_tool_state
+    first = _templates(configured_function_tools_from_data(data))
+    assert first and all(template.hass is hass for template in first)
+    assert _templates(projection(data)[0])[0] is first[0]
+    with monkeypatch.context() as owner:
+        owner.setattr(agent_config, "async_get_hass_or_none", lambda: second)
+        owner.setattr(cv, "_async_get_hass_or_none", lambda: second, raising=False)
+        other = _templates(projection(data)[0])
+        assert len(other) == len(first)
+        assert all(template.hass is second for template in other)
+        assert _templates(configured_function_tools_from_data(data))[0] is other[0]
+        owner.setattr(agent_config, "async_get_hass_or_none", lambda: None)
+        worker = _templates(projection(data)[0])
+        assert worker[0].hass is second
+        assert worker[0] is not other[0]
+        assert _templates(projection(data)[0])[0] is not worker[0]
+    assert _templates(configured_function_tools_from_data(data))[0] is first[0]
+    assert _templates(projection(data)[0])[0] is first[0]
+    assert _configured_tools_cache(large=large).cache_info().misses == 1

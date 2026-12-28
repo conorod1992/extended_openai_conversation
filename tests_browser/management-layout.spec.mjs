@@ -19,8 +19,21 @@ for (const width of [390, 1600]) {
     });
     const heading = panel.getByRole("heading", {name:"Scheduled Actions", level:1});
     const menu = panel.locator(".agent-actions-menu > summary");
-    if (width <= 800) await expect(menu).toBeHidden();
-    else await expect(menu).toBeVisible();
+    // Scheduled Actions belongs to the selected assistant. Wait for the route
+    // before comparing its overflow control with the global Quiet Hours page.
+    await expect(heading).toBeVisible();
+    await expect(menu).toBeVisible();
+    await expect(menu).toHaveAccessibleName("Assistant actions");
+    const mobileScope = panel.locator("[data-mobile-scope]");
+    if (width <= 800) {
+      await expect(mobileScope).toBeVisible();
+      await expect(mobileScope).toContainText("Jarvis");
+      await expect(menu.locator(".mobile-overflow-icon")).toBeVisible();
+      await expect(menu.getByText("Assistant actions", {exact:true})).toBeHidden();
+    } else {
+      await expect(menu.getByText("Assistant actions", {exact:true})).toBeVisible();
+      await expect(menu.locator(".mobile-overflow-icon")).toBeHidden();
+    }
     const originalMenu = await menu.elementHandle();
     const dimensions = await panel.locator("#refresh-scheduled-actions").evaluate(button => {
       const main = button.closest("main").getBoundingClientRect();
@@ -59,6 +72,11 @@ for (const width of [390, 1600]) {
       const resizedGutters = await shellGutters();
       expect(resizedGutters.left).toBeCloseTo(resizedGutters.right);
       expect(resizedGutters.left).toBeCloseTo(initialGutters.left - 7.5);
+    } else {
+      await panel.evaluate(host => host._navigate("capabilities", "quiet-hours"));
+      await expect(panel.getByRole("heading", {name:"Quiet Hours", level:1})).toBeVisible();
+      await expect(mobileScope).toBeHidden();
+      await expect(menu).toBeHidden();
     }
     await expectHarnessClean(page, errors);
   });

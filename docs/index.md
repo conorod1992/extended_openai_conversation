@@ -1,7 +1,7 @@
 # Extended OpenAI Conversation (Responses)
 
-!!! note "Documentation for 7.0.0"
-    Check your installed version in HACS. If you have 6.8.3, use its versioned documentation. [Published releases](https://github.com/conorod1992/extended_openai_conversation/releases) · [6.8.3 README](https://github.com/conorod1992/extended_openai_conversation/blob/6.8.3/README.md)
+!!! note "Check your installed version"
+    Use HACS to check which version you have. If the panel says **Basics** instead of **General**, see the [7.0.2 setup instructions](https://github.com/conorod1992/extended_openai_conversation/blob/7.0.2/docs/getting-started/setup.md). [All releases](https://github.com/conorod1992/extended_openai_conversation/releases)
 
 Bring a more capable AI conversation agent to Home Assistant.
 

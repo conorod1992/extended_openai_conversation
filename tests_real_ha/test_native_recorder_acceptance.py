@@ -31,6 +31,7 @@ from homeassistant.helpers import llm
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
+from tests_stress.test_os_storage_faults import real_store_io  # noqa: F401
 
 _EXPOSED = [{"entity_id": "sensor.recorder_acceptance"}]
 
@@ -55,8 +56,9 @@ async def test_sqlite_function_follows_running_recorder(hass, tmp_path, location
     assert result == [{"name": "states"}]
 
 
+@pytest.mark.usefixtures("real_store_io")
 async def test_energy_filters_real_assist_read_and_guest_boundaries(
-    hass: HomeAssistant, caplog
+    hass: HomeAssistant, caplog, tmp_path
 ):
     """A loaded Energy manager must never publish inaccessible source metadata."""
     from copy import deepcopy
@@ -85,6 +87,8 @@ async def test_energy_filters_real_assist_read_and_guest_boundaries(
     for entity_id in ids:
         hass.states.async_set(entity_id, "42")
         async_expose_entity(hass, conversation.DOMAIN, entity_id, entity_id != ids[2])
+    owner = MockUser(id="energy-owner", is_owner=True)
+    owner.add_to_hass(hass)
     user = MockUser(
         is_owner=False,
         groups=[
@@ -117,17 +121,37 @@ async def test_energy_filters_real_assist_read_and_guest_boundaries(
         ],
         "device_consumption": [{"stat_consumption": entity_id} for entity_id in ids],
     }
+    # Preserve the shape that Core 2026.12 wrote, including the Store envelope.
+    # Run Core's real load and migration, independently of its WebSocket format.
+    path = tmp_path / ".storage" / "energy"
+
+    def seed():
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {"version": 1, "minor_version": 5, "key": "energy", "data": data}
+            ),
+            encoding="utf-8",
+        )
+
+    await hass.async_add_executor_job(seed)
     energy_manager = await energy.async_get_manager(hass)
-    stored = deepcopy(data)
+    assert energy_manager.data
+    await energy_manager._store.async_save(energy_manager.data)
+    stored = json.loads(await hass.async_add_executor_job(path.read_bytes))
+    assert stored["version"] == energy.data.STORAGE_VERSION
+    assert stored["data"] == energy_manager.data
     if energy.data.STORAGE_VERSION == 2:
-        # Use Core's migration from the 2026.12 layout, not the legacy
-        # WebSocket response which still contains both sets of keys.
-        stored = await energy_manager._store._async_migrate_func(1, 5, stored)
-        assert "sources" in stored and "devices" in stored
-        assert "energy_sources" not in stored
-    await energy_manager.async_update(stored)
+        assert "sources" in stored["data"] and "devices" in stored["data"]
+        assert "energy_sources" not in stored["data"]
+    for old, new in (("energy_sources", "sources"), ("device_consumption", "devices")):
+        assert len(stored["data"].get(new, stored["data"].get(old))) == len(ids)
     original = deepcopy(energy_manager.data)
     admitted = [{"entity_id": entity_id} for entity_id in ids]
+    with bind_active_ha_context(Context(user_id=owner.id)):
+        visible = await NativeFunction().get_energy(hass, {}, {}, None, admitted)
+        for key in ("energy_sources", "device_consumption"):
+            assert visible[key] == [data[key][index] for index in (0, 1, 3)]
     # Fixture state creation legitimately appears in HA's own debug log. Only
     # capture the reads below when checking for disclosure by the Energy tool.
     caplog.clear()

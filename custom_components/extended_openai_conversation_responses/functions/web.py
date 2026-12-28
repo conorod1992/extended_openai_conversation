@@ -475,6 +475,12 @@ async def _private_rest_update(
     }
     # HA moved from _auth to separate basic/digest fields. Preserve its
     # case-insensitive explicit Authorization precedence on newer releases.
+    if not hasattr(data, "_auth") and not (
+        hasattr(data, "_basic_auth") and hasattr(data, "_digest_auth")
+    ):
+        raise HomeAssistantError(
+            "Unsupported Home Assistant REST authentication layout"
+        )
     basic_auth = getattr(data, "_basic_auth", None)
     digest_auth = getattr(data, "_digest_auth", None)
     legacy_auth = getattr(data, "_auth", None)
@@ -484,10 +490,15 @@ async def _private_rest_update(
         kwargs["headers"] = auth_headers
     elif digest_auth is not None:
         kwargs["middlewares"] = (digest_auth,)
-    elif isinstance(legacy_auth, aiohttp.BasicAuth):
-        kwargs["auth"] = legacy_auth
     elif legacy_auth is not None:
-        kwargs["middlewares"] = (legacy_auth,)
+        # Current Core supplies an encoded header. Only older RestData needs
+        # aiohttp's deprecated class, which may no longer be present.
+        if isinstance(legacy_auth, getattr(aiohttp, "BasicAuth", ())):
+            kwargs["auth"] = legacy_auth
+        elif isinstance(legacy_auth, getattr(aiohttp, "DigestAuthMiddleware", ())):
+            kwargs["middlewares"] = (legacy_auth,)
+        else:
+            raise HomeAssistantError("Unsupported Home Assistant REST authentication")
     if data._request_data:
         kwargs["data"] = data._request_data
     session = data._session
@@ -496,7 +507,7 @@ async def _private_rest_update(
     # Match the operation HA will dispatch, rather than the model arguments that
     # produced it. Only the digest enters the continuation-recovery ledger.
     headers = CIMultiDict(kwargs.get("headers") or {})
-    if isinstance(kwargs.get("auth"), aiohttp.BasicAuth):
+    if "auth" in kwargs:
         headers["Authorization"] = kwargs["auth"].encode()
     normalized_headers: dict[str, list[str]] = {}
     for name, value in headers.items():

@@ -507,6 +507,118 @@ async def test_sparse_saved_order_preserves_the_winner():
         rule("later", "hello", order=20), rule("first", "hello", order=10)
     )
     assert rules.match("hello").rule["id"] == "first"
+    assert [(item["id"], item["order"]) for item in rules.snapshot()["rules"]] == [
+        ("first", 0),
+        ("later", 1),
+    ]
+    fallback = rules.match("hello", excluded_ids=frozenset({"first"}))
+    assert fallback is not None and fallback.rule["id"] == "later"
+    assert rules.match("hello", excluded_ids=frozenset({"first", "later"})) is None
+
+
+async def test_retained_invalid_trigger_does_not_hide_the_next_valid_match():
+    rules = await manager(
+        rule("symbol", "!!!"),
+        rule("slots", ["find {place}", "find {name}"], "sentence_pattern", order=1),
+        rule("valid", "find home", order=2),
+    )
+    issues = rules.snapshot()["diagnostics"]
+    assert set(issues) == {"symbol", "slots"}
+    assert "trigger" in issues["symbol"]
+    assert "slots" in issues["slots"]
+    assert rules.match("find home").rule["id"] == "valid"
+
+
+async def test_sentence_patterns_share_the_limit_without_skipping_later_text(
+    monkeypatch,
+):
+    from custom_components.extended_openai_conversation_responses import (
+        request_rules as rr,
+    )
+    from custom_components.extended_openai_conversation_responses.request_rule_patterns import (
+        compile_sentence_pattern,
+    )
+
+    phrases = ("open north window", "open south window", "open east window")
+    limit = sum(compile_sentence_pattern(s).state_count for s in phrases[:2])
+    monkeypatch.setattr(rr, "MAX_AGENT_PATTERN_STATES", limit)
+    rules = await manager(
+        *(
+            rule(f"item-{index}", phrase, "sentence_pattern", order=index)
+            for index, phrase in enumerate(phrases)
+        ),
+        rule("later", phrases[2], order=3),
+    )
+    assert rules.match(phrases[1]).rule["id"] == "item-1"
+    assert rules.match(phrases[2]).rule["id"] == "later"
+    issues = rules.snapshot()["diagnostics"]
+    assert set(issues) == {"item-2"}
+    assert str(limit) in issues["item-2"]
+
+
+async def test_exhausted_sentence_search_cannot_match_a_later_unrelated_action(
+    monkeypatch,
+):
+    from custom_components.extended_openai_conversation_responses import (
+        request_rules as rr,
+    )
+    from custom_components.extended_openai_conversation_responses.request_rule_patterns import (
+        MatchBudget,
+        SentenceMatchLimitError,
+        compile_sentence_pattern,
+    )
+
+    text = "open kitchen window now"
+    first = "open {room} window"
+    cost = MatchBudget()
+    assert compile_sentence_pattern(first).match(text, cost) is None
+    rules = await manager(
+        rule("one", first, "sentence_pattern"),
+        rule("two", "open {place} window", "sentence_pattern", order=1),
+        rule("fallback", text, order=2),
+    )
+    monkeypatch.setattr(rr, "MatchBudget", lambda: MatchBudget(maximum=cost.used))
+    with pytest.raises(SentenceMatchLimitError, match="work limit"):
+        rules.match(text)
+    assert rules.match(text, excluded_ids=frozenset({"one"})).rule["id"] == "fallback"
+
+
+async def test_valid_capture_and_template_stay_eligible_after_compilation(hass):
+    from custom_components.extended_openai_conversation_responses.request_rules import (
+        MATCH_REPAIR,
+    )
+
+    first = rule("first", "activate {room}", "sentence_pattern")
+    first["action"]["actions"] = [
+        {"scene": "{{ request.slots.room }}"},
+        {"delay": {"seconds": "{{ 2 }}"}},
+    ]
+    rules = await manager(first, rule("fallback", "activate kitchen", order=1))
+    match = rules.match("activate kitchen")
+    assert match.rule["id"] == "first"
+    assert match.slots == {"room": "kitchen"}
+    assert MATCH_REPAIR not in match.rule
+    assert not rules.snapshot().get("diagnostics")
+    hass.services.async_call.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["retired", "missing_capture"])
+async def test_a_rule_needing_repair_keeps_priority_over_lower_actions(reason):
+    from custom_components.extended_openai_conversation_responses.request_rules import (
+        MATCH_REPAIR,
+    )
+
+    first = rule("first", "activate {room}", "sentence_pattern")
+    if reason == "retired":
+        first["continue_matching"] = True
+    else:
+        first["action"]["actions"] = [{"scene": "{{ request.slots.missing }}"}]
+    rules = await manager(first, rule("fallback", "activate kitchen", order=1))
+    match = rules.match("activate kitchen")
+    assert match.rule["id"] == "first"
+    assert match.rule[MATCH_REPAIR]
+    assert rules.snapshot()["diagnostics"]["first"]
+    assert MATCH_REPAIR not in rules.snapshot()["rules"][0]
 
 
 async def test_inactive_legacy_pattern_does_not_hide_later_valid_rule():

@@ -144,8 +144,14 @@ def is_integration_owned_read_only_tool(tool: Mapping[str, Any]) -> bool:
     if not isinstance(function, Mapping):
         return False
     function_type = function.get("type", "")
+    if not isinstance(function_type, str):
+        return False
     if function_type == "native":
-        return function.get("name") in _READ_ONLY_NATIVE_IMPLEMENTATIONS
+        name = function.get("name")
+        return isinstance(name, str) and name in _READ_ONLY_NATIVE_IMPLEMENTATIONS
     operations = _RUNTIME_FUNCTION_TOOLS.get(function_type, {})
-    definition = operations.get(function.get("operation"))
+    operation = function.get("operation")
+    if not isinstance(operation, str):
+        return False
+    definition = operations.get(operation)
     return definition is not None and definition.read_only

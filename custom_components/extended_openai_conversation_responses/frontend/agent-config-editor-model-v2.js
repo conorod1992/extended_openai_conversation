@@ -48,6 +48,7 @@ function modelPresentationState(panel) {
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
       else queueMicrotask(flush);
     };
+    state.schedule = schedule;
     root.addEventListener("focusout", (event) => {
       // activeElement can be null until native focusin runs. Rendering in a
       // focusout microtask would remove the next Tab target or clicked button.
@@ -67,7 +68,7 @@ function modelPresentationState(panel) {
 
 function deferModelRender(panel, isCurrent) {
   const state = modelPresentationState(panel);
-  if (!state) return;
+  if (!state) return false;
   const draft = panel._draft, user = panel.hass?.user?.id;
   const entry = panel._selectedAgent?.()?.entry_id, agent = panel._agentId;
   const view = panel._viewKey?.(), visit = panel._loadToken;
@@ -75,6 +76,10 @@ function deferModelRender(panel, isCurrent) {
     && panel._draft === draft && panel.hass?.user?.id === user
     && panel._agentId === agent && panel._selectedAgent?.()?.entry_id === entry
     && panel._viewKey?.() === view && panel._loadToken === visit};
+  // An immediate validation can finish between change and focusout. There
+  // may be no focused element yet and no later focusout to schedule a flush.
+  state.schedule();
+  return true;
 }
 
 async function ensureCatalogData(panel) {
@@ -94,7 +99,10 @@ async function ensureCatalogData(panel) {
     refreshModelPresentation(panel);
     // Keep active controls intact, then publish the remaining derived fields
     // after focus actually leaves editing instead of leaving them stale.
-    if (protectedModelFocus(panel.shadowRoot)) { deferModelRender(panel, current); return; }
+    if (protectedModelFocus(panel.shadowRoot) || panel.shadowRoot?.__eocModelPresentation?.pointerActive) {
+      deferModelRender(panel, current);
+      return;
+    }
     if (searchTarget) panel._configRestoreFocus = `#${CSS.escape(searchTarget)}`;
     panel._render();
   } catch (err) {
@@ -335,10 +343,11 @@ export async function changeConfigurationModel(panel, control, {preserveReasonin
       capabilities:validation.model_capabilities,
     };
     refreshModelPresentation(panel);
-    // A model change finishes after blur. Do not replace the next control or
-    // move focus back while the user is already editing another field.
+    // Native change can run during Tab or a button press, before the next
+    // field receives focus. Keep that key or pointer action on its original DOM.
     const focused = panel.shadowRoot?.activeElement;
-    if (focused && focused !== control) { deferModelRender(panel, current); return; }
+    if ((focused !== control || panel.shadowRoot?.__eocModelPresentation?.pointerActive)
+        && deferModelRender(panel, current)) return;
     if (focused === control) panel._configRestoreFocus = `[data-config="${field}"]`;
     panel._render();
   } catch (err) {

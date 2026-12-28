@@ -1,5 +1,10 @@
 import {routePath} from "./frontend-navigation.js";
 
+// Keep the real save controls in the form footer. These buttons only move focus.
+export function mobileReviews() {
+  return ["page", "config"].map(kind => `<div class="mobile-review"><span id="pending-${kind}" role="status"></span><button hidden class="secondary" type="button" aria-describedby="pending-${kind}" data-review="${kind}">Review changes</button></div>`).join("");
+}
+
 export function globalManagementView(panel) {
   return ["guide", "capabilities/quiet-hours"].includes(panel._viewKey?.()) && !panel._eocRemovedAssistant;
 }
@@ -65,6 +70,12 @@ export function bindMobileShell(panel, selectAssistant) {
   root.addEventListener("click", event => {
     const target = event.target;
     dismissOutside(target);
+    const review = target.closest?.("[data-review]");
+    if (review && !review.hidden) {
+      const bar = root.getElementById("save-" + review.dataset.review)?.closest(".save-bar");
+      bar?.querySelector(".dirty-state")?.focus({preventScroll:true});
+      bar?.scrollIntoView({block:"center"});
+    }
     if (target.closest?.(".ha-sidebar-fallback")) {
       target.dispatchEvent(new CustomEvent("hass-toggle-menu", {bubbles:true, composed:true}));
     }

@@ -70,7 +70,7 @@ assert.match(renderRequestRules({...grouped,_ruleGroupFilter:"group:lighting",_q
 assert.match(html, /Move to top/);
 assert.match(html, /Move to bottom/);
 assert.match(html, /<h2 id="rules-title">Rules \(2\)<\/h2>/);
-assert.match(html, /Group: <select id="rule-group-filter" aria-label="Group filter"><option value="all" >All<\/option><option value="ungrouped" >Ungrouped<\/option>/);
+assert.match(html, /<bdi>Group:<\/bdi> <select id="rule-group-filter" aria-label="Group filter"><option value="all" >All<\/option><option value="ungrouped" >Ungrouped<\/option>/);
 assert.doesNotMatch(html, /<option[^>]*>\+ Create group<\/option>/);
 assert.match(html, /id="rule-groups-manage">Manage groups/);
 assert.match(html, /<dialog id="rule-groups-dialog"/);

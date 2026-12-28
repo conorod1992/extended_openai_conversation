@@ -5,12 +5,15 @@ run ends and a later wake-word or Assist request begins. It is different from
 **Listen for a follow-up**, which only controls whether Home Assistant keeps listening
 immediately after an answer.
 
-- **Home Assistant default** uses the caller-supplied or returned conversation ID,
-  with separate history for an existing unowned parent log (see below).
-- **Per device** lets the same Assist satellite/device resume recent context.
+Under **Assistant → Conversation**, set **Remember recent conversation**.
+
+- Choose **Use Home Assistant sessions** to follow the conversation ID supplied
+  by the caller or returned by Home Assistant. An existing unowned parent log
+  keeps separate history (see below).
+- **Remember by voice device** lets the same Assist satellite/device resume recent context.
   Device context is isolated by resolved privacy owner: changing the authenticated
   user or device mapping cannot resume another owner's history or session settings.
-- **Per user** lets requests resolved to the same Home Assistant user resume across
+- **Remember by user across devices** lets requests resolved to the same Home Assistant user resume across
   devices. This uses the integration's existing authenticated-user and voice-device
   mappings; it does not perform speaker recognition. If a personal user cannot be
   resolved, continuity falls back to that device, or to a new/Home Assistant-default
@@ -41,8 +44,8 @@ the current owned log or the configured continuity cache.
 
 ## Inactivity and lifecycle
 
-The conversation timeout is an inactivity timeout and every successful turn resets
-it. For per-device and per-user continuity, successful local responses also keep
+For voice device or user continuity, **Resume recent context for** sets the
+inactivity timeout. Each successful turn resets it. For per-device and per-user continuity, successful local responses also keep
 the conversation's selected Persistent Memory bundle active. Context remains
 subject to the normal threshold, truncation, summarization, and
 token limits. Local intents and Request Rules that answer without a model keep
@@ -52,9 +55,10 @@ Rule state are intentionally kept in memory rather than persisted. A Home Assist
 restart therefore starts a fresh live conversation even if the configured inactivity
 timeout had not expired.
 
-The assistant also has a built-in **start fresh conversation** operation for an
-explicit request to start over. The current answer is allowed to finish first, then
-the integration discards the active model context, the conversation's automatically
+You can ask the assistant to start over when its reset tool is available.
+A [read-only assistant](read-only-assistant.md) cannot run that tool.
+After a successful reset request, the current answer finishes first. The
+integration then discards the active model context, the conversation's automatically
 selected memory bundle, loaded Function Groups, and Request Rule conversation
 overrides. The next turn starts fresh. If another request has already claimed the
 same managed continuity session, ending that live context is deferred until the newer

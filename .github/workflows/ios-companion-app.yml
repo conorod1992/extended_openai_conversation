@@ -394,22 +394,8 @@ jobs:
           import os
           from pathlib import Path
 
-          ready = json.loads(
-              (Path(os.environ["RUNNER_TEMP"]) / "companion-ready.json").read_text()
-          )
-          stored = json.loads(
-              (Path(os.environ["RUNNER_TEMP"]) / "companion-ha/.storage/core.config_entries").read_text()
-          )
-          entry = next(
-              item
-              for item in stored["data"]["entries"]
-              if item["entry_id"] == ready["entry_id"]
-          )
-          assert any(
-              item["title"] == "Companion app iOS saved title"
-              for item in entry["subentries"]
-          ), entry
-
+          from ci.companion_evidence import verify_saved_assistant
+          verify_saved_assistant(Path(os.environ["RUNNER_TEMP"]), "Companion app iOS saved title")
           Path("ios-companion-evidence/certification.json").write_text(
               json.dumps(
                   {
@@ -423,6 +409,10 @@ jobs:
                       "onboarding": True,
                       "management_edit_save": True,
                       "background_resume": True,
+                      "cold_relaunch": True,
+                      "saved_assistant_verified": True,
+                      "assistant_switch": True,
+                      "sibling_unchanged": True,
                       "native_companion_webview": True,
                   },
                   indent=2,
@@ -477,7 +467,7 @@ jobs:
 
       # Housekeeping must never prevent the real journey or evidence upload.
       - name: Retain two reusable native build variants
-        if: always() && steps.ios-native-publish.outcome == 'success'
+        if: always() && github.ref_name == github.event.repository.default_branch && steps.ios-native-publish.outcome == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

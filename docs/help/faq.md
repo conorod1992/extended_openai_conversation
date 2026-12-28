@@ -6,7 +6,7 @@ Expose the entity to Assist in Home Assistant and confirm that the relevant user
 
 ## Why did a Function Tool not run?
 
-In **Extended OpenAI → Capabilities → Functions**, check that the individual Function Tool is enabled and that its Function Group is enabled. A **Load when needed** group is initially represented by a compact catalogue entry; the model must load it before calling one of its functions. Inspect [Request debugging](../features/request-debugging.md) for the effective tool set and errors.
+In **Extended OpenAI → Capabilities → Function Tools**, check that the individual Function Tool is enabled and that its Function Group is enabled. A **Load when needed** group is initially represented by a compact catalogue entry; the model must load it before calling one of its functions. Inspect [Request debugging](../features/request-debugging.md) for the effective tool set and errors.
 
 For service calls, use valid Home Assistant action names and target entities that are exposed and authorized. Test the underlying action in Home Assistant first, then use a small Function Tool wrapper. See [Function Tools](../functions/index.md).
 

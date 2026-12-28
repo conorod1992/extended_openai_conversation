@@ -1,14 +1,14 @@
 import {same, clone, saveBarMarkup} from "./unsaved-state.js";
-import {reconcileSavedConfiguration} from "./configuration-save-dom.js";
+import {reconcileSavedConfiguration, refreshConfigurationSaveBar} from "./configuration-save-dom.js";
 import {isConfigurationSnapshot, isConfigurationRevisionConflict} from "./configuration-response.js";
 import {requireMutationAcknowledgement, captureConfigurationDraftOwner, captureConfigurationOwner, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement, reconcileConfigurationAcknowledgement, discardConfigurationDraft, recoverCommittedRetention, USAGE_RETENTION_FIELDS, markConfigurationSaveRecovery, uncertainConfigurationSave} from "./configuration-acknowledgement.js";
-import {permissionChangeText} from "./shortcut-settings.js";
+import {permissionChangeText, sharesConnection} from "./shortcut-settings.js";
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {SETTING_LOOKUP} from "./management-setting-lookup.js";
 import {focusManagementSetting} from "./frontend-navigation.js";
 import {captureVoiceMappingDraft, knownVoiceMappingDeviceKey, voiceMappingDraftDirty, voiceMappingDraftError} from "./voice-mapping-draft.js";
 import {broadensPersonalVoiceAccess, unavailableVoiceUser} from "./voice-identity-policy.js";
-import {configKeyForControl, configurationControlValue, isOptionalSamplingKey, isTimeoutKey, validTimeout} from "./configuration-controls.js";
+import {configKeyForControl, configurationControlValue, isTimeoutKey, numericError} from "./configuration-controls.js";
 import {pendingRetentionFields} from "./management-state-safety.js";
 import {resumeSecondaryReads} from "./management-secondary-reads.js";
 import {updateAgentPicker} from "./management-renderer.js";
@@ -16,21 +16,119 @@ import {assistantScopeLabel, restoreConfirmationFocus} from "./management-confir
 import {reconcileOverviewAssistant, resumeOverviewDetails} from "./overview-page.js";
 import {acknowledgeGuestConfigurationRevision} from "./management-page-drafts.js";
 
+const savedReceipt = "Changes saved";
+
 function fieldErrorKey(key) {
   return key === "title" ? "__title" : key;
 }
 
 const baseErrorKey = key => fieldErrorKey(key.split(/\[|\./)[0]);
 
+function syncConfigurationAccess(panel, selected, owner, recovery) {
+  const unknown = recovery?.fields?.includes("read_only");
+  const notice = panel.shadowRoot.querySelector("[data-read-only]");
+  if (notice) notice.hidden = Boolean(unknown || !selected?.read_only);
+  const access = panel.shadowRoot.getElementById("read-only-status");
+  if (!access || !owner) return;
+  const saved = panel._configData?.config?.read_only;
+  const text = unknown ? "Saved access is unconfirmed. Select Refresh settings before relying on this switch."
+    : panel._eocConfigurationSubmission?.fields?.includes("read_only") ? "Save pending…"
+    : saved === panel._draft.read_only ? ""
+    : saved ? "Last confirmed on. Save to turn it off." : "Last confirmed off. Save to turn it on.";
+  if (access.textContent !== text) access.textContent = text;
+}
+
+function syncRecoveryControls(panel, save, refreshing, recovery) {
+  const check = Boolean(refreshing || recovery);
+  const label = refreshing ? "Refreshing…" : check ? "Refresh settings" : save.dataset.label;
+  if (save.textContent !== label) save.textContent = label;
+  save.toggleAttribute("data-refresh", check);
+  if (refreshing) save.disabled = true;
+  const discard = panel.shadowRoot.getElementById("revert-config");
+  if (discard) {
+    discard.hidden = check && !panel._configDirty;
+    discard.disabled = Boolean(refreshing || panel._busy);
+  }
+  const bar = save.closest(".save-bar");
+  const heading = bar?.querySelector("#dirty-state");
+  if (heading) {
+    const title = check ? "Check saved settings" : "Unsaved changes";
+    if (heading.textContent !== title) heading.textContent = title;
+  }
+  const help = bar?.querySelector("small.help");
+  if (help && check) {
+    help.dataset.original ??= help.textContent;
+    const text = (recovery?.fields?.includes("read_only") ? "Saved access is unconfirmed. " : "")
+      + "Refresh checks saved settings without resending changes."
+      + (panel._configDirty ? " Discard only clears the draft." : "");
+    if (help.textContent !== text) help.textContent = text;
+  } else if (help?.dataset.original) {
+    help.textContent = help.dataset.original;
+    delete help.dataset.original;
+  }
+}
+
+function syncReviewControls(panel) {
+  // The dirty event can precede insertion or removal of the local save bar.
+  if (panel._eocReviewQueued) return;
+  panel._eocReviewQueued = true;
+  queueMicrotask(() => {
+    panel._eocReviewQueued = false;
+    const root = panel.shadowRoot;
+    const config = root?.getElementById?.("pending-config");
+    if (!config) return;
+    const active = panel._data?.is_admin && !panel._eocPresentationBlocked && !panel._eocRemovedAssistant
+      && panel._canAccessView?.(panel._page, panel._subsection) !== false;
+    const scope = panel._unsavedState?.scopes.get(panel._viewKey());
+    const page = active && root.getElementById("save-page") && scope?.isCurrent();
+    const selected = panel._selectedAgent();
+    const owner = active && panel._draft && panel._draftAgentId === panel._agentId && selected;
+    const recovery = selected && uncertainConfigurationSave(panel);
+    const refreshing = owner && panel._eocRecoveryRead && configurationSubmissionIsCurrent(panel, panel._eocRecoveryRead);
+    const check = refreshing || recovery;
+    // A reversion can remove the inline footer while saving. Its recovery
+    // obligation survives even when the new draft matches the old baseline.
+    // Conversely, a fresh read can settle the last edit without changing the
+    // route markup. Update just the controls so focus stays in the form.
+    if (owner && !panel._busy && !panel._configurationSaving
+        && root.querySelector("main #save-bar-anchor,main #memory-settings-save-anchor")) {
+      refreshConfigurationSaveBar(panel, check);
+    }
+    const save = root.getElementById("save-config");
+    const agent = save && owner;
+    syncConfigurationAccess(panel, selected, owner, recovery);
+    if (agent && !panel._configurationSaving) {
+      syncRecoveryControls(panel, save, refreshing, recovery);
+    }
+    const update = (node, text, label) => {
+      const button = node.nextElementSibling;
+      if (node.textContent !== text) node.textContent = text;
+      if (button.hidden !== !text) button.hidden = !text;
+      if (button.textContent !== label) button.textContent = label;
+    };
+    const count = panel._eocDirtyConfigKeys?.size;
+    const changes = count ? count + " unsaved setting" + (count === 1 ? "" : "s") : "Unsaved changes";
+    const status = panel._configurationSaving ? "Saving…" : refreshing ? "Refreshing…" : check ? "Check saved settings" : changes;
+    update(config, agent ? status + " · " + agent.title : "",
+      page ? "Review assistant" : "Review changes");
+    const title = page && (root.querySelector("main h1")?.textContent || "Page settings");
+    update(root.getElementById("pending-page"), page ? (scope.pending ? "Saving…" : "Unsaved changes") + " · " + title : "",
+      page && agent ? "Review " + title : "Review changes");
+  });
+}
+
 export function syncSharedConfigurationBar(panel) {
   const root = panel.shadowRoot;
   const host = root?.querySelector?.("#eoc-shared-configuration-bar");
   if (!host) return;
+  syncReviewControls(panel);
   const main = root.querySelector("main");
-  const visible = Boolean((panel._configDirty || panel._configurationSaving)
+  const recovery = panel._draft && uncertainConfigurationSave(panel);
+  const visible = Boolean((panel._configDirty || panel._configurationSaving || recovery)
     && panel._data?.is_admin && panel._draftAgentId === panel._agentId
+    && panel._canAccessView?.(panel._page, panel._subsection) !== false
     && panel._draft && panel._configData?.config && panel._selectedAgent()
-    && !panel._eocPresentationBlocked && !main?.querySelector("#save-config,#save-bar-anchor,#memory-settings-save-anchor"));
+    && !panel._eocPresentationBlocked && !panel._eocRemovedAssistant && !main?.querySelector("#save-config,#save-bar-anchor,#memory-settings-save-anchor"));
   host.hidden = !visible;
   if (!visible) {
     if (host.firstChild) host.replaceChildren();
@@ -43,7 +141,8 @@ export function syncSharedConfigurationBar(panel) {
   const save = host.querySelector("#save-config");
   save.disabled = pending || panel._busy;
   const title = host.querySelector("#assistant-dirty-state");
-  const heading = `Unsaved assistant settings · ${assistantScopeLabel(panel._selectedAgent())}`;
+  const description = recovery ? "Check saved settings" : "Unsaved assistant settings";
+  const heading = `${description} · ${assistantScopeLabel(panel._selectedAgent())}`;
   if (title.textContent !== heading) title.textContent = heading;
   const label = pending ? "Saving…" : save.dataset.label;
   if (save.textContent !== label) save.textContent = label;
@@ -81,6 +180,11 @@ export function refreshConfigurationErrors(panel) {
       node.id ||= `config-${key}-description-${index}`;
       descriptions.add(node.id);
       if (node.matches(".field-error") && node.textContent) {
+        if (control.dataset.type === "number" && !node.hasAttribute("data-eoc-configuration-error")
+            && !numericError(key, panel._draft?.[key])) {
+          node.textContent = "";
+          return;
+        }
         control.setAttribute("aria-invalid", "true");
         control.dataset.eocServerError = "";
       }
@@ -146,8 +250,13 @@ async function runFrontendMutation(panel, control, label, operation) {
 
 async function saveConfiguration(panel, button) {
   if (!panel._draft || !panel._selectedAgent?.() || panel._configurationSaving || panel._data?.is_admin === false) return;
-  if (uncertainConfigurationSave(panel)) {
+  if (panel._eocRecoveryRead && configurationSubmissionIsCurrent(panel, panel._eocRecoveryRead)) return;
+  // Another panel may already have satisfied the read. A button presented as
+  // Refresh must still only read, even when that shared obligation disappears.
+  if (uncertainConfigurationSave(panel) || button?.hasAttribute?.("data-refresh")) {
     const owner = captureConfigurationOwner(panel);
+    panel._eocRecoveryRead = owner;
+    syncReviewControls(panel);
     try {
       await panel._loadConfigDraft({preserveResult:true, full:true});
       if (configurationSubmissionIsCurrent(panel, owner) && !uncertainConfigurationSave(panel)) {
@@ -156,25 +265,45 @@ async function saveConfiguration(panel, button) {
       }
     } catch (error) {
       if (configurationSubmissionIsCurrent(panel, owner)) panel._toast(`Refresh configuration before saving again: ${error.message || String(error)}`, true);
+    } finally {
+      if (panel._eocRecoveryRead === owner) {
+        panel._eocRecoveryRead = null;
+        if (configurationSubmissionIsCurrent(panel, owner)) {
+          const current = panel.shadowRoot.querySelector("#save-config");
+          if (current) current.disabled = Boolean(panel._busy);
+          syncSharedConfigurationBar(panel);
+        }
+      }
     }
     return;
   }
   const shared = Boolean(button?.closest?.("#eoc-shared-configuration-bar"));
+  // Check edited values even after leaving their route. Untouched legacy
+  // values stay in the server's repair path until the user edits them.
+  const invalid = {};
+  for (const key of panel._eocDirtyConfigKeys || []) {
+    const message = numericError(key, panel._draft[key]);
+    if (message) invalid[key] = message;
+  }
   for (const control of panel.shadowRoot?.querySelectorAll?.('input[data-type=number]') || []) {
     if (control.disabled) continue;
-    const {value} = control;
-    const key = configKeyForControl(control), timeout = isTimeoutKey(key);
     if (control.validity?.badInput) {
       control.reportValidity();
       return;
     }
-    if (timeout
-      ? (value || panel._draft[key] != null) && !validTimeout(configurationControlValue(control))
-      : !value && !isOptionalSamplingKey(key) && panel._eocDirtyConfigKeys?.has(key)) {
-      showErrors(panel, {[key]: value ? "Use 1 to 1440 minutes." : "Enter a number."});
-      focusManagementSetting(control);
-      return;
+    const key = configKeyForControl(control);
+    if (isTimeoutKey(key) && (control.value || panel._draft[key] != null)) {
+      const message = numericError(key, configurationControlValue(control));
+      if (message) invalid[key] = message;
     }
+  }
+  const fields = Object.keys(invalid);
+  if (fields.length) {
+    showErrors(panel, invalid);
+    const target = panel.shadowRoot.getElementById("config-" + fields[0]);
+    if (fields.length === 1 && target && !target.disabled && !target.hidden) focusManagementSetting(target);
+    else panel.shadowRoot.querySelector("#configuration-errors")?.focus();
+    return;
   }
   const mappingError = voiceMappingDraftError(panel);
   if (mappingError && panel._draft.voice_scope_policy === "device_mapping"
@@ -281,8 +410,16 @@ async function saveConfiguration(panel, button) {
         "Save Voice Identity changes", assistant,
       ))) return;
     }
-    const permissions = permissionChangeText(submission.baseline, {...submission.baseline, ...changed});
-    if (permissions && !confirmed(await panel._confirm("Expand assistant access?", permissions, "Save permissions", assistant))) return;
+    const sharedConnection = changed.read_only === true && sharesConnection(panel, assistant);
+    const proposed = {...submission.baseline, ...changed};
+    const permissions = permissionChangeText(submission.baseline, proposed, sharedConnection);
+    if (permissions) {
+      const readOnly = changed.read_only;
+      const title = readOnly === true ? "Turn on read-only?" : readOnly === false ? "Turn off read-only?"
+        : submission.baseline.read_only ? "Save permissions for later?" : "Expand assistant access?";
+      const action = readOnly === true ? "Save and turn on read-only" : readOnly === false ? "Save and turn off read-only" : "Save permissions";
+      if (!confirmed(await panel._confirm(title, permissions, action, assistant, {danger:!proposed.read_only}))) return;
+    }
     const result = await panel._call("configuration", "save", {
       config: changed,
       ...(dirty.has("__title") ? {title: submittedTitle} : {}),
@@ -298,13 +435,15 @@ async function saveConfiguration(panel, button) {
       return;
     }
 
-    requireMutationAcknowledgement(result?.valid === true && isConfigurationSnapshot(result, "full", {
+    requireMutationAcknowledgement(result?.valid === true
+      && (!Object.hasOwn(changed, "read_only") || result.config?.read_only === changed.read_only)
+      && isConfigurationSnapshot(result, "full", {
       baseline: submission.baseline, submitted: submission.fields, recovery: true,
     }), "saving configuration");
     panel._eocConfigurationConflictFields = null;
     panel._eocPendingRetention = null;
     await completeConfigurationAcknowledgement(panel, result, submission, {
-      message:mappingError ? "Changes saved. The unfinished Voice assignment remains a draft." : "Changes saved",
+      message:mappingError ? "Changes saved. The unfinished Voice assignment remains a draft." : savedReceipt,
       refresh:() => {
         acknowledgeGuestConfigurationRevision(panel, submission, result.revision);
         showErrors(panel, result.errors || {});
@@ -326,7 +465,7 @@ async function saveConfiguration(panel, button) {
   } catch (err) {
     if (isConfigurationRevisionConflict(err)) {
       markConfigurationSaveRecovery(panel, submission, false, {config: submission.baseline, title: submission.baselineTitle});
-      if (configurationSubmissionIsCurrent(panel, submission)) panel._toast("The saved configuration changed. Select Save again to load the latest settings for review.", true);
+      if (configurationSubmissionIsCurrent(panel, submission)) panel._toast("The saved configuration changed. Select Refresh settings to review the latest values.", true);
       return;
     }
     const retention = submission.fields.filter(key => USAGE_RETENTION_FIELDS.includes(key));
@@ -337,9 +476,9 @@ async function saveConfiguration(panel, button) {
     }
     if (configurationSubmissionIsCurrent(panel, submission)) {
       const accessUnknown = !committed && err.mutationOutcome === "uncertain"
-        && submission.fields.some(key => key === "camera_inspection" || key.startsWith("shortcut_"));
+        && submission.fields.some(key => key === "read_only" || key === "camera_inspection" || key.startsWith("shortcut_"));
       panel._toast(accessUnknown
-        ? `Save unconfirmed for ${assistantScopeLabel(assistant)}. Select Save again to refresh current settings without resending. Recheck access after Home Assistant restarts.`
+        ? `Save unconfirmed for ${assistantScopeLabel(assistant)}. Select Refresh settings to check current access without resending. Recheck access after Home Assistant restarts.`
         : committed ? err.message : `Unable to save configuration: ${err.message || String(err)}`, true);
     }
   } finally {
@@ -364,6 +503,15 @@ export function bindSingleRequestSave(panel) {
   const root = panel.shadowRoot;
   if (root.__eocSingleRequestSaveBound) return;
   root.__eocSingleRequestSaveBound = true;
+  // A receipt for the previous submission can otherwise obscure the next
+  // Save button or look like confirmation of a new edit. Keep errors visible.
+  root.addEventListener("input", () => {
+    const receipt = root.getElementById?.("toast");
+    if (receipt?.textContent === savedReceipt && !receipt.classList.contains("toast-error")) {
+      receipt.className = "toast";
+      receipt.textContent = "";
+    }
+  });
   root.addEventListener("eoc-config-dirty-changed", () => {
     syncSharedConfigurationBar(panel);
     refreshConfigurationErrors(panel);
@@ -402,6 +550,7 @@ export function bindSingleRequestSave(panel) {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (button.disabled || panel._configurationSaving) return;
+    const refresh = button.hasAttribute?.("data-refresh");
     const inputs = root.__eocConfigurationInputs;
     const control = inputs?.pendingCapabilityControl;
     if (inputs) inputs.pendingCapabilityControl = null;
@@ -410,6 +559,7 @@ export function bindSingleRequestSave(panel) {
     if (control?.isConnected && root.contains(control)) {
       inputs.capabilityChanged?.(control);
       button = root.querySelector("#save-config") || button;
+      if (refresh) button.setAttribute("data-refresh", "");
     }
     const scope = panel._unsavedState?.scopes.get("configuration");
     void (scope ? scope.save() : saveConfiguration(panel, button));

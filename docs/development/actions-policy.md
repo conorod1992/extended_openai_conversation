@@ -1,6 +1,6 @@
 # GitHub Actions execution policy
 
-PR checks always creates the **PR validation** aggregate check. A reviewed path
+The PR workflow creates the **PR validation** aggregate check. A reviewed path
 policy in `ci/pr_workflows.json` selects reusable workflows; the aggregate requires
 all selected workflows to succeed and all excluded workflows to be skipped.
 Missing, failed, cancelled, or unexpected dependencies fail the check. Changes
@@ -47,43 +47,33 @@ suites no longer repeat on every merge into `develop`.
 
 ## Cadence
 
-| Coverage | Routine cadence | Full Validation |
+| Coverage | Routine checks | Full Validation |
 | --- | --- | --- |
-| Enhanced feature campaigns and long-lifetime soak | Sundays at 03:15 UTC; functions runs at heavy intensity only | Full heavy coverage |
-| Frontend latency | Nightly | Full |
-| Latest released version upgrade | Nightly and relevant PRs | Full |
-| Historical upgrade epochs | Weekly | All six epochs |
-| Targeted HA stable and dev compatibility, including Real HA acceptance | Daily and relevant PRs | Full |
-| Native HA browser | Stable/dev Chromium nightly; full matrix weekly | Full |
-| Static cross-browser suite | Relevant PRs and weekly | Full |
-| Mutation, native architecture, resource constraints | Weekly | Full |
-| Recovery, IPv6, frontend/backend skew, HA upgrade, HACS lifecycle | Weekly and relevant PRs | Full |
-| Android Companion | Narrowly relevant PRs and weekly | Full |
-| iOS Companion | Weekly and manual (GitHub), manual only (Avrea) | Independent |
-| Generator proofs | Weekly and relevant PRs | Once |
-| Official HA Container | amd64 daily; both architectures weekly | Both |
+| Enhanced feature campaigns | Sundays at 03:15 UTC | Heavy release selection |
+| Long-lifetime and large installations | Weekly and manual | Separate |
+| Frontend latency, mutation and race amplification | Weekly and manual | Separate |
+| Latest released version upgrade | Nightly and relevant PRs | Always |
+| Historical upgrade versions | Weekly | When selected by the migration policy |
+| Real HA acceptance | Daily and relevant PRs | Always, with focused or full upcoming coverage |
+| Native HA browser | Stable and dev Chromium daily, wider matrix weekly | Chromium on minimum, stable and dev, with conditional cross-engine handoff |
+| Static cross-browser, recovery, IPv6, architecture, VM, resource constraints and version skew | Weekly and relevant PRs | Conditional |
+| HA version upgrade and HACS lifecycle | Weekly and relevant PRs | Always |
+| Android Companion | Relevant PRs and weekly | Conditional |
+| iOS Companion | Weekly and manual on GitHub, manual on Avrea | Separate |
+| Generator proofs | Weekly and relevant PRs | Separate |
+| SDK versions | Daily with a wider Sunday matrix | Minimum and maximum, plus intermediate versions when selected |
+| Official HA Container | amd64 daily, both architectures weekly | Both architectures |
 
-Lint, typing, and unit coverage remain enabled. Python management dependencies
-continue to select genuine HA frontend acceptance; mocked browser coverage uses
-frontend and harness changes. Stable CI image builds track actual image inputs.
-The stable public-journey PR matrix no longer duplicates the stable acceptance
-job, and HA dev remains a scheduled compatibility signal.
+Python management changes can select native HA frontend acceptance. Frontend
+and harness changes can also select the fixture-backed browser suite.
+Stable CI image builds track the image inputs. The Real HA public-journey
+matrix on backend PRs runs the two minimum-HA shards. Scheduled and manual
+runs add stable and dev. The dedicated stable acceptance job remains separate.
 
-Full Validation defaults to `quick` for iteration. Explicit `full` mode retains
-all release-candidate coverage. Quick mode skips Enhanced long-lifetime,
-generator proofs and the final release certification that requires their
-evidence. Enhanced also offers `all-except-long-lifetime` independently.
-See [Full validation](full-validation.md) for selection and reproduction commands.
-Target individual workflows for specialist troubleshooting. Its coordinator still
-waits on a runner; replacing that coordinator with asynchronous completion is a
-separate change. Measure runner minutes and late detections after the switch to
-weekly Enhanced.
+## Validation modes
 
-## Avoiding repeated execution
-
-Full Validation defaults to quick mode. Full release candidates explicitly retain
-long-lifetime and generator-proof coverage. GitHub-hosted iOS acceptance runs
-weekly, with a separate manual Avrea workflow. Generator proofs run weekly
-and for changed inputs. The
-completion listener collects results without an idle polling runner. See
-[Full validation](full-validation.md) for ownership, recovery and evidence rules.
+The **quick** default and **full** both select checks from the changes since
+the latest release. Full mode adds programme certification. The coordinator
+waits for the selected children. The completion listener remains available
+for older asynchronous runs. See [Full validation](full-validation.md) for
+selection rules, additional campaigns and recovery steps.

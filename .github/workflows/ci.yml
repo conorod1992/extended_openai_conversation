@@ -435,6 +435,10 @@ jobs:
             tests_real_ha/test_satellite_repeat.py \
             tests_real_ha/test_management_typed_yaml.py \
             tests_real_ha/test_memory_intent_provider_wire.py \
+            tests_real_ha/test_memory_explanation.py \
+            tests_real_ha/test_read_only_assistant.py \
+            tests_real_ha/test_community_recipes.py \
+            tests_real_ha/test_request_rule_handoff_receipts.py \
             tests_real_ha/test_model_catalog.py \
             tests_real_ha/test_native_action_plan.py \
             tests_real_ha/test_native_yaml_management_acceptance.py \
@@ -476,6 +480,17 @@ jobs:
             tests_real_ha/test_persisted_startup_migration.py \
             tests_real_ha/test_broadcast_registry_targets.py \
             tests_real_ha/test_provider_wire_e2e.py \
+            tests_real_ha/test_fixture_store_isolation.py::test_immediate_eoai_saves_reach_disk \
+            tests_real_ha/test_fixture_store_isolation.py::test_failed_edit_never_piggybacks_on_unrelated_save \
+            tests_real_ha/test_fixture_store_isolation.py::test_checkpoint_cannot_hide_the_result_of_an_explicit_save \
+            tests_real_ha/test_quiet_hours_acceptance.py::test_active_limit_change_respects_the_same_manual_volume \
+            tests_real_ha/test_native_automation_acceptance.py::test_native_add_automation_validates_reloads_and_triggers_once \
+            tests_real_ha/test_native_automation_acceptance.py::test_failed_native_automation_reload_restores_original_bytes \
+            tests_real_ha/test_native_automation_acceptance.py::test_native_editor_preserves_legacy_keys_and_initially_disabled_state \
+            tests_real_ha/test_compatible_setup.py \
+            tests_real_ha/test_native_measurements.py \
+            tests_real_ha/test_historical_state_compatibility.py \
+            tests_real_ha/test_native_recorder_acceptance.py::test_energy_filters_real_assist_read_and_guest_boundaries \
             tests_real_ha/test_scheduled_action_authorization_races.py \
             tests_real_ha/test_startup_provider_outage.py \
             tests_real_ha/test_config_flow.py \
@@ -492,6 +507,7 @@ jobs:
             tests_stress/test_os_storage_faults.py::test_usage_explicit_deletion_requires_real_durable_write \
             -n 4 \
             --dist=loadscope \
+            -p ci.pytest_ha_compatibility \
             -q \
             --asyncio-mode=auto \
             --timeout=30 \
@@ -542,6 +558,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/entity_context_cache.py \
             custom_components/extended_openai_conversation_responses/exceptions.py \
             custom_components/extended_openai_conversation_responses/execution_arguments.py \
+            custom_components/extended_openai_conversation_responses/effect_summary.py \
             custom_components/extended_openai_conversation_responses/execution_outcomes.py \
             custom_components/extended_openai_conversation_responses/exposed_attributes.py \
             custom_components/extended_openai_conversation_responses/feature_status.py \
@@ -571,6 +588,8 @@ jobs:
             custom_components/extended_openai_conversation_responses/ha_actions.py \
             custom_components/extended_openai_conversation_responses/ha_chat_session_compat.py \
             custom_components/extended_openai_conversation_responses/ha_llm_tools.py \
+            custom_components/extended_openai_conversation_responses/ha_mcp_compat.py \
+            custom_components/extended_openai_conversation_responses/memory_explanation.py \
             custom_components/extended_openai_conversation_responses/ha_permissions.py \
             custom_components/extended_openai_conversation_responses/ha_service_compat.py \
             custom_components/extended_openai_conversation_responses/ha_tool_result_compat.py \
@@ -595,6 +614,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/management_result_limits.py \
             custom_components/extended_openai_conversation_responses/management_setup_health.py \
             custom_components/extended_openai_conversation_responses/memory_tool_arguments.py \
+            custom_components/extended_openai_conversation_responses/model_bench.py \
             custom_components/extended_openai_conversation_responses/model_capabilities.py \
             custom_components/extended_openai_conversation_responses/model_catalog.py \
             custom_components/extended_openai_conversation_responses/model_lifecycle.py \
@@ -620,11 +640,14 @@ jobs:
             custom_components/extended_openai_conversation_responses/provider_credentials.py \
             custom_components/extended_openai_conversation_responses/provider_loop.py \
             custom_components/extended_openai_conversation_responses/provider_output_budget.py \
+            custom_components/extended_openai_conversation_responses/provider_setup.py \
             custom_components/extended_openai_conversation_responses/provider_transport_logging.py \
             custom_components/extended_openai_conversation_responses/public_errors.py \
             custom_components/extended_openai_conversation_responses/quiet_hours.py \
+            custom_components/extended_openai_conversation_responses/read_only.py \
             custom_components/extended_openai_conversation_responses/record_timestamps.py \
             custom_components/extended_openai_conversation_responses/recorder_budget.py \
+            custom_components/extended_openai_conversation_responses/statistics_report.py \
             custom_components/extended_openai_conversation_responses/regex_execution.py \
             custom_components/extended_openai_conversation_responses/request.py \
             custom_components/extended_openai_conversation_responses/request_context.py \
@@ -664,6 +687,7 @@ jobs:
             custom_components/extended_openai_conversation_responses/storage_repairs.py \
             custom_components/extended_openai_conversation_responses/strict_json.py \
             custom_components/extended_openai_conversation_responses/strict_store.py \
+            custom_components/extended_openai_conversation_responses/support_report.py \
             custom_components/extended_openai_conversation_responses/template.py \
             custom_components/extended_openai_conversation_responses/template_diagnostics.py \
             custom_components/extended_openai_conversation_responses/temporary_memory.py \
@@ -671,6 +695,15 @@ jobs:
             custom_components/extended_openai_conversation_responses/transfer_staging.py \
             custom_components/extended_openai_conversation_responses/voice_identity_runtime.py \
             custom_components/extended_openai_conversation_responses/yaml_serialization.py
+
+      - name: Record stable HA interfaces and warning origins
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ha-ci-stable
+          path: ha-compatibility.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload HTML coverage report
         if: always()
@@ -765,6 +798,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:/workspace" \
             -w /workspace \
             -e PYTHONPATH=/workspace \
+            -e GITHUB_SHA \
             "$HA_DEV_IMAGE" \
             bash ci/run_prebuilt_ha_dev.sh compat
 
@@ -777,19 +811,9 @@ jobs:
           cache: pip
           cache-dependency-path: requirements_test.txt
 
-      - name: Install live fallback dependencies
+      - name: Upgrade pip for live fallback
         if: steps.dev-image.outputs.available != 'true'
-        run: |
-          python -m pip install --upgrade pip
-          pip install \
-            "openai==${{ needs.prepare.outputs.openai-version }}" \
-            "hassil==${{ needs.prepare.outputs.hassil-version }}" \
-            "home-assistant-intents==${{ needs.prepare.outputs.home-assistant-intents-version }}" \
-            "xmltodict==${{ needs.prepare.outputs.xmltodict-version }}" \
-            "beautifulsoup4==${{ needs.prepare.outputs.beautifulsoup4-version }}" \
-            "lxml==${{ needs.prepare.outputs.lxml-version }}"
-          grep -v '^pytest-homeassistant-custom-component' requirements_test.txt > "${RUNNER_TEMP}/requirements_test_ha_dev.txt"
-          pip install -r "${RUNNER_TEMP}/requirements_test_ha_dev.txt"
+        run: python -m pip install --upgrade pip
 
       - name: Cache Home Assistant dev wheel for fallback
         if: steps.dev-image.outputs.available != 'true'
@@ -811,30 +835,9 @@ jobs:
         if: steps.dev-image.outputs.available != 'true'
         run: pip install "${RUNNER_TEMP}"/ha-dev-wheel/homeassistant-*.whl
 
-      - name: Install HA integration dependencies for fallback
+      - name: Resolve development Core dependencies and check the base environment
         if: steps.dev-image.outputs.available != 'true'
-        run: >-
-          python ci/install_ha_dependencies.py
-          --manifest custom_components/extended_openai_conversation_responses/manifest.json
-
-      - name: Install AI Task media dependencies for fallback
-        if: steps.dev-image.outputs.available != 'true'
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          import subprocess
-          import sys
-          import homeassistant
-
-          components = Path(next(iter(homeassistant.__path__))) / "components"
-          requirements = set()
-          for domain in ("camera", "stream"):
-              manifest = json.loads((components / domain / "manifest.json").read_text())
-              requirements.update(manifest.get("requirements", []))
-          if requirements:
-              subprocess.check_call([sys.executable, "-m", "pip", "install", *sorted(requirements)])
-          PY
+        run: bash ci/reconcile_ha_dev_environment.sh
 
       - name: Verify live fallback environment
         if: steps.dev-image.outputs.available != 'true'
@@ -848,3 +851,12 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: bash ci/run_ha_dev_compat_tests.sh
+
+      - name: Record development HA interfaces and warning origins
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ha-ci-dev
+          path: ha-compatibility.json
+          if-no-files-found: error
+          retention-days: 14

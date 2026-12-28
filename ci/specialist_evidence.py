@@ -34,7 +34,13 @@ REQUIRED_SOURCES = {
         "test_duplicate_conversation_titles_across_parents_keep_identity",
         "test_duplicate_ai_task_titles_across_parents_route_by_entity_identity",
         "test_deleted_parent_recreated_with_same_names_gets_fresh_generation",
-        "test_original_and_fork_run_side_by_side_without_cross_domain_ownership",
+        *(
+            "test_original_and_fork_run_side_by_side_without_cross_domain_ownership"
+            f"[{release}-{first}-first-remove-{removed}]"
+            for release in ("2.0.2", "2.0.3")
+            for first in ("upstream", "fork")
+            for removed in ("upstream", "fork")
+        ),
     ),
 }
 
@@ -122,8 +128,9 @@ def collect_specialist(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workflow", choices=REQUIRED_SOURCES, required=True)
-    parser.add_argument("--report", type=Path)
-    parser.add_argument("--haos-proof", type=Path)
+    evidence = parser.add_mutually_exclusive_group(required=True)
+    evidence.add_argument("--report", type=Path, action="append")
+    evidence.add_argument("--haos-proof", type=Path)
     args = parser.parse_args()
     if (
         subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -147,7 +154,7 @@ def main() -> None:
         ):
             raise ValueError("HA OS execution proof is incomplete")
     else:
-        cases = execution_cases(args.report)
+        cases = [case for report in args.report for case in execution_cases(report)]
     item = {
         "candidate_sha": os.environ["CANDIDATE_SHA"],
         "workflow": args.workflow,

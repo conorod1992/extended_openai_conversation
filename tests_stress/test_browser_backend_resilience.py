@@ -18,6 +18,8 @@ from homeassistant.components.websocket_api.const import DATA_CONNECTIONS
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from tests_real_ha.test_browser_backend_acceptance import (
+    _browser_connection,
+    _lazy_browser_client,
     _run_playwright,
     _start_ws_bridge,
     real_ha_shell as real_ha_shell,
@@ -477,20 +479,25 @@ async def test_browser_reconnect_and_permission_changes_against_real_ha_ws(
 ) -> None:
     entry = _entry("Nightly browser transport acceptance")
     await _setup_entry(hass, entry)
-    owner_client = await _admin_client(hass, hass_ws_client)
+    owner_client = _lazy_browser_client(hass, hass_ws_client)
     restricted = MockUser(
         id="nightly-browser-restricted",
         name="Nightly browser restricted",
         is_owner=False,
     )
     restricted.add_to_hass(hass)
-    refresh = await hass.auth.async_create_refresh_token(restricted, CLIENT_ID)
-    token = hass.auth.async_create_access_token(refresh)
-    restricted_client = await hass_ws_client(hass, token)
+
+    async def connect_restricted():
+        refresh = await hass.auth.async_create_refresh_token(restricted, CLIENT_ID)
+        token = hass.auth.async_create_access_token(refresh)
+        return await hass_ws_client(hass, token)
+
+    restricted_client = _browser_connection(hass, connect_restricted)
     runner, backend_url = await _start_ws_bridge(
         owner_client, restricted_client=restricted_client
     )
     try:
+        assert owner_client.client is restricted_client.client is None
         await _run_playwright(
             repo_root=Path(__file__).resolve().parent.parent,
             spec="tests_browser/real-ha-network-resilience.stress.mjs",
@@ -503,6 +510,9 @@ async def test_browser_reconnect_and_permission_changes_against_real_ha_ws(
             },
             failure_label="Nightly browser/real-HA WebSocket resilience failed",
         )
+        assert owner_client.client is not None
+        assert restricted_client.client is not None
+        assert owner_client.client is not restricted_client.client
         record(
             stress_trace,
             "browser_real_ha_transport",
@@ -639,7 +649,7 @@ async def test_published_frontend_assets_against_new_real_ha_backend(
     assert (old_frontend / "management-panel.js").exists()
     entry = _entry("Nightly published frontend upgrade acceptance")
     await _setup_entry(hass, entry)
-    owner_client = await _admin_client(hass, hass_ws_client)
+    owner_client = _lazy_browser_client(hass, hass_ws_client)
     runner, backend_url = await _start_ws_bridge(owner_client)
     try:
         await _run_playwright(
