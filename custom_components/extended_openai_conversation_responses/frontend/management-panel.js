@@ -1,3 +1,4 @@
+import {codePointLength} from "./character-count.js";
 import {syncOverviewBroadcastDestination} from "./overview-destination.js";
 import {MANAGEMENT_THEME} from "./management-theme.js";
 import {setProseDirection} from "./prose-direction.js";
@@ -64,17 +65,6 @@ const KNOWLEDGE_DESCRIPTION_LIMIT = 500;
 // Python includes the four information separators in its Unicode whitespace.
 const KNOWLEDGE_SPACE = /[\p{White_Space}\x1c-\x1f]+/u;
 const KNOWLEDGE_SPACE_RUNS = new RegExp(KNOWLEDGE_SPACE, "gu");
-
-function knowledgeCharacterCount(value) {
-  let length = value.length;
-  for (let index = 0; index < value.length; index++) {
-    if (value.codePointAt(index) > 0xFFFF) {
-      length--;
-      index++;
-    }
-  }
-  return length;
-}
 
 function normalizedKnowledgeContent(value) {
   const normalized = value.replace(/\r\n?/g, "\n").replace(/[ \t]+/g, (spaces, offset, text) => {
@@ -3006,7 +2996,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       ["Description", normalizedKnowledgeLine(values.description), KNOWLEDGE_DESCRIPTION_LIMIT],
       ["Content", normalizedKnowledgeContent(values.content), KNOWLEDGE_LIMIT],
     ]) {
-      if (knowledgeCharacterCount(value) > limit) {
+      if (codePointLength(value) > limit) {
         this._setDialogError("knowledge", `${label} must be at most ${formatUsageNumber(limit)} characters.`);
         return;
       }
@@ -3427,7 +3417,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
 
   _updateKnowledgeCounter() {
     const value = this.shadowRoot.querySelector("#knowledge-content")?.value || "";
-    const length = knowledgeCharacterCount(normalizedKnowledgeContent(value));
+    const length = codePointLength(normalizedKnowledgeContent(value));
     this.shadowRoot.querySelector("#knowledge-counter").textContent = `${formatUsageNumber(length)} / ${formatUsageNumber(KNOWLEDGE_LIMIT)} characters`;
   }
 

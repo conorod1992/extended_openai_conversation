@@ -147,7 +147,10 @@ test("Overview Manage actions focus their destination", async ({page}) => {
 test("prompt counter agrees before and after the editor is rebuilt", async ({page}) => {
   const panel = await open(page, "assistant/prompt-context");
   const count = panel.locator("#prompt-count");
-  for (const [value, label] of [["", "0 characters"], ["xx", "2 characters"], ["x", "1 character"]]) {
+  for (const [value, label] of [
+    ["", "0 characters"], ["xx", "2 characters"], ["x", "1 character"],
+    ["x\u{1F4A1}", "2 characters"], ["\u{20BB7}", "1 character"],
+  ]) {
     await panel.locator("#prompt-editor").fill(value);
     await expect(count).toHaveText(label);
   }
@@ -156,7 +159,10 @@ test("prompt counter agrees before and after the editor is rebuilt", async ({pag
   await panel.locator('.subsection-nav [data-subsection="basics"]').click();
   await expect(panel.locator("#config-__title")).toBeVisible();
   await panel.locator('.subsection-nav [data-subsection="prompt-context"]').click();
+  await expect(panel.locator("#prompt-editor")).toHaveValue("\u{20BB7}");
   await expect(count).toHaveText("1 character");
+  await panel.locator("#settings-search").fill("system prompt");
+  await expect(panel.locator('.settings-result[data-target="prompt-editor"] .settings-current')).toHaveText("Current: 1 character");
 });
 
 test("empty, failed and mobile catalogues leave no desktop picker placeholder", async ({page}) => {

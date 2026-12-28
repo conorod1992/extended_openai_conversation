@@ -121,7 +121,7 @@ assert.deepEqual(settingCurrentState(searchSettings("custom speech replacements"
 assert.deepEqual(settingCurrentState(searchSettings("skills")[0], currentPanel), {label:"Current",value:"2 skills"});
 assert.deepEqual(settingCurrentState(searchSettings("long-term memory")[0], currentPanel), {label:"Current",value:"On request (Manual)"});
 assert.deepEqual(settingCurrentState(searchSettings("current date/time format")[0], currentPanel), {label:"Current",value:"Default"});
-for (const [prompt, expected] of [["", "0 characters"], ["x", "1 character"], ["xy", "2 characters"]]) {
+for (const [prompt, expected] of [["", "0 characters"], ["x", "1 character"], ["xy", "2 characters"], ["\u{20BB7}", "1 character"], ["a\u{1F4A1}", "2 characters"], ["e\u0301", "2 characters"]]) {
   const snapshot = {...configData, config:{...configData.config, prompt}};
   assert.equal(settingCurrentState(searchSettings("system prompt")[0], currentPanel, snapshot).value, expected);
 }
