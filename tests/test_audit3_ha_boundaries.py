@@ -141,6 +141,13 @@ async def test_migration_review_targets_static_aliases_and_server_identity(monke
     assert issues["shared_assistant_shared"]["items"] == "Hall, automation.notify"
     assert issues["reselect_mcp_shared"]["items"] == "Kitchen / lights"
     assert "private" not in repr(issues)
+    second = {**ref, "tool_name": "curtains"}
+    child.data["functions"] = yaml.safe_dump([{"function": ref}, {"function": second}])
+    await mr.async_review_references(hass, entry)
+    assert issues["reselect_mcp_shared"]["items"] == "Kitchen / curtains, Kitchen / lights"
+    child.data["functions"] = yaml.safe_dump([{"function": second}])
+    await mr.async_review_references(hass, entry)
+    assert issues["reselect_mcp_shared"]["items"] == "Kitchen / curtains"
     cyclic = {}
     cyclic["alias"] = cyclic
     assert not mr._references(cyclic, "shared")
