@@ -2,7 +2,7 @@
   "schema_version": 1,
   "purpose": "Reviewed source-level tripwire for interactive frontend markup. Runtime reachability is exercised by tests_browser/control-reachability.spec.mjs.",
   "interactive_marker_pattern": "<(?:button|input|select|textarea|summary|a)\\\\b|<ha-selector\\\\b|role=[\\\"'](?:button|switch|checkbox|link|tab)[\\\"']",
-  "expected_total_markers": 510,
+  "expected_total_markers": 495,
   "route_groups": {
     "Assistant and navigation": ["overview", "guide", "assistant"],
     "Capabilities": ["capabilities"],
@@ -36,13 +36,13 @@
     }
   ],
   "files": {
-    "agent-config-editor-base.js": 54,
+    "agent-config-editor-base.js": 41,
     "agent-config-help-content.js": 1,
     "agent-config-help.js": 2,
     "agent-config-sections-capabilities.js": 3,
     "agent-config-sections-media.js": 14,
     "agent-config-sections-primary.js": 6,
-    "agent-config-tools-base.js": 36,
+    "agent-config-tools-base.js": 34,
     "assistant-actions-menu.js": 5,
     "assistant-import-dialog.js": 6,
     "backup-transfer-shell.js": 5,

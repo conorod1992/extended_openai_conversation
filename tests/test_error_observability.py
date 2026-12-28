@@ -270,6 +270,7 @@ async def test_scraper_identifies_extraction_without_url_or_content(
         assert scraper._extract_value(soup, {"select": "a"}) == SECRET
     assert "page_lookup extraction=2: attribute=href" in caplog.text
     assert "extraction=4: index=3 unavailable; matches=1" in caplog.text
+    assert caplog.text.count("in Capabilities > Function Tools") == 2
     assert SECRET not in caplog.text
 
 
@@ -396,7 +397,7 @@ def test_invalid_yaml_quarantine_does_not_log_private_configuration(caplog) -> N
         )
         == []
     )
-    assert "Functions to repair" in caplog.text
+    assert "Capabilities > Function Tools to repair" in caplog.text
     assert "field=functions" in caplog.text
     assert SECRET not in caplog.text
 

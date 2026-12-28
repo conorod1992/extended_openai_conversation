@@ -230,7 +230,9 @@ async def test_grouped_custom_name_blocks_generated_shortcut_even_when_hidden(
         {"section": "configuration", "action": "request_preview",
          "entry_id": agent.entry.entry_id, "subentry_id": agent.subentry.subentry_id},
     )
-    assert any("Rename it in Functions" in note for note in preview["notes"])
+    assert any(
+        "Rename it in Capabilities > Function Tools" in note for note in preview["notes"]
+    )
     assert not wire.requests
     assert _speech(await _say(hass, agent, "Hello")) == "Hello."
     assert SHORTCUT_TOOL_NAME not in [

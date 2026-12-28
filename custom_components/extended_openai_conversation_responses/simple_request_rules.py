@@ -77,7 +77,7 @@ def shortcut_unavailable_reason(
     if _shortcut_name_taken(catalogue):
         return (
             f"A configured function already uses {SHORTCUT_TOOL_NAME}. "
-            "Rename it in Functions to enable Request Rule creation."
+            "Rename it in Capabilities > Function Tools to enable Request Rule creation."
         )
     user = (
         cached_ha_user(hass, context.user_id) if context and context.user_id else None

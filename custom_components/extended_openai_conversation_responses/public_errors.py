@@ -163,7 +163,7 @@ class CrossOriginRedirectBlocked(HomeAssistantError):
 
     def __init__(self) -> None:
         super().__init__(
-            "Remote request redirected to a different origin. Use the final URL in Functions."
+            "Remote request redirected to a different origin. Use the final URL in Capabilities > Function Tools."
         )
 
 
@@ -172,7 +172,7 @@ class InvalidScrapeSelector(HomeAssistantError):
 
     def __init__(self) -> None:
         super().__init__(
-            "Invalid Scrape CSS selector. Check the selector in Functions."
+            "Invalid Scrape CSS selector. Check the selector in Capabilities > Function Tools."
         )
 
 

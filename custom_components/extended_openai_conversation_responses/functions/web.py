@@ -902,7 +902,7 @@ class ScrapeFunction(Function):
         except IndexError:
             _LOGGER.warning(
                 "Scraper Function Tool %s extraction=%d: index=%s unavailable; matches=%d. "
-                "Review this extraction's selector and index in Functions",
+                "Review this extraction's selector and index in Capabilities > Function Tools",
                 current_function_tool_name(),
                 extraction_index,
                 index,
@@ -912,7 +912,7 @@ class ScrapeFunction(Function):
         except KeyError:
             _LOGGER.warning(
                 "Scraper Function Tool %s extraction=%d: attribute=%s missing at index=%s; matches=%d. "
-                "Review this extraction's attribute and selector in Functions",
+                "Review this extraction's attribute and selector in Capabilities > Function Tools",
                 current_function_tool_name(),
                 extraction_index,
                 attr,
