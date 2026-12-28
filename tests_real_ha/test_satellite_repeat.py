@@ -43,6 +43,44 @@ async def _ask(hass, agent, satellite_id, text="Repeat that.", **kwargs):
     )
 
 
+@pytest.mark.parametrize(
+    "boundary", ["_async_process_with_continuity", "_async_process_claimed"]
+)
+async def test_reassigned_satellite_cannot_replay_replacement_answer(
+    hass, monkeypatch, boundary
+):
+    agent = await _agent(hass)
+    registry = er.async_get(hass)
+    source = _satellite(hass, "kitchen")
+    parked = "assist_satellite.parked"
+    wire = _install_wire(monkeypatch, agent, [_chat_sse_text("Private reply.")])
+    try:
+        assert _speech(await _ask(hass, agent, source, "Hello")) == "Private reply."
+        registry.async_update_entity(source, new_entity_id=parked)
+        other = _satellite(hass, "bedroom")
+        registry.async_update_entity(other, new_entity_id=source)
+        original = getattr(agent, boundary)
+
+        async def resume(*args, **kwargs):
+            registry.async_update_entity(source, new_entity_id=other)
+            registry.async_update_entity(parked, new_entity_id=source)
+            return await original(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            if boundary == "_async_process_with_continuity":
+                patch.setattr(
+                    agent, "_async_process_claimed",
+                    lambda *a, **kw: pytest.fail("admitted a reassigned satellite"),
+                )
+            patch.setattr(agent, boundary, resume)
+            result = await _ask(hass, agent, source)
+            assert result.response.error_code is not None, _speech(result)
+        assert _speech(await _ask(hass, agent, source)) == "Private reply."
+        assert len(wire.requests) == 1
+    finally:
+        assert await hass.config_entries.async_unload(agent.entry.entry_id)
+
+
 async def test_repeat_final_speech_and_expiry(hass, monkeypatch):
     agent = await _agent(
         hass,

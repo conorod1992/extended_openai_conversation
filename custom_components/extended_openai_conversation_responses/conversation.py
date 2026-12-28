@@ -306,7 +306,11 @@ from .request_diagnostics import (
     record_tool_assembly,
     record_tool_execution,
 )
-from .request_origin import bind_request_satellite
+from .request_origin import (
+    bind_request_satellite,
+    get_request_satellite,
+    request_satellite_changed,
+)
 from .request_rules import (
     REQUEST_RULES_UNAVAILABLE,
     RequestRuleRuntime,
@@ -1055,6 +1059,10 @@ class ExtendedOpenAIAgentEntity(
         self, user_input: ConversationInput
     ) -> ConversationResult:
         """Resolve the request policy/scope and release any claimed continuity turn."""
+        if get_request_satellite() and (
+            failure := self._changed_origin_result(user_input)
+        ):
+            return failure
         cache_token = _PROMPT_CACHE_CONTEXT.set(None)
         # Nested Assist/direct calls inherit ContextVars. The initial Guest
         # policy must resolve against this invocation's catalogue, before the
@@ -1164,6 +1172,23 @@ class ExtendedOpenAIAgentEntity(
             _ACTIVE_FUNCTION_CONFIG.reset(function_config_token)
             _PROMPT_CACHE_CONTEXT.reset(cache_token)
 
+    def _changed_origin_result(
+        self, user_input: ConversationInput
+    ) -> ConversationResult | None:
+        """Keep an unsigned request from adopting another satellite's data."""
+        if user_input.context.user_id is not None or not request_satellite_changed(
+            self.hass
+        ):
+            return None
+        response = intent.IntentResponse(language=user_input.language)
+        response.async_set_error(
+            intent.IntentResponseErrorCode.UNKNOWN,
+            "The Assist satellite changed during this request. Please try again.",
+        )
+        return ConversationResult(
+            response=response, conversation_id=user_input.conversation_id
+        )
+
     def _agent_not_ready_result(
         self, user_input: ConversationInput
     ) -> ConversationResult:
@@ -1192,6 +1217,11 @@ class ExtendedOpenAIAgentEntity(
         """Process a request after continuity ownership has been claimed."""
         continuity = self._continuity
         assert continuity is not None
+        # Continuity admission can wait after the voice owner was resolved.
+        if get_request_satellite() and (
+            failure := self._changed_origin_result(user_input)
+        ):
+            return failure
         # Direct process callers can set satellite_id themselves. Their turns
         # must neither consume nor replace a room's conversation answer.
         replies = self._satellite_replies

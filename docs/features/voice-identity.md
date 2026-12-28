@@ -37,6 +37,8 @@ Management asks for confirmation before saving a change that lets affected voice
 
 ## New, renamed, or replaced satellites
 
+If the satellite registration changes while a voice request without a signed-in user is waiting, Extended OpenAI checks it before selecting saved data and again before using the conversation. If the registration no longer matches, the assistant asks you to try again.
+
 After changing voice hardware or Home Assistant device registrations, review **Voice device assignments** and the **Unassigned-device fallback**. A saved assignment can stop matching its source and send requests through the fallback.
 
 When Home Assistant links a legacy Assist satellite assignment to a device, **Convert to device assignment** lets you explicitly save it under the device ID. If both assignments exist, the device assignment takes precedence. Review both assignments together before removing it, since the satellite assignment may otherwise become active.
