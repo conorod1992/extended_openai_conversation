@@ -876,7 +876,18 @@ async def test_reconfigure_requires_current_dependants_at_commit(hass, concurren
 @pytest.mark.asyncio
 async def test_opt_in_isolation_probes_and_saves_only_after_consent(hass):
     entry = _shared_connection(hass)
-    with patch(f"{CONFIG_FLOW_MODULE}.get_authenticated_client", AsyncMock()) as probe, patch.object(hass.config_entries, "async_schedule_reload"):
+    with (
+        patch(f"{CONFIG_FLOW_MODULE}.get_authenticated_client", AsyncMock()) as probe,
+        patch.object(hass.config_entries, "async_schedule_reload"),
+    ):
+        review = await _review(hass, entry, base_url="https://old.example/v1")
+        probe.assert_not_awaited()
+        retained = await _confirm(hass, review, confirm=True)
+        assert retained["reason"] == "provider_updated"
+        assert "connection_headers_only" not in probe.await_args.kwargs
+        assert "connection_headers_only" not in entry.data
+
+        probe.reset_mock()
         review = await _review(hass, entry, base_url="https://old.example/v1")
         probe.assert_not_awaited()
         result = await _confirm(hass, review, confirm=True, connection_headers_only=True)
