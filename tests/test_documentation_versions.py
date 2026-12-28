@@ -119,3 +119,17 @@ def test_bad_render_does_not_pass_for_a_complete_site(
         ValueError, match="preview path" if collision else "Missing documentation"
     ):
         versions.build("7.0.2", checkout, tmp_path / "site")
+
+
+def test_stable_release_refresh_is_separate_from_validation():
+    workflow = yaml.safe_load((versions.ROOT / ".github/workflows/docs.yml").read_text())
+    events = workflow[True]
+    assert events["release"]["types"] == ["published"]
+    assert events["workflow_dispatch"]["inputs"]["publish_guides"]["default"] is False
+    build = workflow["jobs"]["build"]
+    assert "refs/heads/develop" in build["steps"][0]["with"]["ref"]
+    identify = next(step for step in build["steps"] if step.get("id") == "published")
+    assert "!github.event.release.prerelease" in identify["if"]
+    assert "inputs.publish_guides == true" in identify["if"]
+    assert "releases/latest" in identify["run"]
+    assert workflow["jobs"]["deploy"]["if"] == "needs.build.outputs.tag != ''"

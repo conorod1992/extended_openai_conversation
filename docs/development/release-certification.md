@@ -229,3 +229,34 @@ configuration, HA state, action sequence, and user-visible failure first;
 strip private data from the fixture; verify the test fails on the buggy behavior;
 then fix production code and retain the test. Prefer a realistic public journey
 over a narrowly mocked unit case when feasible.
+
+## Publish and verify the two guides
+
+Announce the [provider action migration](../services.md) during the preview
+period. Allow automation owners to test replacement credentials on their
+current version. For intentional key reuse, pause the automation before
+upgrading, add the approved origin after installing the update and test
+before re-enabling it. Older versions do not recognize the approval field.
+Do not publish while affected installations are relying on silent reuse.
+
+Before tagging, check that the tag matches the packaged manifest, include upgrade
+and backup instructions, and test that important settings survive a restart.
+Keep the documentation workflow on the default branch and the preview on
+`develop`. Configure the GitHub Pages environment to permit the intended
+release tags and `develop`.
+
+1. After publishing a stable release, open **Actions → Documentation**.
+   Confirm that the run resolves the intended GitHub latest release. It uses
+   the tagged pages and navigation at the root and builds the development
+   preview from `develop`. Prereleases do not replace the stable guide.
+2. If the event did not start a build, publication was blocked, or a release
+   changed during the build, select **Run workflow**, choose **develop** and
+   enable **Refresh both public guides**. Leave it off for a test build.
+   This also covers releases made by automation that cannot trigger a new run.
+3. Check that the deployment succeeded. Open the Pages URL in the run summary.
+   Verify the release number, follow **Open the development preview**, check
+   the preview label and follow the link back to the release. Repeat on a
+   shared topic. Record the run and both URLs in the release checklist.
+4. If the labels are wrong, check the latest release, manifest and Pages
+   permissions before repeating the refresh. Keep the release checklist open
+   until both guides match. Do not edit the deployed HTML directly.
