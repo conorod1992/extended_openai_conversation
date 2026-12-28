@@ -10,6 +10,23 @@ Private ZIP backups are limited to 160 MiB compressed and 320 MiB uncompressed. 
 
 If a restore is interrupted, follow the panel’s recovery instructions and preserve the recovery files. If the result is uncertain, check the destination’s saved state before retrying. [Interrupted restore](#interrupted-restore-or-uncertain-result)
 
+## Before downgrading with custom HTTP headers
+
+**EOAI 7.0.0 and 7.0.2 can include saved header values in unencrypted
+private backups.** Replacing the integration files leaves the provider
+settings in Home Assistant. If you downgrade with headers still saved,
+those versions export them in **Full Backup (private)** and in **Custom
+(private)** when you select **Configuration**.
+
+Create your private export before downgrading, while the version that
+omits the connection is still running. If you have already downgraded,
+leave **Configuration** out of custom exports or return to a version
+that protects the headers before creating a full export.
+
+Upgrading again does not change existing files. Keep those backups private.
+If you shared one with someone who should not have access, rotate the
+exposed credentials, including any API keys or session tokens.
+
 ## What a full backup includes
 
 A full backup contains the selected agent's:

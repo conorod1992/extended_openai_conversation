@@ -64,6 +64,9 @@ the entire provider connection from private exports while custom headers are
 set. Keep a separate secure copy. Avoid putting values into prompts, names or
 other exported fields. Provider and proxy logs are outside EOAI's control.
 
+**Before downgrading**, read the [private backup warning](../features/backup-restore.md#before-downgrading-with-custom-http-headers).
+EOAI 7.0.0 and 7.0.2 can export saved header values with the provider connection.
+
 Request Debugging checks for header values and individual cookie values in
 captured text. If a long cookie list would exceed the redaction limit, EOAI
 skips that debug trace. The request can still run. Treat traces as private

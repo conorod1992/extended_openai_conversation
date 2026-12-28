@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Downgrading with custom HTTP headers
+
+If you keep custom HTTP headers saved when returning to 7.0.0 or 7.0.2,
+those versions can include their values in private backups. Review the
+[backup precautions](features/backup-restore.md#before-downgrading-with-custom-http-headers)
+before downgrading.
+
 ### Evaluate state and look up prices or recipes
 
 - [AI Task evaluation](features/ai-task.md#evaluate-state-or-images) can return probabilities for yes/no, choice and score questions about text, structured state or images. It requires Home Assistant 2026.11 or later, native OpenAI with `gpt-6-luna` and Decisions support.
