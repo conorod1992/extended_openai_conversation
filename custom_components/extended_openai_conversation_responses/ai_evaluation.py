@@ -178,7 +178,11 @@ def _result(questions: Any, response: Any) -> ai_task.EvaluationTaskResult:
 async def async_evaluate_task(entity: Any, task: Any) -> ai_task.EvaluationTaskResult:
     """Do not forward conversation history, tools or unrelated task settings."""
     entry, hass = entity.entry, entity.hass
-    client = entity._client
+    client = getattr(entry, "runtime_data", None)
+    if client is None:
+        raise HomeAssistantError(
+            "Provider connection is unavailable. Retry the evaluation."
+        )
     auth = provider_authentication_snapshot(entry)
 
     def check_connection() -> None:
@@ -188,7 +192,7 @@ async def async_evaluate_task(entity: Any, task: Any) -> ai_task.EvaluationTaskR
                 "Evaluation requires native OpenAI with gpt-6-luna and a Decisions-capable SDK."
             )
         if (
-            client is not entity._client
+            client is not getattr(entry, "runtime_data", None)
             or provider_authentication_snapshot(entry) != auth
             or getattr(client, "_eoai_authentication_snapshot", auth) != auth
         ):
@@ -210,9 +214,14 @@ async def async_evaluate_task(entity: Any, task: Any) -> ai_task.EvaluationTaskR
                 timeout=deadline.remaining(),
             )
     except OpenAIError as err:
-        if auth == provider_authentication_snapshot(entry) and client is entity._client:
+        if auth == provider_authentication_snapshot(entry) and client is getattr(
+            entry, "runtime_data", None
+        ):
             request_reauthentication(hass, entry, err)
         raise HomeAssistantError(
             f"AI Task evaluation failed: {provider_user_message(err)}"
         ) from None
+    # A connection can be reloaded while Decisions is in flight. A stale
+    # probability must not drive the next step of the calling automation.
+    check_connection()
     return _result(task.questions, response)

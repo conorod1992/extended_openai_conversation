@@ -516,6 +516,9 @@ def _prepare_openai_client(client: AsyncClient) -> None:
     # These cached resources are also accessed by the debug/performance proxies.
     # Access only: no requests, transports or additional clients are created.
     _ = client.responses, client.chat.completions, client.embeddings, client.models
+    # AI Task capability discovery runs on the event loop. Newer SDKs lazily
+    # import this resource on first access, while older SDKs lack it entirely.
+    _ = getattr(client, "decisions", None)
     _warm_response_stream_adapter()
 
 

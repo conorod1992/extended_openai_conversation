@@ -150,6 +150,9 @@ def test_evaluation_input_is_bounded_and_private(tmp_path, monkeypatch):
         "changed",
         "provider",
         "stale_error",
+        "stale_success",
+        "unloaded",
+        "unloaded_error",
         "timeout",
         "cancel",
         "duplicate",
@@ -168,10 +171,22 @@ async def test_evaluation_fails_closed(hass, monkeypatch, case):
     hass.async_add_executor_job = execute
     if case == "provider":
         create.side_effect = OpenAIError("secret-in-provider-message")
-    elif case == "stale_error":
+    elif case == "unloaded":
+        del entity.entry.runtime_data
+    elif case == "stale_success":
+
+        async def late_success(**kwargs):
+            entity.entry.runtime_data = entity_for(hass)._client
+            return NS(answers=[NS(name="q", type="predicate", probability=1)])
+
+        create.side_effect = late_success
+    elif case in {"stale_error", "unloaded_error"}:
 
         async def stale_error(**kwargs):
-            entity.entry.data = {"api_key": "new"}
+            if case == "unloaded_error":
+                del entity.entry.runtime_data
+            else:
+                entity.entry.data = {"api_key": "new"}
             raise OpenAIError("secret-in-provider-message")
 
         def unexpected_reauth(*args):
@@ -202,7 +217,7 @@ async def test_evaluation_fails_closed(hass, monkeypatch, case):
     ) as err:
         await entity._async_evaluate(task())
     assert "secret-in-provider-message" not in str(err.value)
-    if case in {"changed", "unsupported"}:
+    if case in {"changed", "unsupported", "unloaded"}:
         create.assert_not_awaited()
     if case == "timeout":
         assert "timed out" in str(err.value)
