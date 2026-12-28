@@ -201,7 +201,7 @@ def _write_browser_configuration(
     else:
         write_local_http_config(config_dir, port)
     (config_dir / "configuration.yaml").write_text(
-        config + "frontend:\nwebsocket_api:\napi:\n", encoding="utf-8"
+        config + "recorder:\nfrontend:\nwebsocket_api:\napi:\n", encoding="utf-8"
     )
 
     storage_dir = config_dir / ".storage"

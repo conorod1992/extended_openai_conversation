@@ -436,6 +436,8 @@ def test_full_validation_includes_specialists_and_accounts_for_all_workflows():
     } <= set(workflows)
     assert all((root / ".github" / "workflows" / name).is_file() for name in workflows)
     excluded = {
+        # Tests the published tag independently of the candidate being certified.
+        "released-ha-dev.yml",
         "generator-proofs.yml",
         "frontend-latency-diagnostics.yml",
         "post-merge-smoke.yml",
