@@ -83,7 +83,8 @@ def encode_document(snapshot: dict[str, Any]) -> dict[str, Any]:
     if "provider_connection" in result:
         # A partial restore could silently swap an authenticated route for
         # the fallback API key. Keep the whole connection local in this case.
-        if CONF_CUSTOM_HTTP_HEADERS in result["provider_connection"]:
+        connection = result["provider_connection"]
+        if isinstance(connection, Mapping) and CONF_CUSTOM_HTTP_HEADERS in connection:
             result.pop("provider_connection")
         else:
             result["provider_connection"] = encode_field(result["provider_connection"])
