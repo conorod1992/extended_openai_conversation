@@ -109,8 +109,17 @@ async def test_change_config_and_reauth_keep_the_explicit_native_endpoint(hass, 
     entry = _entry()
     await _setup_entry(hass, entry)
     assert entry.runtime_data.base_url.host == "environment-gateway.example"
+    change = {"config_entry": entry.entry_id, "base_url": DEFAULT_CONF_BASE_URL}
+    original = dict(entry.data)
+    with pytest.raises(HomeAssistantError, match=r"Destination changed to https://api\.openai\.com"):
+        await hass.services.async_call(DOMAIN, "change_config", change, blocking=True)
+    assert dict(entry.data) == original
+    assert entry.runtime_data.base_url.host == "environment-gateway.example"
+
     await hass.services.async_call(
-        DOMAIN, "change_config", {"config_entry": entry.entry_id, "base_url": DEFAULT_CONF_BASE_URL},
+        DOMAIN,
+        "change_config",
+        {**change, "reuse_saved_key_for": "https://api.openai.com"},
         blocking=True,
     )
     await hass.async_block_till_done(wait_background_tasks=True)
