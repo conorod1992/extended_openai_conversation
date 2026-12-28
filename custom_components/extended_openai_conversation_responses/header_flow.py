@@ -25,7 +25,6 @@ from .custom_headers import AUTH, checked, destination, validate
 from .ha_schema import schema_for_ha
 from .provider_credentials import (
     ProviderChange,
-    ProviderChangeConflict,
     ProviderCommitError,
     commit_provider_update,
 )
@@ -59,7 +58,7 @@ class HeaderOptionsFlow(OptionsFlow):
         try:
             self._review.require_current(self.hass)
             return self._origin == destination(self._review.original)
-        except ProviderChangeConflict, HomeAssistantError:
+        except HomeAssistantError:
             return False
 
     async def async_step_custom_headers(

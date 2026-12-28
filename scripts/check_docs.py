@@ -83,7 +83,13 @@ def check_documented_defaults(failures: list[str]) -> None:
     }
     defaults = {}
     for module in {module for module, _ in checks.values()}:
-        tree = ast.parse((COMPONENT / module).read_text(encoding="utf-8"))
+        # The documentation workflow parses these modules on Python 3.12
+        # even when the local integration interpreter is newer.
+        tree = ast.parse(
+            (COMPONENT / module).read_text(encoding="utf-8"),
+            filename=module,
+            feature_version=(3, 12),
+        )
         for node in tree.body:
             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
                 for target in node.targets:

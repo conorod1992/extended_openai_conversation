@@ -644,7 +644,7 @@ async def get_authenticated_client(
 
         try:
             transport = scoped_client(transport, custom_headers, base_url)
-        except ValueError, HomeAssistantError:
+        except (ValueError, HomeAssistantError) as _err:
             raise ProviderEndpointError(
                 "Review or remove Custom HTTP headers in Configure before changing destination."
             ) from None
