@@ -129,6 +129,41 @@ def test_basic_and_bearer_credentials_remain_redacted(value):
     assert redact_debug_text(value, ()) == DEBUG_REDACTED_CREDENTIAL
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("header", [False, True])
+async def test_long_credential_echo_stops_only_private_event_capture(header, split):
+    prefix = "example-" * 16
+    suffix = "private-tail-after-prefix"
+    value = prefix + suffix
+    options = (
+        {
+            "header_secrets": debug._header_secrets(
+                {debug.CONF_CUSTOM_HTTP_HEADERS: {"headers": {"X-Private": value}}}
+            )
+        }
+        if header
+        else {"credential": value}
+    )
+    manager = debug.DebugManager()
+    trace = _begin(manager, **options)
+    fragments = [prefix[:70], prefix[70:]] if split else [prefix]
+    events = [
+        {"type": "response.output_text.delta", "delta": part}
+        for part in ["safe", *fragments, suffix]
+    ]
+    events.append({"type": "response.completed", "response": {"status": "completed"}})
+    delivered = await _stream(events, trace, "responses")
+    assert delivered[-2]["delta"] == suffix
+    manager.finish(trace, successful=True)
+    (request,) = trace.provider_requests
+    assert request.response_events[0]["delta"] == "safe"
+    assert suffix not in json.dumps(request.response_events)
+    assert request.response_events_redacted and request.response_events_truncated
+    assert request.response_events_omitted == 2
+    assert request.terminal_event["status"] == "completed"
+
+
 async def _stream(events, trace, surface):
     async def wire():
         for event in events:

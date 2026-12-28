@@ -210,6 +210,9 @@ def _iso_now() -> str:
     return dt_util.utcnow().isoformat()
 
 
+_CREDENTIAL_PREFIX_LENGTH = 128
+
+
 @dataclass(slots=True)
 class _CaptureBudget:
     remaining: int
@@ -219,6 +222,7 @@ class _CaptureBudget:
     string_limit: int | None = None
     omit_embedding_vectors: bool = False
     omitted: int = 0
+    possible_credential_prefix: bool = False
 
     def take(self, amount: int) -> bool:
         if amount > self.remaining:
@@ -898,6 +902,17 @@ class DebugProviderRequest:
         self._event_characters += len(event_json)
         self.response_events_truncated |= event_budget.truncated
         self.response_events_redacted |= event_budget.redacted
+        if (
+            redactor is not None
+            and self.response_events_redacted
+            and budget is not None
+            and budget.possible_credential_prefix
+        ):
+            # A bounded match can end before the credential does. Later deltas
+            # have no reliable end marker. Stop only private event retention,
+            # counting omissions when they arrive, and keep processing signals.
+            self._event_capture_stopped = True
+            self._stream_redaction = None
         self.embedding_vectors_omitted += event_budget.omitted
 
     def _stop_event_capture(self) -> None:
@@ -1570,7 +1585,7 @@ class DebugManager:
         if len(self._pool.active) >= DEBUG_MAX_ACTIVE_RUNS:
             self._omit("integration_active_limit")
             return None
-        secret = credential[:128] if credential else ""
+        secret = credential[:_CREDENTIAL_PREFIX_LENGTH] if credential else ""
         credentials = (
             tuple(
                 dict.fromkeys(
@@ -1585,7 +1600,16 @@ class DebugManager:
             else ()
         )
         credentials += header_secrets
-        budget = _CaptureBudget(DEBUG_MAX_RUN_BYTES, credentials=credentials)
+        budget = _CaptureBudget(
+            DEBUG_MAX_RUN_BYTES,
+            credentials=credentials,
+            possible_credential_prefix=(
+                len(credential or "") > _CREDENTIAL_PREFIX_LENGTH
+                or any(
+                    len(value) >= _CREDENTIAL_PREFIX_LENGTH for value in header_secrets
+                )
+            ),
+        )
         trace = DebugTrace(
             debug_id=uuid4().hex,
             entry_id=entry_id,
@@ -2500,7 +2524,7 @@ def _header_secrets(data: Any) -> tuple[str, ...] | None:
                     tokens.append(cookie.strip().strip('"'))
             for token in tokens:
                 if token:
-                    prefix = token[:128]
+                    prefix = token[:_CREDENTIAL_PREFIX_LENGTH]
                     secrets.add(prefix)
                     secrets.add(json.dumps(prefix)[1:-1])
                     encoded = quote(prefix, safe="")

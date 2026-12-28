@@ -69,8 +69,11 @@ EOAI 7.0.0 and 7.0.2 can export saved header values with the provider connection
 
 Request Debugging checks for header values and individual cookie values in
 captured text. If a long cookie list would exceed the redaction limit, EOAI
-skips that debug trace. The request can still run. Treat traces as private
-because a provider can transform or echo parts of a credential.
+skips that debug trace. If a redaction could cover only the beginning of a
+long credential, EOAI stops saving the contents of later events in that
+response stream. The assistant still receives the response and EOAI can
+still record its completion status. Treat traces as private because a provider
+can transform or echo parts of a credential.
 
 ## Change provider or endpoint
 
