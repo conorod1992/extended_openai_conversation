@@ -168,8 +168,19 @@ export function updateSettingsResults(panel) {
   const query = String(panel._settingsSearchQuery || "");
   const markup = settingsResultsMarkup(panel);
   if (results._eocMarkup !== markup) {
+    // Current values can arrive after Tab has already entered the list.
+    // Match the destination, since provider-specific rows may appear or vanish.
+    const active = panel.shadowRoot.activeElement;
+    const restore = query && results.dataset.searchQuery === query
+      && active && active !== results && results.contains(active);
     results.innerHTML = markup;
     results._eocMarkup = markup;
+    if (restore && !panel.shadowRoot.activeElement) {
+      const {page, subsection, target} = active.dataset;
+      const replacement = page && [...results.querySelectorAll(".settings-result")].find(item =>
+        item.dataset.page === page && item.dataset.subsection === subsection && item.dataset.target === target);
+      (replacement || panel.shadowRoot.querySelector("#settings-search"))?.focus({preventScroll:true});
+    }
     panel._eocSearchResultsRevision = (panel._eocSearchResultsRevision || 0) + 1;
   }
   results.dataset.searchQuery = query;

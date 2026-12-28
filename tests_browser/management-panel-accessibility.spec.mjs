@@ -36,8 +36,42 @@ test("navigation and search respect expanded, compact and absent HA sidebars", a
   await page.setViewportSize({width:960, height:700});
   await page.evaluate(() => { document.body.style.marginLeft = "256px"; });
   await panel.locator("#settings-search").press("Tab");
+  // Firefox includes the scrollable list itself in the Tab sequence.
+  if (await results.evaluate(node => node.matches(":focus"))) await page.keyboard.press("Tab");
   await expect(results.locator(".settings-result").first()).toBeFocused();
 });
+
+for (const outcome of ["success", "failure", "moved"]) {
+  test("search keeps the current keyboard destination through a delayed read: " + outcome, async ({page}) => {
+    const panel = await open(page, "overview");
+    await panel.evaluate((host, outcome) => {
+      const original = host.hass.callWS;
+      host.hass.callWS = async request => {
+        if (request.section === "configuration" && request.action === "get") {
+          host.hass.callWS = original;
+          await new Promise(resolve => { window.releaseValues = resolve; });
+          if (outcome === "failure") throw new Error("Cannot fetch settings");
+        }
+        return original(request);
+      };
+    }, outcome);
+    const input = panel.locator("#settings-search");
+    await input.fill("model");
+    const result = panel.locator('.settings-result[data-target="config-chat_model"]');
+    await expect(result.locator(".settings-loading")).toBeVisible();
+    await result.focus();
+    if (outcome === "moved") await input.focus();
+    await page.evaluate(() => window.releaseValues());
+    await expect(result.locator(".settings-loading")).toHaveCount(0);
+    await expect(outcome === "moved" ? input : result).toBeFocused();
+    if (outcome === "failure") {
+      const retry = panel.locator("#settings-search-retry");
+      await activate(retry);
+      await expect(result.locator(".settings-current")).toContainText("Current:");
+      await expect(input).toBeFocused();
+    }
+  });
+}
 
 for (const action of ["save", "revert"]) {
   test(action + " returns keyboard focus to the edited field when the bar disappears", async ({page}) => {
