@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Impossibile confermare l’aggiornamento. Controlla la voce ed esegui la diagnostica prima di riprovare.",
             "provider_updated": "Home Assistant ha accettato le impostazioni di connessione. Dopo la configurazione, verifica lo stato della voce ed esegui la diagnostica per ciascun assistente. L’accesso al modello non è stato verificato.",
             "reauth_successful": "Home Assistant ha accettato la chiave. Verifica che la voce si carichi ed esegui la diagnostica per controllare l’accesso.",
-            "reauth_failed": "Connessione al fornitore non trovata. Riapri le impostazioni e riprova."
+            "reauth_failed": "Connessione al fornitore non trovata. Riapri le impostazioni e riprova.",
+            "header_masks_key": "Un’intestazione sostituisce la chiave API. Modificala in Configura → Intestazioni HTTP personalizzate o eliminala prima di cambiare chiave."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Controlla il fornitore, l’URL HTTP o HTTPS completo e la versione dell’API Azure. Seleziona Azure per le risorse Azure. Rimuovi credenziali e frammenti dall’URL.",
@@ -31,7 +32,8 @@
             "setup_timed_out": "Tempo scaduto. Il test potrebbe comunque essere addebitato. Riselezionalo per riprovare o continua senza verifica.",
             "setup_azure_environment": "Un endpoint Azure con versione datata potrebbe usare AZURE_OPENAI_AD_TOKEN al posto di questa chiave. Verifica l’impostazione o usa l’endpoint v1 se la distribuzione lo supporta.",
             "setup_pending": "Un test è già in corso. Attendi il risultato. Non è stato inviato un secondo test.",
-            "header_destination": "Prima di cambiare destinazione rimuovi le intestazioni HTTP personalizzate in Configura e salva."
+            "header_destination": "Elimina intestazioni HTTP personalizzate. Ignora queste intestazioni nella verifica e rimuovile al salvataggio. Inserisci una chiave per la destinazione.",
+            "header_masks_key": "Un’intestazione sostituisce la chiave API. Modificala in Configura → Intestazioni HTTP personalizzate o eliminala prima di cambiare chiave."
         },
         "step": {
             "reconfigure": {
@@ -42,13 +44,15 @@
                     "base_url": "URL di base",
                     "api_version": "Versione API Azure",
                     "organization": "Organizzazione",
-                    "skip_authentication": "Salta il controllo dell’elenco dei modelli"
+                    "skip_authentication": "Salta il controllo dell’elenco dei modelli",
+                    "clear_custom_headers": "Elimina intestazioni HTTP personalizzate"
                 },
                 "data_description": {
                     "base_url": "Inserisci l’endpoint completo di percorso. Per OpenAI diretto usa `{openai_base_url}`. Ometti nomi utente, password e frammenti di URL.",
                     "api_version": "Per gli endpoint Azure precedenti indica una versione o imposta OPENAI_API_VERSION. Lascia vuoto per /openai/v1/.",
                     "organization": "Lascia vuoto per usare il valore predefinito dell’SDK. L’organizzazione salvata nella voce verrà rimossa.",
-                    "skip_authentication": "Solo per gateway che non possono elencare i modelli. Le richieste usano comunque la chiave."
+                    "skip_authentication": "Solo per gateway che non possono elencare i modelli. Le richieste usano comunque la chiave.",
+                    "clear_custom_headers": "Ignora queste intestazioni nella verifica e rimuovile al salvataggio. Inserisci una chiave per la destinazione."
                 }
             },
             "reconfigure_confirm": {
@@ -417,7 +421,7 @@
             },
             "header_value": {
                 "title": "Aggiungi intestazione / Sostituisci valore",
-                "description": "Per {origin} · Sostituisce **{name}**. Inserisci un valore fisso. Puoi mostrarlo solo durante la digitazione. Chiudendo perdi la bozza.",
+                "description": "Per {origin} · Sostituisce **{name}**. Inserisci un valore fisso. Puoi mostrarlo solo durante la digitazione. Chiudendo perdi la bozza. Svuota i campi e invia per tornare alla bozza.",
                 "data": {
                     "name": "Nome intestazione",
                     "value": "Valore privato"
@@ -437,7 +441,7 @@
             },
             "header_override": {
                 "title": "Consenti sostituzione",
-                "description": "**{name}** può cambiare account o credenziali su {origin} anche dopo il cambio della chiave. Lascia disattivato per annullare.",
+                "description": "**{name}** può cambiare account o sostituire la chiave API su {origin}. Lascia disattivato per annullare.",
                 "data": {
                     "approve": "Consenti sostituzione"
                 }
@@ -478,7 +482,7 @@
             "options_changed": "Impostazioni cambiate. Riapri e verifica.",
             "header_admin": "Serve un amministratore attivo.",
             "header_changed": "Accesso o impostazioni cambiati. Riapri la configurazione.",
-            "header_address": "Controlla l’indirizzo in Riconfigura.",
+            "header_address": "Controlla l’indirizzo in Riconfigura. Elimina intestazioni HTTP personalizzate.",
             "header_saved": "Intestazioni salvate. Verifica la connessione dopo il caricamento.",
             "header_uncertain": "Salvataggio incerto. Riapri la configurazione.",
             "header_closed": "Chiuso senza salvare.",

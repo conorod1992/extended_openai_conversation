@@ -44,7 +44,7 @@ with the existing connection.
     new destination unless you supply a different key or explicitly approve
     reuse. **Skip model-list validation** does not bypass this check.
 
-Remove and save any [custom HTTP headers](getting-started/manage-connection.md#custom-http-headers) before changing origins. Approving key reuse does not transfer custom headers.
+Remove and save any [custom HTTP headers](getting-started/manage-connection.md#custom-http-headers) before changing origins. Approving key reuse does not transfer custom headers. If an authentication header overrides the provider key, update that header in **Configure** or remove it before supplying an API key through this action.
 
 To reuse the key, enter the exact trusted origin in **Reuse saved key for**.
 For example, for `https://gateway.example:8443/v1` enter

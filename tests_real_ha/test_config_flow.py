@@ -1280,6 +1280,8 @@ async def test_custom_header_admin_draft_probe_save_remove(hass, monkeypatch):
         user = SimpleNamespace(is_admin=True, is_active=True,id="admin")
         with current_request.set({KEY_HASS_USER:user}):
             async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as shared:
+                from custom_components.extended_openai_conversation_responses import custom_headers as ch
+                monkeypatch.setattr(ch, "create_async_httpx_client", lambda hass: shared)
                 monkeypatch.setattr(helpers, "get_async_client", lambda hass: shared)
                 form = await open_step()
                 flow_id = form["flow_id"]
@@ -1298,6 +1300,10 @@ async def test_custom_header_admin_draft_probe_save_remove(hass, monkeypatch):
                 tested = await submit(confirm=True)
                 assert sent == [(secret,"override")], tested
                 assert "header_save" in tested["menu_options"]
+                await submit("header_add")
+                assert (await submit(name="X-Another"))["errors"]["base"] == "header_value"
+                assert (await submit(value="unlabelled"))["errors"]["base"] == "header_name"
+                assert "header_save" in (await submit())["menu_options"]
                 assert FIELD not in entry.data
                 await submit("header_save")
                 assert (await submit(confirm=True))["reason"] == "header_saved"
@@ -1310,10 +1316,22 @@ async def test_custom_header_admin_draft_probe_save_remove(hass, monkeypatch):
                     {CONF_API_PROVIDER:"openai",CONF_BASE_URL:"https://another.example/v1"},
                 )
                 assert refused["errors"] == {"base":"header_destination"}
+                masked = await hass.config_entries.flow.async_configure(
+                    change["flow_id"],
+                    {CONF_API_PROVIDER:"openai",CONF_BASE_URL:DEFAULT_CONF_BASE_URL},
+                )
+                assert masked["errors"] == {"base":"header_masks_key"}
                 hass.config_entries.flow.async_abort(change["flow_id"])
+                reauth = await entry.start_reauth_flow(hass)
+                assert reauth["reason"] == "header_masks_key"
+                assert sent == [(secret,"override")]
+                assert entry.data[CONF_API_KEY] == "sk-config-flow-test"
                 form = await open_step()
                 assert secret not in repr(form)
                 flow_id = form["flow_id"]
+                await submit("header_replace")
+                await submit(name="X-Gateway")
+                assert "header_save" not in (await submit())["menu_options"]
                 await submit("header_replace")
                 await submit(name="X-Gateway")
                 await submit(value="new-value")
@@ -1370,5 +1388,65 @@ async def test_custom_header_native_admin_http(hass,hass_client,hass_admin_user)
         assert "header_save" in menu["menu_options"]
         assert "custom_http_headers" not in entry.data
         await client.delete(path)
+    finally:
+        await _unload_entry(hass,entry)
+
+@pytest.mark.asyncio
+async def test_custom_header_address_recovery(hass, monkeypatch, hass_admin_user):
+    """Only explicit removal with a fresh key may recover an orphaned binding."""
+    from homeassistant.components.http.const import KEY_HASS_USER
+    from homeassistant.core import Context
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.http import current_request
+    from custom_components.extended_openai_conversation_responses.const import CONF_CUSTOM_HTTP_HEADERS as FIELD
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://previous.example/v1")
+    entry = _make_entry(data={
+        CONF_API_KEY: "saved",
+        CONF_SKIP_AUTHENTICATION: True,
+        FIELD: {"origin":"https://previous.example", "headers":{"Authorization":"override"}, "override":True},
+    })
+    await _setup_entry(hass, entry)
+    try:
+        with pytest.raises(HomeAssistantError, match="Custom HTTP headers"):
+            await hass.services.async_call(
+                DOMAIN, "change_config", {"config_entry":entry.entry_id, CONF_API_KEY:"unused"},
+                blocking=True, context=Context(user_id=hass_admin_user.id),
+            )
+        assert entry.data[CONF_API_KEY] == "saved"
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://current.example/v1")
+        with current_request.set({KEY_HASS_USER:hass_admin_user}):
+            options = hass.config_entries.options
+            flow = await options.async_init(entry.entry_id)
+            result = await options.async_configure(flow["flow_id"], {"next_step_id":"custom_headers"})
+            assert result["reason"] == "header_address"
+        form = await entry.start_reconfigure_flow(hass)
+        refused = await hass.config_entries.flow.async_configure(form["flow_id"], {
+            CONF_API_PROVIDER:"openai", CONF_BASE_URL:"https://current.example/v1",
+        })
+        assert refused["errors"] == {"base":"header_destination"}
+        review = await hass.config_entries.flow.async_configure(form["flow_id"], {
+            CONF_API_PROVIDER:"openai", CONF_BASE_URL:"https://current.example/v1",
+            "clear_custom_headers":True,
+        })
+        assert review["step_id"] == "reconfigure_confirm"
+        assert FIELD in entry.data
+        from custom_components.extended_openai_conversation_responses import helpers
+        sent = []
+
+        def respond(request):
+            sent.append((request.url.host, request.headers["authorization"]))
+            return httpx.Response(200, json={"object":"list", "data":[]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            monkeypatch.setattr(helpers, "get_async_client", lambda hass: client)
+            done = await hass.config_entries.flow.async_configure(
+                review["flow_id"], {CONF_API_KEY:"replacement","confirm":True},
+            )
+            assert done["reason"] == "provider_updated"
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert entry.state is ConfigEntryState.LOADED
+            assert sent and set(sent) == {("current.example", "Bearer replacement")}
+            assert not {"clear_custom_headers",FIELD}.intersection(entry.data)
     finally:
         await _unload_entry(hass,entry)

@@ -6,7 +6,8 @@
             "provider_update_uncertain": "The update could not be confirmed. Check the entry and run diagnostics before trying again.",
             "provider_updated": "Home Assistant accepted the connection settings. Check the entry status and run diagnostics for each assistant after setup. Model access has not been verified.",
             "reauth_successful": "Home Assistant accepted the key. Check that the entry loads and run Diagnostics to verify access.",
-            "reauth_failed": "The provider connection could not be found. Reopen its settings and try again."
+            "reauth_failed": "The provider connection could not be found. Reopen its settings and try again.",
+            "header_masks_key": "A custom header replaces the API key. Edit it under Configure → Custom HTTP headers or remove it before replacing the key."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Check the provider, full HTTP or HTTPS URL and Azure API version. Use the Azure provider for Azure resources. Remove URL credentials and fragments.",
@@ -31,7 +32,8 @@
             "setup_timed_out": "The check timed out and may still be billed. Select it again to retry, or continue unverified.",
             "setup_azure_environment": "A dated Azure endpoint could use AZURE_OPENAI_AD_TOKEN instead of this key. Check that setting or use the v1 endpoint if your deployment supports it.",
             "setup_pending": "A setup check is already running. Wait for its result. No second check was sent.",
-            "header_destination": "Remove custom HTTP headers in Configure and save before changing the destination."
+            "header_destination": "Clear custom HTTP headers. Exclude these headers from the connection check and remove them when you save. Enter a key for the destination.",
+            "header_masks_key": "A custom header replaces the API key. Edit it under Configure → Custom HTTP headers or remove it before replacing the key."
         },
         "step": {
             "reconfigure": {
@@ -42,13 +44,15 @@
                     "base_url": "Base URL",
                     "api_version": "Azure API version",
                     "organization": "Organization",
-                    "skip_authentication": "Skip the model list check"
+                    "skip_authentication": "Skip the model list check",
+                    "clear_custom_headers": "Clear custom HTTP headers"
                 },
                 "data_description": {
                     "base_url": "Enter the full endpoint, including its path. For direct OpenAI use `{openai_base_url}`. Omit usernames, passwords and URL fragments.",
                     "api_version": "For legacy Azure endpoints, enter a version or configure OPENAI_API_VERSION. Leave blank for /openai/v1/.",
                     "organization": "Leave blank for the SDK default. This clears any organization saved on the entry.",
-                    "skip_authentication": "Only for gateways that cannot list models. Requests still use the key."
+                    "skip_authentication": "Only for gateways that cannot list models. Requests still use the key.",
+                    "clear_custom_headers": "Exclude these headers from the connection check and remove them when you save. Enter a key for the destination."
                 }
             },
             "reconfigure_confirm": {
@@ -417,7 +421,7 @@
             },
             "header_value": {
                 "title": "Add header / Replace value",
-                "description": "For {origin} · Replacing **{name}**. Enter a literal value. You can reveal it while typing. Saved values stay hidden. Closing discards the draft.",
+                "description": "For {origin} · Replacing **{name}**. Enter a literal value. You can reveal it while typing. Saved values stay hidden. Closing discards the draft. Clear all inputs and submit to return to the draft.",
                 "data": {
                     "name": "Header name",
                     "value": "Private value"
@@ -437,7 +441,7 @@
             },
             "header_override": {
                 "title": "Allow override",
-                "description": "**{name}** can change the account or credentials used at {origin}, even after an API key change. Leave off to cancel this edit.",
+                "description": "**{name}** can change the account or replace the API key at {origin}. Leave off to cancel this edit.",
                 "data": {
                     "approve": "Allow override"
                 }
@@ -478,7 +482,7 @@
             "options_changed": "Settings changed. Reopen and review them.",
             "header_admin": "An active administrator account is required.",
             "header_changed": "Settings or access changed. Reopen Configure and review the connection.",
-            "header_address": "Check the provider address in Reconfigure.",
+            "header_address": "Check the provider address in Reconfigure. Clear custom HTTP headers.",
             "header_saved": "Headers saved. Check the connection after reload.",
             "header_uncertain": "Save status unknown. Reopen Configure before retrying.",
             "header_closed": "Closed without saving.",

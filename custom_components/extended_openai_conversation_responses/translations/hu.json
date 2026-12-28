@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Nem sikerült megerősíteni a frissítést. Újrapróbálkozás előtt ellenőrizze a bejegyzést, és futtassa a diagnosztikát.",
             "provider_updated": "A Home Assistant elfogadta a kapcsolat beállításait. A beállítás után ellenőrizze a bejegyzés állapotát, és futtassa a diagnosztikát minden asszisztensnél. A modell elérése még nincs ellenőrizve.",
             "reauth_successful": "A Home Assistant elfogadta a kulcsot. Ellenőrizze, hogy betöltődik-e a bejegyzés, és futtassa a diagnosztikát a hozzáférés ellenőrzéséhez.",
-            "reauth_failed": "A szolgáltatói kapcsolat nem található. Nyissa meg újra a beállításait, majd próbálja újra."
+            "reauth_failed": "A szolgáltatói kapcsolat nem található. Nyissa meg újra a beállításait, majd próbálja újra.",
+            "header_masks_key": "Egy fejléc helyettesíti az API-kulcsot. Szerkessze a Beállítások → Egyéni HTTP-fejlécek alatt vagy törölje a kulcscsere előtt."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Ellenőrizze a szolgáltatót, a teljes HTTP- vagy HTTPS-címet és az Azure API verzióját. Azure-erőforrásokhoz válassza az Azure-t. Törölje az URL-ből a hitelesítési adatokat és a töredékazonosítót.",
@@ -31,7 +32,8 @@
             "setup_timed_out": "A teszt túllépte az időkorlátot, de díjat számíthatnak fel érte. Jelölje be újra, vagy folytassa ellenőrzés nélkül.",
             "setup_azure_environment": "A dátummal verziózott Azure-végpont a kulcs helyett az AZURE_OPENAI_AD_TOKEN értékét használhatja. Ellenőrizze ezt a beállítást, vagy használja a v1 végpontot, ha a telepítés támogatja.",
             "setup_pending": "Már folyik egy ellenőrzés. Várja meg az eredményt. Nem indult újabb ellenőrzés.",
-            "header_destination": "A cél módosítása előtt törölje az egyéni HTTP-fejléceket a beállításokban, majd mentse a módosítást."
+            "header_destination": "Egyéni HTTP-fejlécek törlése. Kihagyás ellenőrzéskor, törlés mentéskor. Adjon meg kulcsot a célhoz.",
+            "header_masks_key": "Egy fejléc helyettesíti az API-kulcsot. Szerkessze a Beállítások → Egyéni HTTP-fejlécek alatt vagy törölje a kulcscsere előtt."
         },
         "step": {
             "reconfigure": {
@@ -42,13 +44,15 @@
                     "base_url": "Alap-URL",
                     "api_version": "Az Azure API verziója",
                     "organization": "Szervezet",
-                    "skip_authentication": "A modelllista ellenőrzésének kihagyása"
+                    "skip_authentication": "A modelllista ellenőrzésének kihagyása",
+                    "clear_custom_headers": "Egyéni HTTP-fejlécek törlése"
                 },
                 "data_description": {
                     "base_url": "Adja meg a teljes végpontot az útvonallal együtt. Közvetlen OpenAI-kapcsolathoz használja ezt: `{openai_base_url}`. Hagyja ki a felhasználónevet, a jelszót és a töredékazonosítót.",
                     "api_version": "Régi Azure-végpontoknál adjon meg verziót, vagy állítsa be az OPENAI_API_VERSION értékét. Az /openai/v1/ esetén hagyja üresen.",
                     "organization": "Hagyja üresen az SDK alapértékéhez. Ezzel törli a bejegyzésben mentett szervezetet.",
-                    "skip_authentication": "Csak a modellek listázására nem képes átjárókhoz. A kérések továbbra is használják a kulcsot."
+                    "skip_authentication": "Csak a modellek listázására nem képes átjárókhoz. A kérések továbbra is használják a kulcsot.",
+                    "clear_custom_headers": "Kihagyás ellenőrzéskor, törlés mentéskor. Adjon meg kulcsot a célhoz."
                 }
             },
             "reconfigure_confirm": {
@@ -417,7 +421,7 @@
             },
             "header_value": {
                 "title": "Fejléc hozzáadása / Érték cseréje",
-                "description": "Cél {origin} · Csere **{name}**. Adjon meg állandó értéket. Csak bevitel közben jeleníthető meg. Bezáráskor a piszkozat törlődik.",
+                "description": "Cél {origin} · Csere **{name}**. Adjon meg állandó értéket. Csak bevitel közben jeleníthető meg. Bezáráskor a piszkozat törlődik. A piszkozathoz ürítse ki és küldje el az űrlapot.",
                 "data": {
                     "name": "Fejléc neve",
                     "value": "Privát érték"
@@ -437,7 +441,7 @@
             },
             "header_override": {
                 "title": "Felülírás engedélyezése",
-                "description": "A(z) **{name}** a kulcs cseréje után is módosíthatja a fiókot vagy a hitelesítést itt: {origin}. Megszakításhoz hagyja kikapcsolva.",
+                "description": "A(z) **{name}** módosíthatja a fiókot vagy felülírhatja az API-kulcsot itt: {origin}. Megszakításhoz hagyja kikapcsolva.",
                 "data": {
                     "approve": "Felülírás engedélyezése"
                 }
@@ -478,7 +482,7 @@
             "options_changed": "A beállítások módosultak. Nyissa meg újra.",
             "header_admin": "Aktív rendszergazda szükséges.",
             "header_changed": "A hozzáférés vagy a beállítások módosultak. Nyissa meg újra a beállításokat.",
-            "header_address": "Ellenőrizze a címet az újrakonfiguráláskor.",
+            "header_address": "Ellenőrizze a címet az újrakonfiguráláskor. Egyéni HTTP-fejlécek törlése.",
             "header_saved": "Fejlécek mentve. Újratöltés után ellenőrizze a kapcsolatot.",
             "header_uncertain": "A mentés bizonytalan. Nyissa meg újra a beállításokat.",
             "header_closed": "Bezárva mentés nélkül.",

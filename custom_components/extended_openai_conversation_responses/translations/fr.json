@@ -6,7 +6,8 @@
             "provider_update_uncertain": "La mise à jour n’a pas pu être confirmée. Vérifiez l’entrée et lancez le diagnostic avant de réessayer.",
             "provider_updated": "Home Assistant a accepté les paramètres de connexion. Après la configuration, vérifiez l’état de l’entrée et lancez le diagnostic pour chaque assistant. L’accès au modèle reste à vérifier.",
             "reauth_successful": "Home Assistant a accepté la clé. Vérifiez que l’entrée se charge et lancez le diagnostic pour vérifier l’accès.",
-            "reauth_failed": "Connexion au fournisseur introuvable. Rouvrez ses paramètres et réessayez."
+            "reauth_failed": "Connexion au fournisseur introuvable. Rouvrez ses paramètres et réessayez.",
+            "header_masks_key": "Un en-tête remplace la clé API. Modifiez-le dans Configurer → En-têtes HTTP personnalisés ou supprimez-le avant de changer la clé."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Vérifiez le fournisseur, l’URL HTTP ou HTTPS complète et la version de l’API Azure. Choisissez Azure pour les ressources Azure. Retirez les identifiants et les fragments de l’URL.",
@@ -31,7 +32,8 @@
             "setup_timed_out": "Le délai du test a expiré. Il peut quand même être facturé. Recochez-le pour réessayer ou continuez sans vérification.",
             "setup_azure_environment": "Un point de terminaison Azure avec version datée peut utiliser AZURE_OPENAI_AD_TOKEN à la place de cette clé. Vérifiez ce paramètre ou utilisez le point de terminaison v1 si votre déploiement le permet.",
             "setup_pending": "Un test est en cours. Attendez son résultat. Aucun second test n’a été envoyé.",
-            "header_destination": "Supprimez les en-têtes HTTP personnalisés dans Configurer et enregistrez avant de changer de destination."
+            "header_destination": "Effacer les en-têtes HTTP personnalisés. Ignorer ces en-têtes lors du test et les supprimer à l’enregistrement. Saisissez une clé pour la destination.",
+            "header_masks_key": "Un en-tête remplace la clé API. Modifiez-le dans Configurer → En-têtes HTTP personnalisés ou supprimez-le avant de changer la clé."
         },
         "step": {
             "reconfigure": {
@@ -42,13 +44,15 @@
                     "base_url": "URL de base",
                     "api_version": "Version de l’API Azure",
                     "organization": "Organisation",
-                    "skip_authentication": "Ignorer la vérification de la liste des modèles"
+                    "skip_authentication": "Ignorer la vérification de la liste des modèles",
+                    "clear_custom_headers": "Effacer les en-têtes HTTP personnalisés"
                 },
                 "data_description": {
                     "base_url": "Saisissez le point de terminaison complet avec le chemin. Pour OpenAI en direct, utilisez `{openai_base_url}`. Omettez les noms d’utilisateur, mots de passe et fragments d’URL.",
                     "api_version": "Pour les anciens points de terminaison Azure, indiquez une version ou configurez OPENAI_API_VERSION. Laissez vide pour /openai/v1/.",
                     "organization": "Laissez vide pour utiliser la valeur par défaut du SDK. L’organisation enregistrée dans l’entrée sera effacée.",
-                    "skip_authentication": "Réservé aux passerelles sans liste de modèles. Les requêtes utilisent toujours la clé."
+                    "skip_authentication": "Réservé aux passerelles sans liste de modèles. Les requêtes utilisent toujours la clé.",
+                    "clear_custom_headers": "Ignorer ces en-têtes lors du test et les supprimer à l’enregistrement. Saisissez une clé pour la destination."
                 }
             },
             "reconfigure_confirm": {
@@ -417,7 +421,7 @@
             },
             "header_value": {
                 "title": "Ajouter un en-tête / Remplacer la valeur",
-                "description": "Pour {origin} · Remplace **{name}**. Entrez une valeur fixe. Seule la saisie peut être révélée. Fermer supprime le brouillon.",
+                "description": "Pour {origin} · Remplace **{name}**. Entrez une valeur fixe. Seule la saisie peut être révélée. Fermer supprime le brouillon. Videz les champs et validez pour revenir au brouillon.",
                 "data": {
                     "name": "Nom de l’en-tête",
                     "value": "Valeur privée"
@@ -437,7 +441,7 @@
             },
             "header_override": {
                 "title": "Autoriser le remplacement",
-                "description": "**{name}** peut modifier le compte ou les identifiants sur {origin}, même après changement de clé. Laissez désactivé pour annuler.",
+                "description": "**{name}** peut modifier le compte ou remplacer la clé API sur {origin}. Laissez désactivé pour annuler.",
                 "data": {
                     "approve": "Autoriser le remplacement"
                 }
@@ -478,7 +482,7 @@
             "options_changed": "Paramètres modifiés. Rouvrez et vérifiez.",
             "header_admin": "Compte administrateur actif requis.",
             "header_changed": "Accès ou paramètres modifiés. Rouvrez la configuration.",
-            "header_address": "Vérifiez l’adresse dans Reconfigurer.",
+            "header_address": "Vérifiez l’adresse dans Reconfigurer. Effacer les en-têtes HTTP personnalisés.",
             "header_saved": "En-têtes enregistrés. Vérifiez la connexion après rechargement.",
             "header_uncertain": "Enregistrement incertain. Rouvrez la configuration.",
             "header_closed": "Fermé sans enregistrer.",

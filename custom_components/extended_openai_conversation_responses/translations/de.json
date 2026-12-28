@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Die Aktualisierung konnte nicht bestätigt werden. Prüfe den Eintrag und führe vor einem erneuten Versuch die Diagnose aus.",
             "provider_updated": "Home Assistant hat die Verbindungseinstellungen übernommen. Prüfe nach der Einrichtung den Status des Eintrags und führe für jeden Assistenten die Diagnose aus. Der Modellzugriff wurde noch nicht geprüft.",
             "reauth_successful": "Home Assistant hat den Schlüssel übernommen. Prüfe, ob der Eintrag geladen wird, und teste den Zugriff mit der Diagnose.",
-            "reauth_failed": "Die Verbindung zum Anbieter wurde nicht gefunden. Öffne die Einstellungen erneut und versuche es noch einmal."
+            "reauth_failed": "Die Verbindung zum Anbieter wurde nicht gefunden. Öffne die Einstellungen erneut und versuche es noch einmal.",
+            "header_masks_key": "Ein Header ersetzt den API-Schlüssel. Unter Konfigurieren → Eigene HTTP-Header bearbeiten oder vor dem Schlüsselwechsel entfernen."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Prüfe Anbieter, vollständige HTTP- oder HTTPS-URL und Azure-API-Version. Wähle für Azure-Ressourcen Azure. Entferne Zugangsdaten und Fragmente aus der URL.",
@@ -31,7 +32,8 @@
             "setup_timed_out": "Zeitüberschreitung beim Test. Es können trotzdem Kosten anfallen. Wähle ihn erneut oder fahre ohne Prüfung fort.",
             "setup_azure_environment": "Ein Azure-Endpunkt mit Datumsversion könnte AZURE_OPENAI_AD_TOKEN statt dieses Schlüssels verwenden. Prüfe die Einstellung oder nutze den v1-Endpunkt, falls unterstützt.",
             "setup_pending": "Ein Test läuft bereits. Warte auf das Ergebnis. Es wurde kein zweiter Test gesendet.",
-            "header_destination": "Vor dem Zielwechsel eigene HTTP-Header unter Konfigurieren entfernen und speichern."
+            "header_destination": "Eigene HTTP-Header löschen. Bei der Prüfung auslassen und beim Speichern entfernen. Schlüssel für das Ziel eingeben.",
+            "header_masks_key": "Ein Header ersetzt den API-Schlüssel. Unter Konfigurieren → Eigene HTTP-Header bearbeiten oder vor dem Schlüsselwechsel entfernen."
         },
         "step": {
             "reconfigure": {
@@ -42,13 +44,15 @@
                     "base_url": "Basis-URL",
                     "api_version": "Azure-API-Version",
                     "organization": "Organisation",
-                    "skip_authentication": "Prüfung der Modellliste überspringen"
+                    "skip_authentication": "Prüfung der Modellliste überspringen",
+                    "clear_custom_headers": "Eigene HTTP-Header löschen"
                 },
                 "data_description": {
                     "base_url": "Gib den vollständigen Endpunkt mit Pfad ein. Für OpenAI direkt gilt `{openai_base_url}`. Lass Benutzernamen, Passwörter und URL-Fragmente weg.",
                     "api_version": "Gib für ältere Azure-Endpunkte eine Version an oder setze OPENAI_API_VERSION. Für /openai/v1/ leer lassen.",
                     "organization": "Leer lassen für die SDK-Vorgabe. Dabei wird die im Eintrag gespeicherte Organisation entfernt.",
-                    "skip_authentication": "Nur für Gateways ohne Modellliste. Anfragen verwenden weiterhin den Schlüssel."
+                    "skip_authentication": "Nur für Gateways ohne Modellliste. Anfragen verwenden weiterhin den Schlüssel.",
+                    "clear_custom_headers": "Bei der Prüfung auslassen und beim Speichern entfernen. Schlüssel für das Ziel eingeben."
                 }
             },
             "reconfigure_confirm": {
@@ -417,7 +421,7 @@
             },
             "header_value": {
                 "title": "Header hinzufügen / Wert ersetzen",
-                "description": "Für {origin} · Ersetzt **{name}**. Festen Wert eingeben. Nur bei der Eingabe sichtbar zu machen. Schließen verwirft den Entwurf.",
+                "description": "Für {origin} · Ersetzt **{name}**. Festen Wert eingeben. Nur bei der Eingabe sichtbar zu machen. Schließen verwirft den Entwurf. Alle Felder leeren und bestätigen, um zum Entwurf zurückzukehren.",
                 "data": {
                     "name": "Header-Name",
                     "value": "Privater Wert"
@@ -437,7 +441,7 @@
             },
             "header_override": {
                 "title": "Überschreiben erlauben",
-                "description": "**{name}** kann Konto oder Zugang bei {origin} auch nach einem Schlüsselwechsel ändern. Zum Abbrechen ausgeschaltet lassen.",
+                "description": "**{name}** kann bei {origin} das Konto ändern oder den API-Schlüssel ersetzen. Zum Abbrechen ausgeschaltet lassen.",
                 "data": {
                     "approve": "Überschreiben erlauben"
                 }
@@ -478,7 +482,7 @@
             "options_changed": "Einstellungen geändert. Erneut öffnen und prüfen.",
             "header_admin": "Aktives Administratorkonto erforderlich.",
             "header_changed": "Zugriff oder Einstellungen geändert. Konfiguration erneut öffnen.",
-            "header_address": "Ziel bei der Neukonfiguration prüfen.",
+            "header_address": "Ziel bei der Neukonfiguration prüfen. Eigene HTTP-Header löschen.",
             "header_saved": "Header gespeichert. Verbindung nach dem Neuladen prüfen.",
             "header_uncertain": "Speichern unbestätigt. Konfiguration erneut öffnen.",
             "header_closed": "Ohne Speichern geschlossen.",

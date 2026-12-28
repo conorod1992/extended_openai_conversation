@@ -35,6 +35,7 @@ from .const import (
     DEFAULT_SKIP_AUTHENTICATION,
     DOMAIN,
 )
+from .custom_headers import require_visible_key
 from .ha_schema import websocket_command as ha_websocket_command
 from .helpers import (
     configured_api_provider,
@@ -480,6 +481,7 @@ async def async_replace_api_key(
 
     original_data = dict(entry.data)
     require_current_provider(hass, entry, entry.entry_id, original_data)
+    require_visible_key(original_data)
     candidate = dict(original_data)
     candidate[CONF_API_KEY] = api_key
     skip_authentication = bool(

@@ -99,6 +99,7 @@ from .const import (
     MAX_PROVIDER_TIMEOUT,
     MIN_PROVIDER_TIMEOUT,
 )
+from .custom_headers import bound_to_destination, masks_api_key
 from .ha_schema import schema_for_ha
 from .header_flow import HeaderOptionsFlow
 from .helpers import (
@@ -1008,7 +1009,11 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             # A provider change replaces the entire connection. In particular,
             # don't carry a key, organisation or dated version to another host.
-            candidate = {**change.original, **user_input}
+            replacement = dict(user_input)
+            clear_headers = replacement.pop("clear_custom_headers", False)
+            candidate = {**change.original, **replacement}
+            if clear_headers is True:
+                candidate.pop(CONF_CUSTOM_HTTP_HEADERS, None)
             candidate.pop(CONF_API_KEY, None)
             candidate.pop(CONF_COMPATIBLE_REPLIES, None)
             for key in (CONF_API_VERSION, CONF_ORGANIZATION):
@@ -1019,16 +1024,21 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             except ProviderEndpointError:
                 errors["base"] = "invalid_reconfigure_endpoint"
             else:
-                from .connection_review import new_destination
-
-                if CONF_CUSTOM_HTTP_HEADERS in candidate and new_destination(
-                    change.original, candidate[CONF_BASE_URL]
+                if CONF_CUSTOM_HTTP_HEADERS in candidate and not bound_to_destination(
+                    candidate
                 ):
                     errors["base"] = "header_destination"
+                elif masks_api_key(candidate):
+                    errors["base"] = "header_masks_key"
                 else:
                     self._connection = candidate
                     return await self.async_step_reconfigure_confirm()
         provider = api_provider_from_data(change.original)
+        extra: dict[Any, Any] = {}
+        if CONF_CUSTOM_HTTP_HEADERS in change.original:
+            extra[vol.Optional("clear_custom_headers", default=False)] = (
+                BooleanSelector()
+            )
         return self.async_show_form(
             step_id="reconfigure",
             last_step=False,
@@ -1042,6 +1052,7 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                         vol.Required(CONF_BASE_URL): str,
                         vol.Optional(CONF_API_VERSION): str,
                         vol.Optional(CONF_ORGANIZATION): str,
+                        **extra,
                         vol.Optional(
                             CONF_SKIP_AUTHENTICATION, default=False
                         ): BooleanSelector(),
@@ -1151,6 +1162,8 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         if self._reauth_entry is None or self._reauth_entry.domain != DOMAIN:
             return self.async_abort(reason="reauth_failed")
         self._reauth_data = dict(self._reauth_entry.data)
+        if masks_api_key(self._reauth_data):
+            return self.async_abort(reason="header_masks_key")
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(

@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Não foi possível confirmar a atualização. Verifique a entrada e execute o diagnóstico antes de tentar novamente.",
             "provider_updated": "O Home Assistant aceitou as configurações da conexão. Após a configuração, verifique o estado da entrada e execute o diagnóstico de cada assistente. O acesso ao modelo ainda não foi verificado.",
             "reauth_successful": "O Home Assistant aceitou a chave. Confirme se a entrada é carregada e execute o diagnóstico para verificar o acesso.",
-            "reauth_failed": "Conexão com o provedor não encontrada. Reabra as configurações e tente novamente."
+            "reauth_failed": "Conexão com o provedor não encontrada. Reabra as configurações e tente novamente.",
+            "header_masks_key": "Um cabeçalho substitui a chave API. Edite-o em Configurar → Cabeçalhos HTTP personalizados ou remova-o antes de trocar a chave."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Confira o provedor, a URL HTTP ou HTTPS completa e a versão da API do Azure. Escolha Azure para recursos do Azure. Remova credenciais e fragmentos da URL.",
@@ -31,7 +32,8 @@
             "setup_timed_out": "O teste excedeu o tempo limite e pode ser cobrado. Volte a selecioná-lo para repetir ou continue sem verificação.",
             "setup_azure_environment": "Um endpoint do Azure com versão por data pode usar AZURE_OPENAI_AD_TOKEN em vez desta chave. Confira a opção ou use o endpoint v1 se a implantação permitir.",
             "setup_pending": "Já existe um teste em curso. Aguarde o resultado. Não foi enviado outro teste.",
-            "header_destination": "Remova os cabeçalhos HTTP personalizados em Configurar e salve antes de mudar de destino."
+            "header_destination": "Limpar cabeçalhos HTTP personalizados. Ignorar estes cabeçalhos na verificação e remover ao salvar. Insira uma chave para o destino.",
+            "header_masks_key": "Um cabeçalho substitui a chave API. Edite-o em Configurar → Cabeçalhos HTTP personalizados ou remova-o antes de trocar a chave."
         },
         "step": {
             "reconfigure": {
@@ -42,13 +44,15 @@
                     "base_url": "URL base",
                     "api_version": "Versão da API do Azure",
                     "organization": "Organização",
-                    "skip_authentication": "Ignorar a verificação da lista de modelos"
+                    "skip_authentication": "Ignorar a verificação da lista de modelos",
+                    "clear_custom_headers": "Limpar cabeçalhos HTTP personalizados"
                 },
                 "data_description": {
                     "base_url": "Digite o endpoint completo com o caminho. Para acessar a OpenAI diretamente, use `{openai_base_url}`. Omita nomes de usuário, senhas e fragmentos da URL.",
                     "api_version": "Para endpoints antigos do Azure, informe a versão ou configure OPENAI_API_VERSION. Deixe em branco para /openai/v1/.",
                     "organization": "Deixe em branco para usar o padrão do SDK. A organização salva na entrada será removida.",
-                    "skip_authentication": "Só para gateways sem lista de modelos. As solicitações continuam usando a chave."
+                    "skip_authentication": "Só para gateways sem lista de modelos. As solicitações continuam usando a chave.",
+                    "clear_custom_headers": "Ignorar estes cabeçalhos na verificação e remover ao salvar. Insira uma chave para o destino."
                 }
             },
             "reconfigure_confirm": {
@@ -417,7 +421,7 @@
             },
             "header_value": {
                 "title": "Adicionar cabeçalho / Substituir valor",
-                "description": "Para {origin} · Substitui **{name}**. Insira um valor fixo. Só pode mostrá-lo durante a digitação. Fechar elimina o rascunho.",
+                "description": "Para {origin} · Substitui **{name}**. Insira um valor fixo. Só pode mostrá-lo durante a digitação. Fechar elimina o rascunho. Limpe os campos e confirme para voltar ao rascunho.",
                 "data": {
                     "name": "Nome do cabeçalho",
                     "value": "Valor privado"
@@ -437,7 +441,7 @@
             },
             "header_override": {
                 "title": "Permitir substituição",
-                "description": "**{name}** pode mudar a conta ou as credenciais em {origin}, mesmo após trocar a chave. Deixe desligado para cancelar.",
+                "description": "**{name}** pode mudar a conta ou substituir a chave API em {origin}. Deixe desligado para cancelar.",
                 "data": {
                     "approve": "Permitir substituição"
                 }
@@ -478,7 +482,7 @@
             "options_changed": "As definições mudaram. Reabra e verifique.",
             "header_admin": "É necessário um administrador ativo.",
             "header_changed": "Acesso ou configurações alterados. Reabra a configuração.",
-            "header_address": "Verifique o endereço em Reconfigurar.",
+            "header_address": "Verifique o endereço em Reconfigurar. Limpar cabeçalhos HTTP personalizados.",
             "header_saved": "Cabeçalhos salvos. Verifique a conexão após recarregar.",
             "header_uncertain": "Gravação incerta. Reabra a configuração.",
             "header_closed": "Fechado sem salvar.",

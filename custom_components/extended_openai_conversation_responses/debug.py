@@ -2490,6 +2490,12 @@ def _header_secrets(data: Any) -> tuple[str, ...]:
             tokens = [value]
             if str(key).lower() == "authorization" and " " in value:
                 tokens.append(value.split(" ", 1)[1].strip())
+            if str(key).lower() == "cookie":
+                # A gateway can echo just one session token. Bound extra
+                # comparisons per debug field even for a long cookie list.
+                for pair in value.split(";", 32)[:32]:
+                    _, _, cookie = pair.partition("=")
+                    tokens.append(cookie.strip().strip('"'))
             for token in tokens:
                 if token:
                     prefix = token[:128]

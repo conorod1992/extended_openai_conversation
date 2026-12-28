@@ -21,7 +21,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import CONF_CUSTOM_HTTP_HEADERS as FIELD
-from .custom_headers import AUTH, checked, destination, validate
+from .custom_headers import AUTH, bound_to_destination, checked, destination, validate
 from .ha_schema import schema_for_ha
 from .provider_credentials import (
     ProviderChange,
@@ -75,6 +75,10 @@ class HeaderOptionsFlow(OptionsFlow):
             self._invalid = False
             self._saved = {}
             if FIELD in self._review.original:
+                # Removing a stale binding here could reload the old API key
+                # against an unreviewed environment URL. Require a fresh key.
+                if not bound_to_destination(self._review.original):
+                    return self.async_abort(reason="header_address")
                 try:
                     self._saved = checked(self._review.original)
                 except ValueError:
@@ -187,12 +191,14 @@ class HeaderOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
         fields: dict[Any, Any] = {}
         if user_input is not None:
-            name = self._editing or user_input["name"]
+            if not user_input.get("name") and not user_input.get("value"):
+                return await self.async_step_custom_headers()
+            name = self._editing or user_input.get("name", "")
             candidate = dict(self._draft)
             try:
                 if not self._editing and name in candidate:
                     raise ValueError("header_duplicate")
-                candidate[name] = user_input["value"]
+                candidate[name] = user_input.get("value", "")
                 validate(candidate, True)
             except ValueError as exc:
                 errors["base"] = str(exc)
@@ -205,8 +211,8 @@ class HeaderOptionsFlow(OptionsFlow):
                 self._tested = False
                 return await self.async_step_custom_headers()
         if self._editing is None:
-            fields[vol.Required("name")] = str
-        fields[vol.Required("value")] = TextSelector(
+            fields[vol.Optional("name")] = str
+        fields[vol.Optional("value")] = TextSelector(
             TextSelectorConfig(type=TextSelectorType.PASSWORD)
         )
         return self.async_show_form(

@@ -539,6 +539,10 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         new_data.update(updates)
         if CONF_API_PROVIDER in updates:
             save_explicit_apim_provider(new_data)
+        if CONF_API_KEY in updates:
+            from .custom_headers import require_visible_key
+
+            require_visible_key(new_data)
         from .connection_review import review_change
         from .provider_credentials import ProviderChange
 

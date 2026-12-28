@@ -6,7 +6,8 @@
             "provider_update_uncertain": "De update kon niet worden bevestigd. Controleer het item en voer de diagnose uit voor je het opnieuw probeert.",
             "provider_updated": "Home Assistant heeft de verbindingsinstellingen geaccepteerd. Controleer na het instellen de status van het item en voer voor elke assistent de diagnose uit. Toegang tot het model is nog niet gecontroleerd.",
             "reauth_successful": "Home Assistant heeft de sleutel geaccepteerd. Controleer of het item laadt en voer de diagnose uit om de toegang te controleren.",
-            "reauth_failed": "De verbinding met de aanbieder is niet gevonden. Open de instellingen opnieuw en probeer het nog eens."
+            "reauth_failed": "De verbinding met de aanbieder is niet gevonden. Open de instellingen opnieuw en probeer het nog eens.",
+            "header_masks_key": "Een header vervangt de API-sleutel. Bewerk deze via Configureren → Aangepaste HTTP-headers of verwijder hem voordat u de sleutel vervangt."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Controleer de aanbieder, de volledige HTTP- of HTTPS-URL en de Azure-API-versie. Kies Azure voor Azure-resources. Verwijder aanmeldgegevens en fragmenten uit de URL.",
@@ -31,7 +32,8 @@
             "setup_timed_out": "De test duurde te lang en kan alsnog in rekening worden gebracht. Vink de test opnieuw aan of ga zonder controle door.",
             "setup_azure_environment": "Een Azure-eindpunt met datumversie kan AZURE_OPENAI_AD_TOKEN gebruiken in plaats van deze sleutel. Controleer die instelling of gebruik het v1-eindpunt als de implementatie dit ondersteunt.",
             "setup_pending": "Er loopt al een test. Wacht op het resultaat. Er is geen tweede test verstuurd.",
-            "header_destination": "Verwijder de aangepaste HTTP-headers bij Configureren en sla op voordat u de bestemming wijzigt."
+            "header_destination": "Aangepaste HTTP-headers wissen. Sla deze headers over bij de controle en verwijder ze bij het opslaan. Voer een sleutel in voor de bestemming.",
+            "header_masks_key": "Een header vervangt de API-sleutel. Bewerk deze via Configureren → Aangepaste HTTP-headers of verwijder hem voordat u de sleutel vervangt."
         },
         "step": {
             "reconfigure": {
@@ -42,13 +44,15 @@
                     "base_url": "Basis-URL",
                     "api_version": "Azure-API-versie",
                     "organization": "Organisatie",
-                    "skip_authentication": "Controle van modellenlijst overslaan"
+                    "skip_authentication": "Controle van modellenlijst overslaan",
+                    "clear_custom_headers": "Aangepaste HTTP-headers wissen"
                 },
                 "data_description": {
                     "base_url": "Voer het volledige eindpunt met pad in. Gebruik `{openai_base_url}` voor een directe verbinding met OpenAI. Laat gebruikersnamen, wachtwoorden en URL-fragmenten weg.",
                     "api_version": "Geef voor oudere Azure-eindpunten een versie op of stel OPENAI_API_VERSION in. Laat dit voor /openai/v1/ leeg.",
                     "organization": "Laat leeg voor de standaardwaarde van de SDK. Dit verwijdert de opgeslagen organisatie uit het item.",
-                    "skip_authentication": "Alleen voor gateways zonder modellenlijst. Verzoeken blijven de sleutel gebruiken."
+                    "skip_authentication": "Alleen voor gateways zonder modellenlijst. Verzoeken blijven de sleutel gebruiken.",
+                    "clear_custom_headers": "Sla deze headers over bij de controle en verwijder ze bij het opslaan. Voer een sleutel in voor de bestemming."
                 }
             },
             "reconfigure_confirm": {
@@ -417,7 +421,7 @@
             },
             "header_value": {
                 "title": "Header toevoegen / Waarde vervangen",
-                "description": "Voor {origin} · Vervangt **{name}**. Vul een vaste waarde in. Alleen tijdens invoer zichtbaar te maken. Sluiten wist het concept.",
+                "description": "Voor {origin} · Vervangt **{name}**. Vul een vaste waarde in. Alleen tijdens invoer zichtbaar te maken. Sluiten wist het concept. Maak alle velden leeg en bevestig om terug te keren naar het concept.",
                 "data": {
                     "name": "Headernaam",
                     "value": "Privéwaarde"
@@ -437,7 +441,7 @@
             },
             "header_override": {
                 "title": "Overschrijven toestaan",
-                "description": "**{name}** kan het account of de toegang op {origin} wijzigen, ook na een sleutelwijziging. Laat uit om te annuleren.",
+                "description": "**{name}** kan het account wijzigen of de API-sleutel vervangen op {origin}. Laat uit om te annuleren.",
                 "data": {
                     "approve": "Overschrijven toestaan"
                 }
@@ -478,7 +482,7 @@
             "options_changed": "Instellingen gewijzigd. Open opnieuw en controleer.",
             "header_admin": "Een actieve beheerder is vereist.",
             "header_changed": "Toegang of instellingen gewijzigd. Open de configuratie opnieuw.",
-            "header_address": "Controleer het adres bij opnieuw configureren.",
+            "header_address": "Controleer het adres bij opnieuw configureren. Aangepaste HTTP-headers wissen.",
             "header_saved": "Headers opgeslagen. Controleer de verbinding na het herladen.",
             "header_uncertain": "Opslaan onzeker. Open de configuratie opnieuw.",
             "header_closed": "Gesloten zonder opslaan.",

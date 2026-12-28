@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from http.cookiejar import DefaultCookiePolicy
 import os
 import re
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.httpx_client import create_async_httpx_client
+
 from .connection_review import _origin
-from .const import CONF_CUSTOM_HTTP_HEADERS as FIELD, DEFAULT_CONF_BASE_URL
+from .const import CONF_CUSTOM_HTTP_HEADERS as FIELD, DEFAULT_CONF_BASE_URL, DOMAIN
 
 AUTH = frozenset(
     {"authorization", "api-key", "cookie", "openai-organization", "openai-project"}
@@ -40,9 +45,12 @@ _VALUE = re.compile(r"[ -~]{1,8192}")
 
 def destination(data: Mapping[str, Any]) -> str:
     """Resolve environment defaults before asking for approval."""
-    return _origin(
-        data.get("base_url") or os.environ.get("OPENAI_BASE_URL", DEFAULT_CONF_BASE_URL)
+    url = data.get("base_url") or os.environ.get(
+        "OPENAI_BASE_URL", DEFAULT_CONF_BASE_URL
     )
+    if not isinstance(url, str):
+        raise HomeAssistantError("Check the provider address.")
+    return _origin(url)
 
 
 def validate(headers: Mapping[str, str], approved: bool) -> None:
@@ -71,16 +79,61 @@ def validate(headers: Mapping[str, str], approved: bool) -> None:
         raise ValueError("header_limit")
 
 
+def bound_to_destination(data: Mapping[str, Any]) -> bool:
+    """Compare with the approved origin, even after an environment change."""
+    record = data.get(FIELD)
+    try:
+        return isinstance(record, Mapping) and record.get("origin") == destination(data)
+    except HomeAssistantError:
+        return False
+
+
 def checked(data: Mapping[str, Any]) -> dict[str, str]:
     """Fail closed on corrupt settings or a changed effective endpoint."""
     record = data[FIELD]
-    if not isinstance(record, Mapping) or record.get("origin") != destination(data):
+    if not bound_to_destination(data):
         raise ValueError("header_destination")
     headers = record.get("headers")
     if not isinstance(headers, Mapping) or not headers:
         raise ValueError("header_value")
     validate(headers, record.get("override") is True)
     return dict(headers)
+
+
+def masks_api_key(data: Mapping[str, Any]) -> bool:
+    """Check only the field that carries this SDK client's key."""
+    from .helpers import _is_azure_v1_endpoint, api_provider_from_data
+
+    record = data.get(FIELD)
+    headers = record.get("headers") if isinstance(record, Mapping) else None
+    if not isinstance(headers, Mapping):
+        return False
+    legacy = api_provider_from_data(data) == "azure" and not _is_azure_v1_endpoint(
+        data.get("base_url")
+    )
+    field = "api-key" if legacy else "authorization"
+    return any(isinstance(name, str) and name.lower() == field for name in headers)
+
+
+def require_visible_key(data: Mapping[str, Any]) -> None:
+    if masks_api_key(data):
+        raise HomeAssistantError(
+            "A custom header replaces the provider API key. Open Configure → Custom HTTP headers "
+            "to update that header or remove it before replacing the key."
+        )
+
+
+def _pool(hass: HomeAssistant) -> httpx.AsyncClient:
+    """Share HA-managed sockets, never a gateway's cookies, between connections."""
+    key = f"{DOMAIN}.custom_header_pool"
+    client: Any = hass.data.get(key)
+    if client is None:
+        client = create_async_httpx_client(hass)
+        # HTTPX extracts cookies even for send(..., follow_redirects=False).
+        # Only the outer, connection-local client should retain a session.
+        client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=()))
+        hass.data[key] = client
+    return cast(httpx.AsyncClient, client)
 
 
 class _BoundTransport(httpx.AsyncBaseTransport):
@@ -121,10 +174,11 @@ class _BoundTransport(httpx.AsyncBaseTransport):
 
 
 def scoped_client(
-    shared: httpx.AsyncClient, record: Mapping[str, Any], base_url: str | None
+    hass: HomeAssistant, record: Mapping[str, Any], base_url: str | None
 ) -> httpx.AsyncClient:
-    """No independent connection pool. HTTPX enforces the binding on every send."""
+    """Check the binding before allocating a pool and again on every send."""
     headers = checked({FIELD: record, "base_url": base_url})
+    shared = _pool(hass)
     return httpx.AsyncClient(
         transport=_BoundTransport(shared, record["origin"], headers),
         follow_redirects=False,

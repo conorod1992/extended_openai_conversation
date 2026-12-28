@@ -27,12 +27,15 @@ embeddings and image generation.
 2. Choose **Add header** for each pair, for example `X-Title` and
    `Home Assistant`. Use a fixed value. Templates are not evaluated. You can
    reveal a value during entry. To rotate a saved value choose **Replace value**.
-   Names are visible, so keep secrets in the value only.
+   Names are visible, so keep secrets in the value only. To return to the draft
+   without adding or replacing a header, clear the inputs and submit.
 3. Review any account override. `Authorization`, `api-key`, `Cookie`,
    `OpenAI-Organization` and `OpenAI-Project` require separate approval.
-   A custom field replaces the matching field, including after an API key
-   change. Other fields can still be sent. Check which credentials the
-   gateway expects before continuing.
+   A custom field replaces the matching field. Other fields can still be sent.
+   If a header supplies the active credential, replace its value here.
+   **Change API key**, reauthentication and key updates through `change_config`
+   stop when the SDK key is hidden by `Authorization` (OpenAI and Azure v1)
+   or `api-key` (dated Azure). Remove that override before rotating the key.
 4. Choose **Test connection** to send the draft with a model-list request.
    This is optional and can fail on a working gateway without model listing.
    It does not check every model or permission. To go back without sending,
@@ -48,9 +51,11 @@ framing and content transport fields such as `Host`, `Content-Type` and
 `Content-Length` are reserved.
 
 EOAI binds headers to the approved scheme, host and effective port. Use the
-final address because redirects are blocked. Remove the headers and save
-before switching destinations, then add them again after checking the new
-provider. A path change on the same origin can reach a different application.
+final address because redirects are blocked. To switch destinations or
+recover after an environment address changed, choose **Reconfigure** and
+select **Clear custom HTTP headers**. Enter a key for the new destination.
+The connection check omits the old headers. Saving removes them from the
+connection. Add them again only after checking the new provider. A path change on the same origin can reach a different application.
 Review headers before changing paths too.
 
 Home Assistant stores these values in the connection entry alongside the API

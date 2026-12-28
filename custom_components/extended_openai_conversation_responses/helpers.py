@@ -638,12 +638,14 @@ async def get_authenticated_client(
     # One SDK submission per operation. Hidden retries can consume the whole
     # turn budget and send a post-action prompt again without a new receipt.
     client: AsyncClient
-    transport: Any = get_async_client(hass)
-    if custom_headers is not None:
+    transport: Any
+    if custom_headers is None:
+        transport = get_async_client(hass)
+    else:
         from .custom_headers import scoped_client
 
         try:
-            transport = scoped_client(transport, custom_headers, base_url)
+            transport = scoped_client(hass, custom_headers, base_url)
         except (ValueError, HomeAssistantError) as _err:
             raise ProviderEndpointError(
                 "Review or remove Custom HTTP headers in Configure before changing destination."

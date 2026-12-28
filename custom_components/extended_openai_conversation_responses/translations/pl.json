@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Nie udało się potwierdzić aktualizacji. Przed kolejną próbą sprawdź wpis i uruchom diagnostykę.",
             "provider_updated": "Home Assistant zaakceptował ustawienia połączenia. Po konfiguracji sprawdź stan wpisu i uruchom diagnostykę każdego asystenta. Nie zweryfikowano dostępu do modelu.",
             "reauth_successful": "Home Assistant zaakceptował klucz. Sprawdź, czy wpis się ładuje, i uruchom diagnostykę, aby potwierdzić dostęp.",
-            "reauth_failed": "Nie znaleziono połączenia z dostawcą. Otwórz ponownie jego ustawienia i spróbuj jeszcze raz."
+            "reauth_failed": "Nie znaleziono połączenia z dostawcą. Otwórz ponownie jego ustawienia i spróbuj jeszcze raz.",
+            "header_masks_key": "Nagłówek zastępuje klucz API. Edytuj go w Konfiguruj → Własne nagłówki HTTP lub usuń przed zmianą klucza."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Sprawdź dostawcę, pełny adres HTTP lub HTTPS i wersję API Azure. Dla zasobów Azure wybierz Azure. Usuń z adresu dane logowania i fragmenty.",
@@ -31,7 +32,8 @@
             "setup_timed_out": "Upłynął limit czasu testu. Opłata nadal może zostać naliczona. Zaznacz go ponownie lub kontynuuj bez weryfikacji.",
             "setup_azure_environment": "Punkt końcowy Azure z wersją oznaczoną datą może użyć AZURE_OPENAI_AD_TOKEN zamiast tego klucza. Sprawdź to ustawienie lub użyj punktu v1, jeśli wdrożenie go obsługuje.",
             "setup_pending": "Test już trwa. Poczekaj na wynik. Nie wysłano drugiego testu.",
-            "header_destination": "Przed zmianą celu usuń własne nagłówki HTTP w konfiguracji i zapisz zmiany."
+            "header_destination": "Wyczyść własne nagłówki HTTP. Pomiń te nagłówki podczas sprawdzania i usuń przy zapisie. Wpisz klucz dla celu.",
+            "header_masks_key": "Nagłówek zastępuje klucz API. Edytuj go w Konfiguruj → Własne nagłówki HTTP lub usuń przed zmianą klucza."
         },
         "step": {
             "reconfigure": {
@@ -42,13 +44,15 @@
                     "base_url": "Bazowy URL",
                     "api_version": "Wersja API Azure",
                     "organization": "Organizacja",
-                    "skip_authentication": "Pomiń sprawdzanie listy modeli"
+                    "skip_authentication": "Pomiń sprawdzanie listy modeli",
+                    "clear_custom_headers": "Wyczyść własne nagłówki HTTP"
                 },
                 "data_description": {
                     "base_url": "Podaj pełny punkt końcowy ze ścieżką. Dla bezpośredniego połączenia z OpenAI użyj `{openai_base_url}`. Pomiń nazwy użytkowników, hasła i fragmenty adresu.",
                     "api_version": "Dla starszych punktów końcowych Azure podaj wersję lub ustaw OPENAI_API_VERSION. Dla /openai/v1/ zostaw puste.",
                     "organization": "Pozostaw puste, aby użyć wartości domyślnej SDK. Spowoduje to usunięcie organizacji zapisanej we wpisie.",
-                    "skip_authentication": "Tylko dla bram bez listy modeli. Żądania nadal używają klucza."
+                    "skip_authentication": "Tylko dla bram bez listy modeli. Żądania nadal używają klucza.",
+                    "clear_custom_headers": "Pomiń te nagłówki podczas sprawdzania i usuń przy zapisie. Wpisz klucz dla celu."
                 }
             },
             "reconfigure_confirm": {
@@ -417,7 +421,7 @@
             },
             "header_value": {
                 "title": "Dodaj nagłówek / Zastąp wartość",
-                "description": "Dla {origin} · Zastępuje **{name}**. Wpisz stałą wartość. Możesz ją ujawnić tylko podczas wpisywania. Zamknięcie usuwa szkic.",
+                "description": "Dla {origin} · Zastępuje **{name}**. Wpisz stałą wartość. Możesz ją ujawnić tylko podczas wpisywania. Zamknięcie usuwa szkic. Wyczyść pola i zatwierdź, aby wrócić do szkicu.",
                 "data": {
                     "name": "Nazwa nagłówka",
                     "value": "Wartość prywatna"
@@ -437,7 +441,7 @@
             },
             "header_override": {
                 "title": "Zezwól na zastąpienie",
-                "description": "**{name}** może zmienić konto lub dane dostępu do {origin} nawet po zmianie klucza. Pozostaw wyłączone, aby anulować.",
+                "description": "**{name}** może zmienić konto lub zastąpić klucz API dla {origin}. Pozostaw wyłączone, aby anulować.",
                 "data": {
                     "approve": "Zezwól na zastąpienie"
                 }
@@ -478,7 +482,7 @@
             "options_changed": "Ustawienia zmienione. Otwórz ponownie i sprawdź.",
             "header_admin": "Wymagane aktywne konto administratora.",
             "header_changed": "Zmiana dostępu lub ustawień. Otwórz ponownie konfigurację.",
-            "header_address": "Sprawdź adres podczas ponownej konfiguracji.",
+            "header_address": "Sprawdź adres podczas ponownej konfiguracji. Wyczyść własne nagłówki HTTP.",
             "header_saved": "Nagłówki zapisane. Sprawdź połączenie po przeładowaniu.",
             "header_uncertain": "Zapis niepewny. Otwórz ponownie konfigurację.",
             "header_closed": "Zamknięto bez zapisu.",
