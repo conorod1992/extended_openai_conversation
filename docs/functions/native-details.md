@@ -194,8 +194,10 @@ set `automation_mode` under `function` and review the description before saving.
   `automation eoai: !include eoai_automations.yaml` as a separate top-level
   entry in `configuration.yaml`. Keep your existing automation include.
   Check the configuration and restart Home Assistant. Reserve this file for
-  EOAI. It rejects symlinks and files with multiple hard links at the initial
-  ownership check. No existing automations are moved.
+  EOAI. It rejects symlinks and files with multiple hard links. If EOAI
+  detects a replacement during reload, even one with identical contents,
+  it keeps the recovery file and stops before confirming success or rolling
+  back the change. No existing automations are moved.
 - **Create an automation in shared automations.yaml** (`shared`, also used
   when the field is omitted) retains the original write behaviour.
 

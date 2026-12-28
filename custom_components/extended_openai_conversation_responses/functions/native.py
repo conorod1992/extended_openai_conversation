@@ -697,6 +697,19 @@ def _recorder(hass: HomeAssistant) -> recorder.Recorder:
         raise RecorderReadError(RecorderProblem.UNAVAILABLE) from err
 
 
+_MANAGED_RELOAD_CONFLICT = (
+    "eoai_automations.yaml changed during the save or reload. Review the saved file "
+    "and any .eoai-recovery-* file beside it before retrying."
+)
+
+
+def _published_managed_revision(path: Path) -> tuple[int, ...]:
+    try:
+        return _automation_revision(path, standalone=True)
+    except OSError, HomeAssistantError:
+        raise HomeAssistantError(_MANAGED_RELOAD_CONFLICT) from None
+
+
 def _check_managed_revision(path: Path, expected: tuple[int, ...]) -> None:
     try:
         if _automation_revision(path, standalone=True) == expected:
@@ -1211,13 +1224,42 @@ class NativeFunction(Function):
 
         async def update() -> str:
             recovery = automation_path.with_name(f".eoai-recovery-{uuid4().hex}")
-            previous, raw_config, written = await hass.async_add_executor_job(
-                _append_automation_atomic,
-                automation_path,
-                config,
-                recovery,
-                managed_revision,
-            )
+
+            def publish() -> tuple[str | None, str, str, tuple[int, ...] | None]:
+                previous, raw, written = _append_automation_atomic(
+                    automation_path, config, recovery, managed_revision
+                )
+                revision = (
+                    _published_managed_revision(automation_path)
+                    if managed_revision is not None
+                    else None
+                )
+                return previous, raw, written, revision
+
+            (
+                previous,
+                raw_config,
+                written,
+                published,
+            ) = await hass.async_add_executor_job(publish)
+
+            def finish(rollback: bool) -> None:
+                # A replacement can contain the very same YAML. Check the
+                # published file before either rolling back or releasing recovery.
+                if (
+                    published is not None
+                    and _published_managed_revision(automation_path) != published
+                ):
+                    raise HomeAssistantError(_MANAGED_RELOAD_CONFLICT)
+                if rollback:
+                    _restore_automation_file(automation_path, previous, written)
+                _finish_automation_write(
+                    automation_path,
+                    previous if rollback else written,
+                    recovery,
+                    previous,
+                )
+
             rollback_failed = False
             try:
                 await hass.services.async_call(
@@ -1236,21 +1278,12 @@ class NativeFunction(Function):
                     )
             except Exception:
                 try:
-                    await hass.async_add_executor_job(
-                        _restore_automation_file, automation_path, previous, written
-                    )
-                    await hass.async_add_executor_job(
-                        _finish_automation_write,
-                        automation_path,
-                        previous,
-                        recovery,
-                        previous,
-                    )
+                    await hass.async_add_executor_job(finish, True)
                 except Exception as rollback_err:
                     if not has_secrets:
                         if isinstance(rollback_err, HomeAssistantError):
                             raise HomeAssistantError(
-                                "Automation reload failed and automations.yaml changed before "
+                                f"Automation reload failed and {filename} changed before "
                                 "rollback. Check the saved file and any .eoai-recovery-* "
                                 "file beside it before retrying."
                             ) from rollback_err
@@ -1271,13 +1304,7 @@ class NativeFunction(Function):
             else:
                 # A concurrent editor may have saved during HA's asynchronous reload.
                 # Never attempt a rollback over that save or announce stale success.
-                await hass.async_add_executor_job(
-                    _finish_automation_write,
-                    automation_path,
-                    written,
-                    recovery,
-                    previous,
-                )
+                await hass.async_add_executor_job(finish, False)
                 hass.bus.async_fire(
                     EVENT_AUTOMATION_REGISTERED,
                     {"automation_config": event_config, "raw_config": raw_config},
