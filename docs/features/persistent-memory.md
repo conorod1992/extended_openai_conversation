@@ -18,6 +18,16 @@ in **Data & Memory → Memories**.
 
 Automatic context requires genuine lexical evidence at the normal threshold, or an independently qualifying semantic match. Fuzzy-only typo evidence does not admit automatic context. This intentionally favors precision for unrelated initial model-handled requests; explicit `memory_search` and service searches retain typo recovery (for example `wifii` → WiFi). Eligibility is checked before pagination. A limit change applies on the next turn to the readable records in the existing bundle, in their original order.
 
+## Why did it remember this?
+
+Open **Data & Memory → Memories**. Check the owner and memory type, then expand **Why did it remember this?** on a saved item. The panel shows the recorded source and whether automatic recall is enabled. Long-term records have no automatic expiry. [Short-term records](temporary-memory.md) show their own expiry.
+
+When EOAI has a matching live session, the panel can report whether the latest eligible prompt for that owner included the current item automatically, included an earlier version or left it out. It also shows how the session was identified and when the session expires if idle. A signed-in user takes priority. A device assignment cannot identify the speaker.
+
+This view describes automatic prompt assembly. It cannot tell which facts shaped the model’s answer. A tool lookup, conversation history, Knowledge or the archive could supply information separately. Guest and private turns are excluded. Session details can disappear on expiry, replacement, reload or restart. Opening the explanation does not extend the session or create a history of prompt contents.
+
+Use **Edit** to correct the item or **Delete** to remove it. Previous replies and backups can retain copies. Refresh the list if the item changed while you were viewing it. On a [read-only assistant](read-only-assistant.md), authorised users can still manage records here even though the conversation cannot change them.
+
 ## Retrieval modes
 
 **Keyword matching** (lightweight lexical) is the default and is fully local. It uses deterministic BM25-style IDF and term-frequency scoring, phrase bonuses, stemming and normalization, conservative prefix/one-edit typo matching, and category, subject, and canonical-key matches. A minimum relevance threshold filters weak matches, and equal scores use stable memory-ID order.

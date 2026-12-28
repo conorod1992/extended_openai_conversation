@@ -41,10 +41,14 @@ test("old tab cannot overwrite a newer candidate save", async ({context, request
   await oldPage.goto(fixtureUrl({client: "old", frontendRoot: oldFrontendRoot}));
   let oldPanel = oldPage.locator("extended-openai-management-panel");
   await expect(oldPanel.locator('[data-config="__title"]')).toHaveValue(expectedTitle);
+  // The model moved from Basics to its own subsection after 7.0.2.
+  const separateModel = !await oldPanel.locator('[data-config="chat_model"]').count();
+  if (separateModel) await oldPanel.locator('.subsection-nav button[data-subsection="model-responses"]').click();
   await expect(oldPanel.locator('[data-config="chat_model"]')).toHaveValue(expectedModel);
+  if (separateModel) await oldPanel.locator('.subsection-nav button[data-subsection="basics"]').click();
 
-  // This is a genuine released frontend module. It can read the candidate backend,
-  // but its 6.8.3 configuration save does not carry a revision.
+  // The supported 6.8.3 fixture omits revisions. 7.0.2 carries a revision
+  // from the first read, which becomes stale when the candidate tab saves.
   await oldPanel.locator('[data-config="__title"]').fill(staleTitle);
   await oldPanel.locator("#save-config").click();
   await waitForOldSaveToBlock(request);
@@ -66,8 +70,23 @@ test("old tab cannot overwrite a newer candidate save", async ({context, request
   const released = await request.post(`${controlUrl}/release`);
   expect(released.ok()).toBeTruthy();
 
-  await expect(oldPanel.locator("#toast")).toContainText("Unable to save configuration");
-  await expect(oldPanel.locator("#toast")).toContainText("revision");
+  const toast = oldPanel.locator("#toast");
+  if (process.env.VERSION_SKEW_OLD_VERSION.startsWith("6.")) {
+    await expect(toast).toContainText("Unable to save configuration");
+    await expect(toast).toContainText("Configuration revision is required");
+  } else {
+    await expect(toast).toContainText("The saved configuration changed");
+    await expect(toast).toContainText(/load the latest settings|refresh settings/i);
+    await expect(toast).not.toContainText("outcome is unknown");
+  }
+  await expect(oldPanel.locator('[data-config="__title"]')).toHaveValue(staleTitle);
+  expect(oldErrors.badResponses).toEqual(["400 POST " + backendUrl + "?client=old"]);
+  expect(oldErrors.requestFailures).toEqual([]);
+  expect(await oldPage.evaluate(() => ({
+    errors: window.browserHarness.windowErrors,
+    rejections: window.browserHarness.rejections,
+    failures: window.browserHarness.outcomes.filter(outcome => outcome?.success === false).length,
+  }))).toEqual({errors: [], rejections: [], failures: 1});
 
   // The candidate tab still observes its authoritative state after the delayed old
   // response completes.

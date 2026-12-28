@@ -167,7 +167,9 @@ for (const bundled of [false, true]) {
           ...result.preview,
           selected_sections:selected,
           enables_camera_inspection:selected.includes("configuration"),
-          shortcut_creation:{restored:{policy:"off"}},
+          read_only:window.reviewReadOnly === true,
+          shortcut_creation:{restored:window.reviewReadOnly
+            ? {policy:"anyone", mode:"proactive", guest_mode:true} : {policy:"off"}},
         }};
       };
     });
@@ -185,6 +187,20 @@ for (const bundled of [false, true]) {
     await expect(summary).toContainText(warning);
     await apply.click();
     await expect(panel.locator("#confirm-dialog")).toContainText(warning);
+    await panel.locator("#confirm-cancel").click();
+    await page.evaluate(() => {window.reviewReadOnly = true;});
+    await config.uncheck();
+    await expect(apply).toBeEnabled();
+    await expect(summary).not.toContainText("Read-only blocks");
+    await config.check();
+    await expect(summary).toContainText("If you turn off read-only, shared voice requests could send a still");
+    await expect(summary).toContainText("This includes anyone using a shared satellite.");
+    await expect(summary).toContainText("The assistant could also suggest rules.");
+    await expect(summary).toContainText("Guest Mode restrictions still apply.");
+    await expect(summary).not.toContainText("Request Rule creation after import");
+    await apply.click();
+    await expect(panel.locator("#confirm-dialog")).toContainText("If you turn off read-only");
+    await expect(panel.locator("#confirm-accept")).toHaveClass(/danger/);
     await panel.locator("#confirm-cancel").click();
     expect(await page.evaluate(() => browserHarness.calls.filter(m => m.action === "import_restore"))).toEqual([]);
     await expectHarnessClean(page, errors);

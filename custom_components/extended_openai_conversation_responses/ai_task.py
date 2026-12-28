@@ -43,7 +43,11 @@ from .request_context import conversation_invocation
 from .schema_errors import SCHEMA_ERRORS
 from .schema_normalization import normalize_exclusive_bounds
 from .strict_json import strict_json_loads
-from .tool_replay_guard import clear_unacknowledged_calls, remember_unacknowledged_calls
+from .tool_replay_guard import (
+    clear_unacknowledged_calls,
+    remember_unacknowledged_calls,
+    turn_action_receipt,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -515,8 +519,9 @@ class ExtendedOpenAITaskEntity(
                     err,
                 )
                 message = provider_user_message(err)
+            receipt = turn_action_receipt(self, chat_log, existing_content_ids)
             provider_failure = HomeAssistantError(
-                f"AI Task provider request failed: {message}"
+                f"{receipt} AI Task provider request failed: {message}".lstrip()
             )
         finally:
             if not continuation_accepted:

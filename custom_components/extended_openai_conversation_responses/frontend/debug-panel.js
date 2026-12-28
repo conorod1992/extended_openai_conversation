@@ -391,6 +391,8 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       }
       const link = document.createElement("a");
       link.href = url.href;
+      // WebKit can close the new tab without saving an attachment unless download is explicit.
+      link.download = "";
       link.target = "_blank";
       link.rel = "noopener";
       link.referrerPolicy = "no-referrer";

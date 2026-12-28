@@ -57,13 +57,12 @@ async def test_concurrent_429_burst_has_bounded_independent_sdk_retries(
     stress_trace: list[dict],
     mode: str,
 ) -> None:
-    """EOAI currently inherits the SDK's bounded retry policy, including Retry-After."""
+    """A concurrent burst produces one failed submission per explicit turn."""
     MockUser(id=_OWNER, name="Backpressure owner", is_owner=True).add_to_hass(hass)
     agents = [await _agent(hass, mode) for _ in range(2)]
     raw = _raw_client(agents[0])
     assert raw._client is _raw_client(agents[1])._client
-    retries = raw.max_retries
-    assert retries == 2, "update the bounded attempt assertion if SDK policy changes"
+    assert raw.max_retries == _raw_client(agents[1]).max_retries == 0
     markers = tuple(f"Burst-{index}" for index in range(4))
     attempts: Counter[str] = Counter()
     first_arrivals = 0
@@ -108,13 +107,25 @@ async def test_concurrent_429_burst_has_bounded_independent_sdk_retries(
         ),
         timeout=30,
     )
-    assert [_speech(result) for result in results] == [
+    assert all(result.response.error_code for result in results)
+    assert attempts == Counter({marker: 1 for marker in markers})
+    # Recovery needs an explicit new request. Each agent owns its own failures.
+    for agent in agents:
+        assert agent._usage.totals.conversation_count == 2
+        assert agent._usage.totals.failed_request_count == 2
+    recovered = await asyncio.wait_for(
+        asyncio.gather(*(
+            _say(hass, agents[index % 2], marker)
+            for index, marker in enumerate(markers)
+        )), timeout=30
+    )
+    assert [_speech(result) for result in recovered] == [
         f"Recovered {marker}" for marker in markers
     ]
     assert attempts == Counter({marker: 2 for marker in markers})
     for agent in agents:
-        assert agent._usage.totals.conversation_count == 2
-        assert agent._usage.totals.failed_request_count == 0
+        assert agent._usage.totals.conversation_count == 4
+        assert agent._usage.totals.failed_request_count == 2
         assert (
             len(
                 [
@@ -130,7 +141,7 @@ async def test_concurrent_429_burst_has_bounded_independent_sdk_retries(
         stress_trace,
         "concurrent_429",
         mode=mode,
-        conversations=4,
+        conversations=8,
         agents=2,
         attempts=dict(attempts),
     )

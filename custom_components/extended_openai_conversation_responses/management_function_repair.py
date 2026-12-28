@@ -10,7 +10,7 @@ from functools import lru_cache
 from hashlib import sha256
 import logging
 from time import perf_counter
-from typing import Any
+from typing import Any, cast
 from weakref import ReferenceType, ref
 
 import yaml
@@ -35,6 +35,7 @@ from .agent_config import (
     parse_configured_function_tools,
     project_agent_config_updates,
     require_persistable_function_yaml,
+    tool_validation_state,
     validate_agent_title,
     validate_function_groups,
     validate_function_tools,
@@ -84,7 +85,7 @@ _LOGGER = logging.getLogger(__name__)
 _STALE_CONFIGURATION_ERROR = (
     "Agent configuration changed in another tab; reload before saving"
 )
-_health_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+type _HealthCache = OrderedDict[tuple[str, str], dict[str, Any]]
 _HEALTH_CACHE_LIMIT = 128
 _PROJECTION_CACHE_LIMIT = 128
 _MISSING = object()
@@ -150,14 +151,23 @@ def _remember_revision_lineage(
     _revision_lineages[key] = (owner, data, title, revision)
 
 
+def _health_cache() -> _HealthCache:
+    """Do not publish an isolated validator's failures to assistant summaries."""
+    state = tool_validation_state()
+    if state is None:
+        return OrderedDict()
+    return cast(_HealthCache, state.setdefault("health", OrderedDict()))
+
+
 def peek_function_tool_health(options: dict[str, Any]) -> dict[str, Any] | None:
     """Read an existing health projection without parsing or validating tools."""
     key = _function_tools_cache_key(options)
     if not cacheable_authored_config(key[1]):
         return None
-    health = _health_cache.get(key)
+    cache = _health_cache()
+    health = cache.get(key)
     if health is not None:
-        _health_cache.move_to_end(key)
+        cache.move_to_end(key)
     return deepcopy(health) if health is not None else None
 
 
@@ -166,14 +176,15 @@ def management_function_tool_health(options: dict[str, Any]) -> dict[str, Any]:
     key = _function_tools_cache_key(options)
     if not cacheable_authored_config(key[1]):
         return _uncached_function_tool_health(options)
-    cached = _health_cache.get(key)
+    cache = _health_cache()
+    cached = cache.get(key)
     if cached is not None:
-        _health_cache.move_to_end(key)
+        cache.move_to_end(key)
         return deepcopy(cached)
     health = _uncached_function_tool_health(options)
-    _health_cache[key] = deepcopy(health)
-    if len(_health_cache) > _HEALTH_CACHE_LIMIT:
-        _health_cache.popitem(last=False)
+    cache[key] = deepcopy(health)
+    if len(cache) > _HEALTH_CACHE_LIMIT:
+        cache.popitem(last=False)
     return health
 
 

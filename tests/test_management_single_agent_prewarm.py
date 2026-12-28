@@ -154,6 +154,7 @@ async def test_failed_warm_task_does_not_affect_setup(monkeypatch, caplog) -> No
     assert not [record for record in caplog.records if record.levelno >= 30 and record.name != "custom_components.extended_openai_conversation_responses.model_lifecycle"]
 
 
+@pytest.mark.usefixtures("hass")
 async def test_cancelled_warm_and_unload_do_not_resurrect_projection(
     monkeypatch,
 ) -> None:
@@ -199,6 +200,7 @@ def _read_request(hass, entry):
     )
 
 
+@pytest.mark.usefixtures("hass")
 async def test_valid_prewarm_builds_the_snapshot_reused_by_first_read(
     monkeypatch,
 ) -> None:
@@ -232,6 +234,7 @@ async def test_valid_prewarm_builds_the_snapshot_reused_by_first_read(
     assert subentry.data == original_data
 
 
+@pytest.mark.usefixtures("hass")
 async def test_repairable_prewarm_reuses_quarantine_on_first_read(
     monkeypatch,
 ) -> None:
@@ -246,7 +249,6 @@ async def test_repairable_prewarm_reuses_quarantine_on_first_read(
     subentry.data = {**subentry.data, "functions": yaml.safe_dump([*tools, invalid])}
     original_data = deepcopy(subentry.data)
     monkeypatch.setattr(repair, "_persisted_projections", OrderedDict())
-    function_analysis._cached_isolated_function_tools.cache_clear()
     isolate = Mock(wraps=function_analysis._isolate_function_tools_uncached)
     monkeypatch.setattr(function_analysis, "_isolate_function_tools_uncached", isolate)
 
@@ -259,6 +261,7 @@ async def test_repairable_prewarm_reuses_quarantine_on_first_read(
     assert subentry.data == original_data
 
 
+@pytest.mark.usefixtures("hass")
 async def test_function_mutation_after_prewarm_rebuilds_current_snapshot(
     monkeypatch,
 ) -> None:
@@ -280,6 +283,7 @@ async def test_function_mutation_after_prewarm_rebuilds_current_snapshot(
     assert snapshot.call_count == 2
 
 
+@pytest.mark.usefixtures("hass")
 async def test_replaced_data_during_executor_parse_cannot_publish_old_snapshot(
     monkeypatch,
 ) -> None:

@@ -57,12 +57,15 @@ def _preset(
     }
     if strict is not None:
         spec["strict"] = strict
+    function = {"type": "native", "name": implementation}
+    if implementation == "get_statistics":
+        function["statistics_format"] = "measurements"
     return {
         "label": label,
         "implementation": implementation,
         "tool": {
             "spec": spec,
-            "function": {"type": "native", "name": implementation},
+            "function": function,
             **({ACTION_TIMING_OPTION: True} if action_timing else {}),
         },
     }
@@ -248,9 +251,10 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         "Retrieve Home Assistant energy dashboard configuration and preferences.",
     ),
     _preset(
-        "Get statistics",
+        "Get statistics with units",
         "get_statistics",
-        "Retrieve Home Assistant long-term statistics for a time period.",
+        "Read Home Assistant statistics with units and an effective local window. "
+        "Use each series' returned unit. Missing or unsupported values are unknown, never zero.",
         {
             "statistic_ids": {
                 "type": "array",
@@ -262,26 +266,37 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
                     "Assist; external integration statistics are also supported."
                 ),
             },
-            "start_time": {"type": "string", "description": "ISO 8601 start time."},
-            "end_time": {"type": "string", "description": "ISO 8601 end time."},
+            "start_time": {
+                "type": "string",
+                "description": "ISO 8601 start with time zone.",
+            },
+            "end_time": {
+                "type": "string",
+                "description": "ISO 8601 end with time zone, exclusive by default. For yesterday use today's local midnight.",
+            },
+            "end_mode": {
+                "type": "string",
+                "enum": ["exclusive", "include_period"],
+                "description": "Use exclusive unless the user also wants the calendar period starting at the end. include_period applies only to day, week, month or year.",
+            },
             "period": {
                 "type": "string",
                 "enum": _STATISTICS_PERIODS,
-                "description": "Aggregation period; defaults to day.",
+                "description": "Default day. Calendar periods expand to whole local days, weeks (Monday start), months or years. Hour and 5minute select bucket starts in the requested interval.",
             },
             "units": {
                 "type": "object",
                 "description": (
-                    "Optional unit conversions keyed by Home Assistant unit class, "
-                    "for example power, energy, or temperature. Values are Home "
-                    "Assistant unit strings."
+                    'Optional unit conversions by Home Assistant unit class, e.g. {"temperature":"°F","energy":"kWh"}. '
+                    "Omit for Home Assistant display units."
                 ),
                 "additionalProperties": {"type": "string"},
             },
             "types": {
                 "type": "array",
                 "items": {"type": "string", "enum": _STATISTICS_TYPES},
-                "description": "Statistic value types to return; defaults to change.",
+                "minItems": 1,
+                "description": "Omit for change on cumulative series and mean on other series. last_reset is a timestamp.",
             },
         },
         ["statistic_ids", "start_time", "end_time"],

@@ -22,6 +22,7 @@ from custom_components.extended_openai_conversation_responses.functions.script i
 )
 from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import service as service_helpers
 from tests.test_remote_response_bounds import _FakeResponse, _FakeSession, _rest_config
 
 
@@ -173,9 +174,9 @@ def test_indirect_feature_filter_preserves_explicit_unsupported_targets(
     }
     registered = [SimpleNamespace(entities=entities)] if platforms else entities
     dispatch = (
-        ha_actions.service_helpers.batched_entity_service_call
+        service_helpers.batched_entity_service_call
         if batched
-        else ha_actions.service_helpers.entity_service_call
+        else service_helpers.entity_service_call
     )
     service = SimpleNamespace(
         job=SimpleNamespace(

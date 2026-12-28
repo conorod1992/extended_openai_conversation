@@ -48,6 +48,8 @@ TEST_PATHS=(
   tests_real_ha/test_native_indirect_target_resolution.py
   tests_real_ha/test_native_multi_indirect_target_union.py
   tests_real_ha/test_native_automation_acceptance.py
+  tests_real_ha/test_compatible_setup.py
+  tests_real_ha/test_native_measurements.py
   tests_real_ha/test_native_recorder_acceptance.py
   tests_real_ha/test_native_registry_state_disagreement.py
   tests_real_ha/test_native_service_disappearance.py

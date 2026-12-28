@@ -17,9 +17,11 @@ function freshState() {
       title: "Jarvis", revision: "fixture-7",
       config: {
         chat_model: "gpt-5-mini", api_mode: "responses", prompt: "", max_tokens: 1200, temporary_memory: "off",
+        provider_timeout: 180, satellite_provider_timeout: 90,
+        speech_processing_enabled: false, speech_strip_markdown: true, speech_skip_struck: true, speech_strip_urls: true,
         web_search_context: "medium",
         max_function_calls_per_conversation: 8, function_tool_error_recovery: true,
-        camera_inspection: false, repeat_last_response: true, shortcut_creation_mode: "disabled", shortcut_creation: "off", shortcut_creators: [],
+        camera_inspection: false, read_only: false, repeat_last_response: true, shortcut_creation_mode: "disabled", shortcut_creation: "off", shortcut_creators: [],
         shortcut_creation_in_guest_mode: false,
         continue_conversation: "never",
         usage_request_retention_days: 30, usage_run_retention_days: 30,
@@ -174,6 +176,14 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
       ? {today: {date: "2026-03-30", total_tokens: 42}, month: {total_tokens: 42}, lifetime: {total_tokens: 42}}
       : {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999, api_request_count: 15, conversation_count: 8}};
     if (key === "diagnostics/test_agent") return {status: "passed", checks: [{name: "Model access", status: "passed", message: "Selected model is available"}]};
+    if (key === "diagnostics/support_preview") return {
+      schema:1, assistant:"conversation", provider:"openai", read_only:false,
+      core:"2026.12.3", sdk:"3.26.0", integration:"7.0.2", catalogue_model:true,
+      configured_api:"auto", effective_api:"responses", definitions:2,
+      ...(message.settings?.include_debug === true ? {capture:{
+        incomplete:false, phase:"function_tool_execution", result:"failed", effect:"uncertain",
+      }} : {}),
+    };
     if (key === "conversations/settings") return {archive_enabled: true, archive_retention_days: 30, archive_model_search_enabled: false};
     if (key === "knowledge/list") {
       if (partialOverview) throw new Error("Knowledge fixture unavailable");
@@ -279,6 +289,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
       for (const field of ["usage_request_retention_days", "usage_run_retention_days"]) if (field in updates) updates[field] = Number(updates[field]);
       state.configuration = {...state.configuration, title: message.title ?? state.configuration.title, revision: `${state.configuration.revision}x`, config: {...state.configuration.config, ...updates}};
       state.agent.title = state.configuration.title; state.agent.model = state.configuration.config.chat_model;
+      state.agent.read_only = state.configuration.config.read_only;
       state.agent.temporary_memory = state.configuration.config.temporary_memory; counts(); save();
       return {valid: true, errors: {}, ...clone(state.configuration), agent: {
         ...clone(state.agent),

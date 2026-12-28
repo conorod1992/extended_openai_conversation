@@ -585,6 +585,34 @@ def test_supported_sdk_policy_matches_matrix_and_manifest_ceiling():
     assert (SUPPORTED_SDK_LANES[0], SUPPORTED_SDK_LANES[-1]) == (floor, ceiling)
 
 
+def test_mutation_baselines_use_matching_released_core_and_fixtures():
+    """Prevent a broad plugin requirement from replacing the chosen stable Core."""
+    from scripts.run_mutation_campaign import MUTMUT_VERSION
+
+    steps = workflow("mutation.yml")["jobs"]["mutation"]["steps"]
+    [install] = [
+        step for step in steps if "ci/install_ha_test_plugin.py" in step.get("run", "")
+    ]
+    assert "if" not in install
+    script = install["run"]
+    sequence = [
+        "https://pypi.org/pypi/homeassistant/json",
+        'python ci/resolve_ha_test_plugin.py "$VERSION"',
+        "requirements_test.txt",
+        f'"mutmut=={MUTMUT_VERSION}"',
+        'python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"',
+        "python ci/install_ha_dependencies.py --manifest",
+        "python -m pip check",
+    ]
+    positions = [script.index(token) for token in sequence]
+    assert positions == sorted(positions)
+    remaining = steps[steps.index(install) + 1 :]
+    for step in remaining:
+        assert "pip install" not in step.get("run", "")
+    for runner in ("run_contract_sensitivity.py", "run_mutation_campaign.py"):
+        assert any(runner in step.get("run", "") for step in remaining)
+
+
 def test_mutation_dispatch_can_certify_the_complete_campaign_matrix():
     data = workflow("mutation.yml")
     triggers = data.get("on", data.get(True))

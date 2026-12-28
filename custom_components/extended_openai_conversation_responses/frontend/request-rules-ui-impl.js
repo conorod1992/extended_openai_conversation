@@ -91,7 +91,7 @@ export function requestRulesDialog() {
 <div id="rule-action-sequence-host"></div>
 <p class="help">To generate a reply using action results or templates, add a <strong>Set conversation response</strong> action.</p>
 <p id="rule-action-slot-help" class="help" hidden>Capture variables in actions <code id="rule-action-slot-list"></code></p>
-<label class="matching-setting"><span class="matching-copy"><span class="matching-title">Continue to AI</span><small>Send the request after actions complete normally.</small></span><span class="switch-control"><input id="rule-local-continue-to-ai" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></span></label>
+<label class="matching-setting"><span class="matching-copy"><span class="matching-title" id="rule-handoff-title">Continue to AI</span><small id="rule-handoff-help" role="status">Send the request after actions complete normally. Leave off for a local reply.</small></span><span class="switch-control"><input id="rule-local-continue-to-ai" type="checkbox" role="switch" aria-labelledby="rule-handoff-title" aria-describedby="rule-handoff-help"><span class="switch-track" aria-hidden="true"></span></span></label>
 </div>
 <div id="rule-routing-config" hidden>
 <p class="help" id="rule-routing-scope-help" hidden>The assistant acknowledges the change locally. These settings apply for the rest of this conversation.</p>
@@ -388,6 +388,16 @@ function captureRuleEditorOwner(panel) {
   return ()=>ownsIntent() && configurationSubmissionIsCurrent(panel,owner);
 }
 
+function describeHandoff(root) {
+  const help = root.querySelector("#rule-handoff-help");
+  const message = !root.querySelector("#rule-local-continue-to-ai").checked
+    ? "Send the request after actions complete normally. Leave off for a local reply."
+    : root.querySelector("#rule-skip-function_tools").value === "skip"
+      ? "AI can reply after the actions finish. It cannot run Function Tools for this request."
+      : "AI could repeat a local action. If you only need a reply, choose Skip under Function Tools below.";
+  if (help.textContent !== message) help.textContent = message;
+}
+
 function refreshEditor(panel) {
   const root=panel.shadowRoot, q=(selector)=>root.querySelector(selector);
   const behaviour = q("#rule-action-type").value;
@@ -402,6 +412,7 @@ function refreshEditor(panel) {
   if (patternLimit) phrases.setAttribute("aria-invalid","true");
   else phrases.removeAttribute("aria-invalid");
   q("#rule-local-config").hidden=!local;
+  if (local) describeHandoff(root);
   q("#rule-routing-config").hidden=local;
   q("#rule-routing-scope-help").hidden=!settingsOnly;
   q("#rule-response-section").hidden=!local && !settingsOnly;
@@ -477,6 +488,7 @@ export function bindRequestRuleEditor(panel) {
   for (const id of ["action-type", "match", "local-continue-to-ai", "ai-input-mode", "ai-input-capture", "reset", "matching-behavior"]) {
     q("#rule-" + id)?.addEventListener("change", () => refreshEditor(panel));
   }
+  q("#rule-skip-function_tools")?.addEventListener("change",()=>describeHandoff(panel.shadowRoot));
   const routingModelChanged = () => {
     editorState(panel).retainSavedRoutingEffort = false;
     refreshEditor(panel);

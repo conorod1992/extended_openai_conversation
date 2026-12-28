@@ -52,7 +52,10 @@ for(const guest of [true,false])test(`${guest?"Guest Mode":"Quiet Hours"} natura
   await page.goto(fixtureUrl("overview"));
   const panel=page.locator("extended-openai-management-panel");
   await expect(panel.locator(".dashboard-grid")).toBeVisible();
-  await page.clock.install();
+  // Start the short-lived period only after the clock has stopped. A slow
+  // first render must not consume the 300 ms before the watcher is armed.
+  await page.clock.install({time:new Date("2026-01-15T12:00:00Z")});
+  await page.clock.pauseAt(new Date("2026-01-15T12:01:00Z"));
   await panel.evaluate(async(host,guest)=>{
     const original=host._hass.callWS;
     let reads=0;
@@ -85,6 +88,8 @@ for(const guest of [true,false])test(`${guest?"Guest Mode":"Quiet Hours"} natura
   const url = guest ? "capabilities/guest-mode" : "capabilities/quiet-hours";
   const focused = panel.locator(guest ? "#guest-start" : "#qh-start");
   await focused.focus();
+  await expect(panel.locator(guest?"[data-guest-live-status]":"[data-qh-live-badge]")).toContainText("Active");
+  await page.clock.fastForward(550);
   await expect(panel.locator(guest?"[data-guest-live-status]":"[data-qh-live-badge]")).toContainText("Inactive");
   await expect(focused).toBeFocused();
   expect(await panel.evaluate((host,guest)=>guest?host._guestDraft.guest_excluded_entities:host._quietHoursDraft.max_volume,guest)).toEqual(guest?["light.keep_draft"]:0.37);
@@ -128,6 +133,7 @@ for(const guest of [true,false])test(`${guest?"Guest Mode":"Quiet Hours"} natura
     await expect(panel.locator("#qh-wake")).toHaveValue("on");
     await expect(panel.locator("#qh-volume")).toHaveValue("46");
     await expect(panel.locator("#qh-volume-value")).toHaveText("46%");
+    await expect(panel.locator("#qh-volume")).toHaveAttribute("aria-valuetext","46%");
     await start.focus();
     await expect(end).toHaveValue("06:30");
     await expect(start).toBeFocused();
@@ -450,3 +456,49 @@ for (const bundled of [false, true]) {
     });
   }
 }
+
+
+test("Quiet Hours gives the limit a stable name, spoken percentage and zero warning", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.setViewportSize({width:320,height:780});
+  const url = fixtureUrl("capabilities/quiet-hours", "&theme=dark");
+  await page.goto(url);
+  const panel = page.locator("extended-openai-management-panel");
+  const toggle = panel.getByRole("switch", {name:"Enable daily schedule",exact:true});
+  await expect(toggle).toHaveAccessibleDescription(/takes effect immediately after saving/);
+  expect(await toggle.evaluate(node => node.labels.length)).toBe(1);
+  const enabled = await toggle.isChecked();
+  await panel.getByText("Enable daily schedule", {exact:true}).click();
+  await expect(toggle).toBeChecked({checked:!enabled});
+  await toggle.click();
+  await expect(toggle).toBeChecked({checked:enabled});
+  await toggle.press("Space");
+  await expect(toggle).toBeChecked({checked:!enabled});
+  await toggle.press("Space");
+  await expect(toggle).toBeChecked({checked:enabled});
+  const limit = panel.getByRole("slider", {name:"Starting volume limit",exact:true});
+  const chime = panel.getByRole("combobox", {name:"Wake-word sound",exact:true});
+  await expect(chime).toHaveAccessibleDescription(/Requires a compatible switch/);
+  await limit.press("Home");
+  await expect(limit).toBeFocused();
+  await expect(limit).toHaveValue("0");
+  await expect(limit).toHaveAttribute("aria-valuetext","0%");
+  await expect(limit).toHaveAccessibleDescription(/At 0%.*inaudible.*even if you edit the limit/);
+  await limit.press("ArrowRight");
+  await expect(limit).toHaveValue("1");
+  await expect(limit).toHaveAttribute("aria-valuetext","1%");
+  await expect(limit).toHaveAccessibleDescription(/detects a later volume change/);
+  await expect(limit).not.toHaveAccessibleDescription(/inaudible/);
+  await expect(panel.locator("#qh-zero-volume")).toBeHidden();
+  await chime.selectOption("unchanged");
+  await expect(limit).toHaveValue("1");
+  await panel.getByRole("button", {name:"Save Quiet Hours",exact:true}).click();
+  await expect(panel.locator(".save-bar")).toHaveCount(0);
+  // Re-enter via the fixture. The panel replaces the URL with HA's native path.
+  await page.goto(url);
+  await expect(limit).toHaveValue("1");
+  await expect(limit).toHaveAttribute("aria-valuetext","1%");
+  await expect(chime).toHaveValue("unchanged");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThan(2);
+  await expectHarnessClean(page, errors);
+});

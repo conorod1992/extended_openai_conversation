@@ -27,7 +27,7 @@ from tests_real_ha.test_browser_process_restart_acceptance import (
     _stop_child,
     _wait_for_port,
     _wait_for_process_marker,
-    _write_onboarding_store,
+    _write_browser_configuration,
 )
 
 DOMAIN = "extended_openai_conversation_responses"
@@ -95,24 +95,9 @@ async def test_cross_browser_state_handoff_survives_true_ha_restart(
     shutil.copytree(source, destination)
 
     port = _free_port()
-    (config_dir / "configuration.yaml").write_text(
-        "\n".join(
-            [
-                "homeassistant:",
-                f"  name: Cross Browser Handoff {middle}",
-                "  time_zone: Europe/Dublin",
-                "http:",
-                "  server_host: 127.0.0.1",
-                f"  server_port: {port}",
-                "frontend:",
-                "websocket_api:",
-                "api:",
-                "",
-            ]
-        ),
-        encoding="utf-8",
+    _write_browser_configuration(
+        config_dir, port, f"Cross Browser Handoff {middle}", time_zone="Europe/Dublin"
     )
-    _write_onboarding_store(config_dir)
     sync_dir = tmp_path / f"sync-{middle}"
     sync_dir.mkdir()
     first_log = tmp_path / f"ha-{middle}-first.log"
@@ -195,7 +180,7 @@ async def _child_main() -> None:
     await hass.async_start()
 
     entry = await _ensure_entry(hass)
-    await _ensure_browser_auth(hass, sync_dir, f"http://127.0.0.1:{port}")
+    await _ensure_browser_auth(hass, sync_dir, port)
     await hass.async_block_till_done()
 
     if generation == 2:

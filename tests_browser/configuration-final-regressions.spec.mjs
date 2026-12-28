@@ -99,5 +99,5 @@ test("timeout preset and request-local tool budget have accurate names",async({p
   const advanced = panel.locator("details.general-advanced");
   await expect(advanced.locator("summary")).toBeVisible();
   await advanced.locator("summary").click();
-  await expect(panel.getByRole("spinbutton",{name:"Tool-call limit per request",exact:true})).toBeVisible();
+  await expect(panel.getByRole("textbox",{name:"Tool-call limit per request",exact:true})).toBeVisible();
 });

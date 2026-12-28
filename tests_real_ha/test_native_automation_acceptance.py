@@ -14,9 +14,10 @@ from custom_components.extended_openai_conversation_responses.const import (
 )
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
+    tool_result_has_execution_error,
 )
 from custom_components.extended_openai_conversation_responses.public_errors import (
-    SanitizedUnexpectedBackendError,
+    AutomationValidationError,
 )
 from homeassistant.components import conversation
 from homeassistant.core import Context, HomeAssistant
@@ -48,7 +49,7 @@ def _automation(alias: str, event: str, marker: str) -> dict:
     }
 
 
-async def _call_tool(hass, agent, user, automation_config: str):
+async def _call_tool(hass, agent, user, automation_config: str, *, expect_error=False):
     from custom_components.extended_openai_conversation_responses.agent_config import (
         configured_function_tools_from_data,
     )
@@ -58,19 +59,19 @@ async def _call_tool(hass, agent, user, automation_config: str):
         for item in configured_function_tools_from_data(agent.subentry.data)
         if item["spec"]["name"] == _TOOL["spec"]["name"]
     )
-    return tool_result_data(
-        await agent._execute_function_tool(
-            tool,
-            llm.ToolInput(
-                id="automation-acceptance-call",
-                tool_name=_TOOL["spec"]["name"],
-                tool_args={"automation_config": automation_config},
-                external=True,
-            ),
-            SimpleNamespace(context=Context(user_id=user.id), device_id=None),
-            [],
-        )
+    result = await agent._execute_function_tool(
+        tool,
+        llm.ToolInput(
+            id="automation-acceptance-call",
+            tool_name=_TOOL["spec"]["name"],
+            tool_args={"automation_config": automation_config},
+            external=True,
+        ),
+        SimpleNamespace(context=Context(user_id=user.id), device_id=None),
+        [],
     )
+    assert tool_result_has_execution_error(result) is expect_error
+    return tool_result_data(result)
 
 
 @pytest.mark.asyncio
@@ -164,8 +165,12 @@ async def test_native_add_automation_validates_reloads_and_triggers_once(
         "triggers": [{"trigger": "event"}],
         "actions": added["actions"],
     }
-    with pytest.raises(SanitizedUnexpectedBackendError):
-        await _call_tool(hass, agent, user, yaml.safe_dump(invalid))
+    rejected = await _call_tool(
+        hass, agent, user, yaml.safe_dump(invalid), expect_error=True
+    )
+    assert rejected == {
+        "result": {"status": "error", "error": str(AutomationValidationError())}
+    }
     assert automation_file.read_bytes() == before_invalid
     hass.bus.async_fire("new_acceptance_event")
     hass.bus.async_fire("existing_acceptance_event")
@@ -491,3 +496,129 @@ async def test_native_script_consumes_real_eoai_process_service_response(
         )
         == 1
     )
+
+
+def test_crash_between_automation_replace_and_reload_preserves_original(tmp_path):
+    """Stop the writer immediately after the rename, before Python cleanup."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    path = tmp_path / "automations.yaml"
+    original = b"# keep\r\n- id: existing\r\n  alias: Existing\r\n"
+    path.write_bytes(original)
+    path.chmod(0o600)
+    child = """
+from pathlib import Path
+import os
+import sys
+from custom_components.extended_openai_conversation_responses.functions import native
+
+path = Path(sys.argv[1])
+replace = os.replace
+
+def replace_and_exit(source, target):
+    replace(source, target)
+    os._exit(47)
+
+native.os.replace = replace_and_exit
+native._append_automation_atomic(
+    path, {"id": "staged", "alias": "Staged"}, path.with_name(".eoai-recovery-test")
+)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", child, str(path.resolve())],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 47, result.stderr
+    (recovery,) = tmp_path.glob(".eoai-recovery-*")
+    assert recovery.read_bytes() == original
+    assert path.read_bytes().startswith(original)
+    assert [item["id"] for item in yaml.safe_load(path.read_bytes())] == [
+        "existing",
+        "staged",
+    ]
+    assert not list(tmp_path.glob(".*.tmp-*"))
+    if os.name == "posix":
+        assert recovery.stat().st_mode & 0o777 == path.stat().st_mode & 0o777 == 0o600
+
+
+async def test_native_editor_preserves_legacy_keys_and_initially_disabled_state(
+    hass, caplog
+):
+    """Match HA's editor, then check the saved YAML, live entity and secret failure."""
+    from pathlib import Path
+    from custom_components.extended_openai_conversation_responses.function_execution import (
+        propagate_function_execution_errors,
+    )
+    from homeassistant.components.automation import config as editor
+
+    path = Path(hass.config.path("automations.yaml"))
+    path.write_text("[]\n", encoding="utf-8")
+    Path(hass.config.path("configuration.yaml")).write_text(
+        "automation: !include automations.yaml\n", encoding="utf-8"
+    )
+    effects = []
+
+    async def record(call):
+        effects.append(call.data["marker"])
+
+    hass.services.async_register("acceptance_probe", "record", record)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    entry = _make_entry(
+        include_ai_task=False,
+        conversation_options={CONF_FUNCTION_TOOLS: yaml.safe_dump([_TOOL])},
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    user = MockUser(is_owner=True).add_to_hass(hass)
+    proposal = {
+        "alias": "Editor parity",
+        "initial_state": False,
+        "trigger": [{"platform": "event", "event_type": "editor_check"}],
+        "action": [{"service": "acceptance_probe.record", "data": {"marker": "once"}}],
+    }
+    source = yaml.safe_dump(proposal)
+    direct = await editor.async_validate_config_item(
+        hass, config_key="direct", config={"id": "direct", **yaml.safe_load(source)}
+    )
+    assert direct.validation_status is editor.ValidationStatus.OK
+    assert await _call_tool(hass, agent, user, source) == {"result": "Success"}
+    saved = load_yaml(path)
+    assert len(saved) == 1 and saved[0].pop("id") != "direct"
+    assert saved == [proposal]
+    assert hass.states.is_state("automation.editor_parity", "off")
+    hass.bus.async_fire("editor_check")
+    await hass.async_block_till_done()
+    assert effects == []
+    await hass.services.async_call(
+        "automation",
+        "turn_on",
+        {"entity_id": "automation.editor_parity"},
+        blocking=True,
+    )
+    hass.bus.async_fire("editor_check")
+    await hass.async_block_till_done()
+    assert effects == ["once"]
+
+    original = path.read_bytes()
+    marker = "fixture-secret-not-a-service"
+    Path(hass.config.path("secrets.yaml")).write_text(
+        f"invalid_service: {marker}\n", encoding="utf-8"
+    )
+    invalid = source.replace("acceptance_probe.record", "!secret invalid_service")
+    with (
+        propagate_function_execution_errors(),
+        pytest.raises(AutomationValidationError) as err,
+    ):
+        await _call_tool(hass, agent, user, invalid)
+    assert marker not in str(err.value)
+    assert marker not in caplog.text
+    assert path.read_bytes() == original
+    assert hass.states.is_state("automation.editor_parity", "on")
+    assert effects == ["once"]

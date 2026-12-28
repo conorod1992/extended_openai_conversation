@@ -3,25 +3,27 @@
 To replace a key, change the destination, or remove an assistant, see
 [Change or remove a provider connection](getting-started/manage-connection.md).
 
+For a question-only conversation assistant, review Home Assistant’s local handling and sentence triggers, then enable [Read-only assistant](features/read-only-assistant.md) under **Assistant → General**. If you want to add a capability, start with [Home Assistant tools](functions/home-assistant-llm-tools.md) or [a preview example](functions/recipes.md).
+
 Home Assistant's native integration flow focuses on the provider connection: API provider/key, base URL, API version, organisation, and authentication/bootstrap options. Create, remove, and rename conversation subentries with normal Home Assistant lifecycle controls.
 
 Configure conversation-agent behaviour from **Extended OpenAI** in the sidebar:
 
 - **Assistant** contains General, Model & provider, Conversation, Prompt & context, Voice & identity, and Spoken response.
-- **Capabilities** contains Home Assistant & local handling, Web search & Skills, Request Rules, [Scheduled Actions](features/delayed-function-tools.md#review-and-cancel-pending-actions), Functions/Groups, Quiet Hours, and Guest Mode.
+- **Capabilities** contains Home Assistant & local handling, Web search & Skills, Request Rules, [Scheduled Actions](features/delayed-function-tools.md#review-and-cancel-pending-actions), Function Tools, Quiet Hours, and Guest Mode.
 - **Data & Memory** contains Memory settings, Memories, Knowledge Library, and Conversation history. **Usage & Maintenance** contains Usage, Request debugging, Backup & Restore, Diagnostics, and Usage data retention.
 - **Guide** provides searchable, concise orientation and links back into the relevant management subsection. The global settings search navigates directly to settings across sections.
 
 On desktop, section buttons appear above each grouped page. On smaller screens,
-Page and section dropdowns provide the same navigation. **Search all settings**
-can jump to settings across sections; collections such as Functions, Memories,
+use **Navigate** to choose a destination. **Search** finds settings across
+sections. Collections such as Function Tools, Memories,
 and Knowledge also have their own search. Configuration duplication and transfer
 are grouped under **Assistant actions** beside the assistant picker. Changing
 agent behaviour requires a Home Assistant administrator.
 
-The editor writes the existing Home Assistant config subentry; there is no separate frontend store. Changes remain a local draft until Save is pressed. Voice ownership is separate from spoken-response cleanup, dependent options stay visible but disabled, and Custom replacements remain directly visible while speech processing is enabled.
+The editor writes the existing Home Assistant config subentry; there is no separate frontend store. Edits in the shared settings draft take effect after **Save changes**. On a phone, **Review changes** takes you to the save bar. If a save is interrupted, **Refresh settings** reads back the stored values before you decide whether to save again. Voice ownership is separate from spoken-response cleanup, dependent options stay visible but disabled, and Custom replacements remain directly visible while speech processing is enabled.
 
-The **Prompt & context** section has default-on controls for Home Assistant-local date/time and exposed-device names/states on new or reset configurations. Their integration-maintained output is placed with volatile context after the indivisible user prompt. Optional advanced templates are collapsed by default and can be cleared to restore the maintained format. Custom prompts are preserved. Exact historical stock prompts, including the unchanged 6.8.3 default, migrate to the current default. Agents predating the separate context controls keep those generated blocks off when migrated, preventing duplicate legacy template output; existing saved choices are retained.
+The **Prompt & context** section can add the Home Assistant date and time and exposed entity names and states. These blocks start on for direct OpenAI and off in the guided compatible and Azure setup. Their integration-maintained output is placed with volatile context after the indivisible user prompt. Optional advanced templates are collapsed by default and can be cleared to restore the maintained format. Custom prompts are preserved. Exact historical stock prompts, including the unchanged 6.8.3 default, migrate to the current default. Agents predating the separate context controls keep those generated blocks off when migrated, preventing duplicate legacy template output; existing saved choices are retained.
 
 **Preview effective request** renders the locally inspectable content accompanying a brand-new message: production-ordered system/context, first-request custom tools, the Function Group loader/catalogue, integration and provider-hosted tools, and non-secret request settings. User input, conversation and tool-call history, query-derived persistent memories, credentials, and opaque provider framing are excluded. Counts are exact characters of the displayed text or canonical local JSON serialization; Function Group savings compare the grouped first request (including loader overhead) with all enabled custom schemas sent eagerly. Provider token/cache usage after real requests remains authoritative. Preview does not save, call the provider, record usage, load groups, or mutate memory/history.
 
@@ -37,7 +39,7 @@ Function Groups are optional metadata around that unchanged YAML. Existing ungro
 
 Settings subsections share one local draft, so moving among them preserves unsaved changes. Immediate Knowledge availability saves preserve unrelated edits in that draft. Resetting model parameters preserves Memory settings and selects reasoning effort supported by the current model. Choose **Save changes** or **Discard changes** to apply or discard the shared Assistant settings draft. The **Unsaved assistant settings** banner is also available on other pages such as Memories. If the page has its own draft, its save controls apply to that page separately. Functions and Function Groups save independently against the latest persisted configuration, while their saved fields are synchronized into the browser draft so unrelated unsaved settings remain intact. Duplicate agent is disabled until settings changes are saved or reverted. **Import configuration** accepts existing configuration export files. Import can create a new agent without discarding the current draft, or overwrite the current agent after validation and explicit confirmation that any dirty draft will be discarded.
 
-The **Home Assistant access** page distinguishes Assist entity exposure from automatic prompt context. Home Assistant decides which exposed entities the assistant may use. The integration's separate **Include exposed devices** setting controls whether exposed names and current states are added automatically; turning it off does not necessarily prevent access through Home Assistant tools.
+The **Home Assistant access** page distinguishes Assist entity exposure from automatic prompt context. Home Assistant decides which exposed entities the assistant may use. The integration's separate **Include exposed entity context** setting controls whether exposed names and current states are added automatically; turning it off does not necessarily prevent access through Home Assistant tools.
 
 Legacy panel routes such as `/configuration`, `/tools`, `/guest`, `/memories`, `/knowledge`, `/conversations`, `/usage`, and `/diagnostics` continue to resolve to their corresponding new subsection.
 
@@ -70,15 +72,39 @@ Rules use standard Python regex syntax and run sequentially on the completed res
 
 Conversation-agent settings are available in the **Extended OpenAI** sidebar panel. Most users can start with the defaults and change only the model. The native Home Assistant conversation-agent configuration screen points here; AI Task retains a separate native configuration flow.
 
+## Find a setting
+
+Type the setting name into **Search** on a phone or **Search all settings** on a larger screen. Open **Advanced request settings** in General to see the two reply limits, tool-call limit and safe correction option.
+
+<!-- panel-settings -->
+| Search for | Open |
+| --- | --- |
+| Assistant name | **Assistant → General** |
+| Maximum response length | **Assistant → General** |
+| Model reply limit (seconds) | **Assistant → General** |
+| Satellite reply limit (seconds) | **Assistant → General** |
+| Tool-call limit per request | **Assistant → General** |
+| Correct safe tool-call errors automatically | **Assistant → General** |
+| Chat model | **Assistant → Model & provider** |
+| Azure underlying model | **Assistant → Model & provider** |
+| Provider API format | **Assistant → Model & provider** |
+| Include current date & time | **Assistant → Prompt & context** |
+| Include exposed entity context | **Assistant → Prompt & context** |
+| Listen for a follow-up | **Assistant → Spoken response** |
+| Clean responses for speech | **Assistant → Spoken response** |
+<!-- panel-settings -->
+
+For adding and organising tools, open **Capabilities → Function Tools**. For a guided test, [get your first answer](getting-started/setup.md#first-answer).
+
 ## Main options
 
 | Option | Default | What it does |
 | --- | --- | --- |
 | **System prompt** | Included assistant prompt | User-authored behavioural instructions sent as one intact block under Prompt & context. Supports Home Assistant templates. |
-| **Include current date & time** | On for new agents | Adds Home Assistant-local date/time as volatile integration context. |
-| **Include exposed devices** | On for new agents | Adds compact exposed entity names, states, and genuine aliases as volatile integration context. |
-| **Chat model** | `gpt-6.1-terra` for new direct OpenAI assistants | Model or Azure deployment name sent to the configured provider. Compatible endpoints and Azure retain their existing setup defaults. |
-| **Provider API format** | Auto | Choose Chat Completions or Responses under **Assistant → Model & provider**. |
+| **Include current date & time** | On for direct OpenAI, off for guided compatible and Azure setup | Adds Home Assistant-local date/time as volatile integration context. |
+| **Include exposed entity context** | On for direct OpenAI, off for guided compatible and Azure setup | Adds compact exposed entity names, states, and genuine aliases as volatile integration context. |
+| **Chat model** | `gpt-6.1-terra` for new direct OpenAI assistants | Model or Azure deployment name sent to the configured provider. Guided compatible and Azure connections use the model or deployment chosen during setup. |
+| **Provider API format** | Auto for direct OpenAI | Choose Chat Completions or Responses in **Assistant → Model & provider**. Guided compatible and Azure setup uses the selected format. |
 | **Listen for a follow-up** | HA Default | Controls immediate voice follow-ups under **Assistant → Spoken response**. |
 | **Web search** | Off | Enables OpenAI hosted Web Search when supported. |
 | **Web search detail** | Low | Controls Web Search retrieval breadth. |
@@ -86,12 +112,39 @@ Conversation-agent settings are available in the **Extended OpenAI** sidebar pan
 | **Allow the assistant to use Knowledge** | Off | Enables on-demand model search and retrieval of maintained per-agent Knowledge sources. |
 | **Automatically include memories** | 3 | Maximum memories selected using the effective AI input of the first eligible model-handled turn and reused for that conversation. |
 | **Maximum response length (tokens)** | 500 | Set the output token limit per provider call in **Assistant → General**. This includes reasoning tokens where the provider counts them against output. A turn that uses tools can make several calls. |
-| **Tool-call limit per request** | 10 | Limits model-requested Function Tool executions within one turn; resets for the next turn. |
+| **Model reply limit (seconds)** | 180 | Time available across model rounds when Home Assistant supplies no satellite ID. This includes typed requests and some voice requests. |
+| **Satellite reply limit (seconds)** | 90 | Time available across model rounds when Home Assistant identifies an Assist satellite. |
+| **Tool-call limit per request** | 10 for direct OpenAI, 0 for guided compatible and Azure setup | Limits model-requested Function Tool executions within one turn; resets for the next turn. |
 | **Skills** | None on initial setup; available Skills selected when adding an agent | Lists installed instruction sets the agent may load, one installed directory name per line. |
-| **Functions** | Included Home Assistant tools | Defines tools available to the model. |
+| **Function Tools** | Starter tools for direct OpenAI, none for guided compatible and Azure setup | Choose the tools available to the model. |
 | **Function groups** | None | Optionally keeps related function schemas always available or loads them only when needed. |
 | **Trim history after (input tokens)** | 40000 | Input-token threshold for history trimming, using provider usage when available and a conservative local estimate otherwise. |
 | **Conversation history trimming** | Keep recent messages for new agents | Decides what happens when context grows beyond the threshold. |
+
+## Reply limits
+
+Open **Assistant → General → Advanced request settings**. Enter a whole number
+from 5 to 3600 seconds. A slow local model may need more time. Shorter limits
+can help a voice assistant return control sooner during a provider outage.
+The [AI Task agent](features/ai-task.md) has its own setting.
+
+For whole numbers in the Extended OpenAI panel, type digits without
+thousands separators. For example, enter `1500` for a 1,500-token limit.
+With a whole-number field focused, use the up and down arrow keys to
+adjust it by one. If the panel flags an entry, correct the highlighted
+value before saving. Moving to a different section keeps the draft.
+
+The clock starts when Extended OpenAI begins preparing the model exchange.
+It covers the connection, streamed text, tool time and follow-up model replies.
+Receiving a chunk or calling a tool does not restart the clock. Extended OpenAI
+stops waiting for model output at the limit. A tool exchange already underway
+can finish, so the complete turn can take longer. Local processing before the
+exchange and playing speech take additional time. Assist, a proxy or a device
+can stop waiting earlier.
+
+This setting leaves conversation history and the time allowed for another
+turn unchanged. See [provider failure recovery](troubleshooting.md#a-provider-request-failed)
+before repeating a command.
 
 ## API mode
 
@@ -208,17 +261,21 @@ The default Functions configuration provides Home Assistant tools. Basic exposed
 
 Customize Functions when you want to give the assistant an additional tool or change the available function definitions.
 
-For agents with many functions, create Function Groups from **Capabilities → Functions** and choose **Load when needed** to reduce repeated schema input. Groups and assignments are preserved by agent duplication and private backup and restore, while legacy configurations require no changes.
+For agents with many functions, create Function Groups from **Capabilities → Function Tools** and choose **Load when needed** to reduce repeated schema input. Groups and assignments are preserved by agent duplication and private backup and restore, while legacy configurations require no changes.
 
 See [Custom functions](functions/index.md) and [Function groups](features/function-groups.md).
 
 ## Advanced options
 
-Open **Assistant → Model & provider** to choose the chat model, provider API format, Azure underlying model and model parameters. The catalogue determines the available values. Unsupported controls may remain visible but disabled. Under **Assistant → General → Advanced request settings**, you can set the tool-call limit and enable safe tool-error recovery.
+Choose **Chat model**, **Azure underlying model** and **Provider API format** in **Assistant → Model & provider**. The catalogue determines which parameters are available. For tool limits and safe tool-error recovery, open **Assistant → General → Advanced request settings**.
 
 ### Temperature and Top P
 
-Control response variation for models that support these parameters. Avoid changing both unless you understand the interaction between them.
+For models that support these settings, change one at a time under
+**Assistant → Model & provider**. **Response creativity (temperature)**
+accepts 0 to 2. **Response diversity (Top P)** accepts 0 to 1.
+You can enter `0.7`, `0,7` or `٠٫٧` for the same value.
+Leave a field blank to use the provider default. Zero is an explicit value.
 
 ### Reasoning effort
 

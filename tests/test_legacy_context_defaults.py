@@ -93,6 +93,7 @@ def test_legacy_reads_edits_and_transfers_match_runtime(
     assert raw == original
 
 
+@pytest.mark.usefixtures("hass")
 def test_new_agent_and_explicit_reset_keep_enabled_defaults():
     for values in (config.agent_config_defaults(), config.normalize_agent_config({})):
         assert all(values[key] is True for key in FIELDS)

@@ -649,10 +649,23 @@ async def test_successful_serial_sibling_is_never_replayed(hass) -> None:
 
 
 async def test_read_only_sibling_executes_once_when_previous_call_is_malformed(hass) -> None:
+    from custom_components.extended_openai_conversation_responses.built_in_functions import (
+        built_in_function_catalog,
+    )
+
     first = _tool("history", function={"type": "native", "name": "get_history"})
-    second = _tool("statistics", function={"type": "native", "name": "get_statistics"})
+    second = next(
+        entry["tool"]
+        for entry in built_in_function_catalog()
+        if entry["implementation"] == "get_statistics"
+    )
     first_call = _call("call-1", "history")
-    second_call = _call("call-2", "statistics")
+    arguments = {
+        "statistic_ids": ["sensor.study_temperature"],
+        "start_time": "2026-03-29T00:00:00Z",
+        "end_time": "2026-03-30T00:00:00+01:00",
+    }
+    second_call = _call("call-2", second["spec"]["name"], arguments)
     chat_log = _chat_log(hass)
     _retain_calls(chat_log, [first_call, second_call])
     entity = _entity(hass)
@@ -673,6 +686,7 @@ async def test_read_only_sibling_executes_once_when_previous_call_is_malformed(h
 
     entity._execute_function_tool.assert_awaited_once()
     assert entity._execute_function_tool.await_args.args[1].id == "call-2"
+    assert entity._execute_function_tool.await_args.args[1].tool_args == arguments
     results = _results(chat_log)
     assert [result.tool_call_id for result in results] == ["call-1", "call-2"]
     assert tool_result_data(results[0])["result"]["code"] == "invalid_json"

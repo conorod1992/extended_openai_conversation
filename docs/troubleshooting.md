@@ -47,6 +47,19 @@ connection** tells you that the old connection failed. The replacement may work.
 If the request involved an action, check what happened before repeating it.
 The action may have run before the assistant lost the provider's reply.
 
+“Home Assistant accepted the command” means a service handler returned
+successfully. Check the device or the automation trace for the actual result.
+For a batch, the assistant can report how many commands Home Assistant
+accepted and how many it could not confirm. A generic error alone does not
+prove that no action took place.
+
+If a similar request is blocked because the provider never acknowledged
+an earlier result, verify the state first. A fresh conversation or restart
+can lose the protection against repeating a toggle, notification or script.
+
+- **Model reply timed out** — Check provider health and the [reply limits](configuration.md#reply-limits).
+  Check the satellite setting if Home Assistant supplied a satellite ID.
+
 - **Connection lost or service unavailable** — Check the network and provider
   status. Once service returns, use **Test agent** to check the connection.
 - **Rate limit** — Wait for the limit to clear. For a **quota or billing
@@ -113,7 +126,7 @@ when saving. [Voice Identity](features/voice-identity.md)
 ## A delayed command runs immediately or does not appear in Scheduled Actions
 
 1. Turn off **Prefer handling commands locally** in the Home Assistant Assist pipeline for this test so the phrase reaches EOAI. Choose a phrase that does not match an EOAI Request Rule.
-2. In **Capabilities → Home Assistant & local handling**, enable **Use EOAI for delayed actions** and save. This routes delayed commands that reach EOAI. Turn off EOAI’s general local handling during the test to isolate the Function Tool path.
+2. In **Capabilities → Home Assistant & local handling**, enable **Send delayed actions to Function Tools** and save. This routes delayed commands that reach EOAI. Turn off EOAI’s general local handling during the test to isolate the Function Tool path.
 3. Enable the **Execute services** preset, which accepts relative delays and clock times. Existing compatible cards can opt in with `action_timing: true`. The object-shaped `delay` input is the legacy method for relative delays.
 4. Ask “Turn off the kitchen light in twenty minutes.” Look for an action ID and due time, then verify the entry under **Scheduled Actions**. Home Assistant manages its ordinary timers and native scheduled commands separately.
 
@@ -202,6 +215,30 @@ If Home Assistant cannot confirm an update, check whether the entry loaded
 and run diagnostics before retrying. A successful model list check does not
 confirm access to an individual model.
 
+## Prepare a support report
+
+As an administrator, choose the affected Conversation assistant under
+**Extended OpenAI → Usage & Maintenance → Diagnostics**. Find **Prepare a support
+report**. Previewing reads saved settings in Home Assistant. It makes no
+provider request and posts nothing.
+
+1. Choose **What changed recently?** or leave **Not sure** selected.
+2. Leave **Include latest debug summary** off unless you want to add the
+   outcome, last recorded step and tool receipt from this assistant’s latest
+   finished Request Debugging capture. It may describe a different turn.
+   The switch does not start a capture. An unconfirmed receipt means the
+   action may already have run. Check the device or service before trying again.
+3. Choose **Preview report**. Check the versions, provider category, saved
+   and resolved API, read-only setting and tool count. This count includes
+   disabled definitions. A Request Rule can change the API for one turn.
+   The report withholds model names, addresses, keys, messages and images.
+4. If you want to share the text, choose **Copy report**. If your device
+   blocks clipboard access, use its Copy command on the selected text.
+   Paste only what you want to share, with the steps you took, what you
+   expected and what happened. Use fictional names and examples.
+5. **Clear preview** removes the text from this view. The clipboard and
+   any retained debug captures are separate.
+
 ## Check an assistant without sending a test request
 
 Download the integration diagnostics from **Settings → Devices & services**. For each conversation assistant, check the effective provider API format, camera inspection settings and route compatibility, shortcut creation policy, and whether the satellite repeat runtime is loaded. A `null` compatibility result means the check could not be made. These checks do not capture an image, verify access to a particular camera or satellite, or test a Request Rule override. Guest Mode and caller permissions still apply.
@@ -221,6 +258,10 @@ The separate **Run live request** feature runs the normal request pipeline and c
 The management UI checks that an editor is still based on the current saved configuration. If another tab or automation changes it, load the latest saved version and review your edits before saving again. **Save changes** applies the shared settings draft; Function Tool, Group, Rule, Knowledge, and policy editors have their own save actions.
 
 If a connection drops while saving, the change may already have been committed. Let the panel reconnect and read the current saved state before retrying. Recovered unsaved edits are a browser convenience, not a backup; restarting Home Assistant or changing browsers is not a reliable way to preserve a draft.
+
+If Home Assistant reports a storage problem, check available space and write access. Refresh the affected list and check whether your change is already there before adding the same memory or rule again. If the list cannot load, preserve your backups and check **Settings → System → Repairs**.
+
+If a native **AI Task** form reports that the task changed, note your edits before closing the form. Reopen the task and compare its current settings with your notes. Saving from the stale form is blocked.
 
 If **Restore outcome is unknown** appears, refresh the selected assistant
 and inspect the saved sections and connection before retrying. When recovery

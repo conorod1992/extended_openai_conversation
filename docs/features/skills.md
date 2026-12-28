@@ -2,6 +2,8 @@
 
 Skills are reusable instruction sets that give a conversation agent specialized knowledge or behavior without adding a new executable tool.
 
+Try the [weather briefing example](../functions/recipes.md#daily-forecast) to pair a Skill with a previewable forecast tool. [Read-only assistants](read-only-assistant.md) keep their selections but leave Skills inactive.
+
 They are useful when you want to teach the agent how to handle a particular domain, workflow, or style of task consistently.
 
 ## Where skills live

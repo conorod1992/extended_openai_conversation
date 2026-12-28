@@ -1,5 +1,6 @@
 import {tokenCount, tokenBreakdown, formatUsageNumber, formatUsageTimestamp} from "./usage-format.js";
 import {readSectionCache, writeSectionCache} from "./management-cache.js";
+import {setProseDirection} from "./prose-direction.js";
 import {
   DEFAULT_USAGE_WINDOW, USAGE_WINDOW_OPTIONS, dateParts, formatUsageDate,
   localUsageDateKey, normalizeUsageWindow, usageCalendarToday, usageDaysMatchWindow, usageWindowBounds,
@@ -308,7 +309,7 @@ function renderUsageBar(panel, bucket, max) {
   const uncachedShare = total ? uncached / total * 100 : 0;
   const period = bucket.firstDate === bucket.lastDate ? bucket.firstDate : `${bucket.firstDate} to ${bucket.lastDate}`;
   const details = `${period} · ${measuredTokens(reported.total)} total · ${measuredTokens(reported.cached)} cached input · ${reported.uncached === null ? "Uncached unavailable" : `${formatUsageNumber(reported.uncached)} uncached`}`;
-  return `<span class="chart-column" tabindex="0" aria-label="${panel._e(details)}" data-tooltip="${panel._e(details)}" style="height:${height}%"><span class="chart-segment cached" style="height:${cachedShare}%"></span><span class="chart-segment uncached" style="height:${uncachedShare}%"></span></span>`;
+  return `<span class="chart-column" role="img" tabindex="0" aria-label="${panel._e(details)}" data-tooltip="${panel._e(details)}" style="height:${height}%"><span class="chart-segment cached" style="height:${cachedShare}%"></span><span class="chart-segment uncached" style="height:${uncachedShare}%"></span></span>`;
 }
 
 function usageWarnings(panel, result) {
@@ -336,12 +337,15 @@ export function reconcileUsageSecondary(panel, key) {
   const warnings = root?.querySelector?.("[data-eoc-usage-warnings]");
   if (!warnings) return false;
   warnings.innerHTML = usageWarnings(panel, panel._result || {});
+  setProseDirection(warnings);
   if (key === "runs") {
     const diagnostics = root.querySelector("[data-eoc-usage-diagnostics]");
     const rows = root.querySelector("[data-eoc-usage-runs]");
     if (!diagnostics || !rows) return false;
     diagnostics.innerHTML = renderUsageDiagnostics(panel, panel._result || {});
     rows.innerHTML = usageRecentRows(panel, panel._result || {});
+    setProseDirection(diagnostics);
+    setProseDirection(rows);
   }
   bindUsageDiagnostics(panel);
   return true;
@@ -384,10 +388,10 @@ export function renderUsagePage(panel, result = {}) {
       ${panel._metric("Latest response", latest ? aggregateTokens(latest.total_tokens, latest.request_count) : "—", latest ? cachedMeta(latest.cached_input_tokens, latest.request_count) : "Saved individual run")}
     </div></section>
     ${lifetime.details_meta?.collection_omitted ? '<p class="help">Some provider-specific measurements were omitted from lifetime history.</p>' : ""}
-    <section class="content-card"><div class="card-heading"><h2>Tokens by ${chartByMonth ? "month" : "recorded day"}</h2><div class="chart-legend" aria-label="Token categories"><span><i class="legend-swatch uncached"></i>Remaining total</span><span><i class="legend-swatch cached"></i>Cached input</span></div></div><div class="chart" tabindex="0" role="region" aria-label="Token usage for the selected period">${buckets.map((bucket) => renderUsageBar(panel, bucket, chartMax)).join("") || panel._empty(dailyState.available ? "No daily usage is recorded in this period." : dailyState.message)}</div>${chartAxis}<p class="chart-note">Dates follow Home Assistant’s local calendar. <strong>Cached input</strong> is input recognised as cached by the provider. It is included in total tokens and may be billed at a lower rate. A dash indicates a measurement that could be zero or unavailable.</p></section>
+    <section class="content-card"><div class="card-heading"><h2>Tokens by ${chartByMonth ? "month" : "recorded day"}</h2><div class="chart-legend" role="group" aria-label="Token categories"><span><i class="legend-swatch uncached"></i>Remaining total</span><span><i class="legend-swatch cached"></i>Cached input</span></div></div><div class="chart" tabindex="0" role="region" aria-label="Token usage for the selected period">${buckets.map((bucket) => renderUsageBar(panel, bucket, chartMax)).join("") || panel._empty(dailyState.available ? "No daily usage is recorded in this period." : dailyState.message)}</div>${chartAxis}<p class="chart-note">Dates follow Home Assistant’s local calendar. <strong>Cached input</strong> is input recognised as cached by the provider. It is included in total tokens and may be billed at a lower rate. A dash indicates a measurement that could be zero or unavailable.</p></section>
     <section class="usage-history-note help"><strong>Daily usage history: ${panel._e(availableText)}</strong><p>You’re viewing ${panel._e(selectedText)}. Older daily history is loaded only when you choose a longer history range. “All available” means all stored daily history.</p>${lifetimeDiffers ? "<p>The saved daily history and cumulative lifetime counters differ. Older activity can be present in lifetime totals without a daily record.</p>" : ""}</section>
     <div data-eoc-usage-diagnostics>${renderUsageDiagnostics(panel, result)}</div>
-    <section class="content-card"><div class="card-heading"><div><h2>Recent runs</h2><p>This table shows saved individual runs. Changing the history range above does not load additional detailed records.</p></div>${panel._data?.is_admin ? `<button type="button" class="secondary" data-usage-all-requests>Browse retained requests</button>` : ""}</div><div class="table"><table><thead><tr>${["Completed", "Total", "Cached input", "Uncached", "Requests", "Duration", "Result", "Details"].map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody data-eoc-usage-runs>${usageRecentRows(panel, result)}</tbody></table></div></section>
+    <section class="content-card"><div class="card-heading"><div><h2 id="recent-runs">Recent runs</h2><p>This table shows saved individual runs. Changing the history range above does not load additional detailed records.</p></div>${panel._data?.is_admin ? `<button type="button" class="secondary" data-usage-all-requests>Browse retained requests</button>` : ""}</div><div class="table" role="region" aria-labelledby="recent-runs"><table><thead><tr>${["Completed", "Total", "Cached input", "Uncached", "Requests", "Duration", "Result", "Details"].map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody data-eoc-usage-runs>${usageRecentRows(panel, result)}</tbody></table></div></section>
     ${panel._data?.is_admin ? `<section class="content-card"><div class="card-heading"><h2>Manage usage history</h2></div><div class="section-actions"><button type="button" id="clear-details" class="danger secondary-danger">Clear recent details</button></div><small>Deleting detailed records keeps daily and lifetime usage totals.</small></section>` : ""}`;
 }
 
@@ -459,6 +463,7 @@ export function bindUsageDiagnostics(panel) {
       const requests = response?.requests || [];
       const nextOffset = response?.next_offset ?? offset + requests.length;
       body.innerHTML = `${requests.length ? `<p id="usage-request-range" role="status">Requests ${offset + 1}–${offset + requests.length}</p>` : ""}${renderRequestDetails(panel, requests, offset, !runId)}<div class="dialog-actions"><button type="button" class="secondary" id="usage-request-previous" ${previous.length ? "" : "disabled"}>Previous</button><button type="button" class="secondary" id="usage-request-next" ${response?.has_more && nextOffset > offset ? "" : "disabled"}>Next</button></div>`;
+      setProseDirection(body);
       body.querySelector("#usage-request-previous").onclick = () => { void loadRequests(runId, previous.at(-1), previous.slice(0,-1)); };
       body.querySelector("#usage-request-next").onclick = () => {
         // Older backends only accept offset. Send anchors when advertised.

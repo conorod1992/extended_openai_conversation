@@ -29,12 +29,16 @@ logcat_pid=$!
 collect_diagnostics() {
   result=$?
   kill "$logcat_pid" 2>/dev/null || true
+  if [[ "$result" != 0 ]]; then
+    timeout 10 adb exec-out screencap -p > "$diagnostics/failure.png" || true
+  fi
   timeout 10 adb devices -l > "$diagnostics/devices-after.txt" 2>&1 || true
   exit "$result"
 }
 trap collect_diagnostics EXIT
 
 maestro test tests_mobile/companion-app-smoke.yaml --format junit --output "$RUNNER_TEMP/companion-tests.xml" \
+  --test-output-dir "$diagnostics" \
   -e HOME_ASSISTANT_URL=http://10.0.2.2:8123 \
   -e HOME_ASSISTANT_USERNAME=eoai-companion \
   -e HOME_ASSISTANT_PASSWORD=eoai-companion-password

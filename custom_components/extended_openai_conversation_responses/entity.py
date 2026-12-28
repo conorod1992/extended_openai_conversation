@@ -192,7 +192,13 @@ from .ha_tool_result_compat import (
     make_tool_result_content,
     tool_result_data,
 )
-from .helpers import api_provider_from_data, get_api_mode, is_native_openai_connection
+from .helpers import (
+    api_provider_from_data,
+    get_api_mode,
+    is_native_openai_connection,
+    provider_label,
+    uses_compatible_replies,
+)
 from .model_payload import RETRIEVED_DATA_SAFETY
 from .model_tool_results import async_prepare_tool_results, serialize_model_tool_result
 from .native_action_plan import (
@@ -227,7 +233,11 @@ from .provider_errors import (
     redacted_connection_failure,
     responses_incomplete_reason,
 )
-from .provider_loop import MAX_PROVIDER_REQUESTS, assert_provider_loop_completed
+from .provider_loop import (
+    MAX_PROVIDER_REQUESTS,
+    ProviderDeadline,
+    assert_provider_loop_completed,
+)
 from .provider_output_budget import (
     MAX_OUTPUT_CHARACTERS,
     ProviderOutputBudget,
@@ -296,7 +306,8 @@ async def _async_close_provider_streams(
     """Close both stream layers without letting cleanup mask request outcomes."""
     if transformed_stream is not None:
         try:
-            await transformed_stream.aclose()
+            async with asyncio.timeout(2):
+                await transformed_stream.aclose()
         except Exception as err:
             log_handled_failure(
                 _LOGGER,
@@ -306,7 +317,8 @@ async def _async_close_provider_streams(
             )
     if provider_stream is not None:
         try:
-            await provider_stream.close()
+            async with asyncio.timeout(2):
+                await provider_stream.close()
         except Exception as err:
             log_handled_failure(
                 _LOGGER,
@@ -705,6 +717,7 @@ def _convert_content_to_param(
     prepared_user_content: Mapping[int, Any] | None = None,
     *,
     reasoning_route: str | None = None,
+    include_empty_content: bool = False,
 ) -> list[ChatCompletionMessageParam]:
     """Convert chat log content to OpenAI message format."""
     messages: list[ChatCompletionMessageParam] = []
@@ -742,6 +755,8 @@ def _convert_content_to_param(
             msg: ChatCompletionAssistantMessageParam = {"role": "assistant"}
             if text:
                 msg["content"] = text
+            elif include_empty_content and content.tool_calls:
+                msg["content"] = ""
             if content.tool_calls:
                 msg["tool_calls"] = [
                     {
@@ -1234,7 +1249,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, subentry.subentry_id)},
             name=subentry.title,
-            manufacturer="OpenAI",
+            manufacturer=provider_label(getattr(entry, "data", {})),
             model=subentry.data.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL),
             entry_type=dr.DeviceEntryType.SERVICE,
         )
@@ -1297,6 +1312,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         provider_entry_data = dict(provider_entry_data)
         usage_manager = self._usage
         options = request_options or self.subentry.data
+        deadline = ProviderDeadline(options, request_purpose)
         await async_prepare_tool_results(chat_log.content)
         async with (
             context_summary_request(self, chat_log),
@@ -1389,6 +1405,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         options.get(
                             CONF_SHORTEN_TOOL_CALL_ID, DEFAULT_SHORTEN_TOOL_CALL_ID
                         ),
+                        include_empty_content=uses_compatible_replies(
+                            provider_entry_data, client=provider_client
+                        ),
                     )
                 )
 
@@ -1445,6 +1464,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     shorten_tool_call_id,
                     prepared_user_content,
                     reasoning_route=reasoning_route if tools else None,
+                    include_empty_content=uses_compatible_replies(
+                        provider_entry_data, client=provider_client
+                    ),
                 )
 
             def estimate_input(
@@ -1870,19 +1892,20 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     and round_estimate > threshold
                     and len(partition_history(chat_log.content).turns) > 1
                 ):
-                    await self._truncate_message_history(
-                        chat_log,
-                        observed_input_tokens=round_estimate,
-                        defer_summary=False,
-                        estimate=estimate_history,
-                        model=model,
-                        api_mode=api_mode,
-                        request_options=options,
-                        provider_binding=summary_provider,
-                    )
-                    # A preflight summary must settle before fallback pruning can
-                    # remove the exact prefix it owns. End-of-turn deferral remains.
-                    await async_apply_context_summary(self, chat_log)
+                    async with deadline.limit():
+                        await self._truncate_message_history(
+                            chat_log,
+                            observed_input_tokens=round_estimate,
+                            defer_summary=False,
+                            estimate=estimate_history,
+                            model=model,
+                            api_mode=api_mode,
+                            request_options=options,
+                            provider_binding=summary_provider,
+                        )
+                        # A preflight summary must settle before fallback pruning can
+                        # remove the exact prefix it owns. End-of-turn deferral remains.
+                        await async_apply_context_summary(self, chat_log)
                     messages = (
                         responses_input(chat_log.content)
                         if api_mode == API_MODE_RESPONSES
@@ -1942,6 +1965,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 streaming = api_kwargs.get("stream", True)
                 debug_attempt = DebugProviderAttempt(
                     purpose=request_purpose,
+                    deadline=deadline,
+                    after_tool=bool(n_requests),
                     prompt_lengths=(len(round_prompt), len(ha_prompt or ""))
                     if current_debug_trace() is not None
                     else None,
@@ -1976,180 +2001,194 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     tracker = CutoffSpeech(downstream_listener)
                     chat_log.delta_listener = tracker
                 try:
-                    if api_mode == API_MODE_RESPONSES:
-                        if camera_finalizing:
-                            answer_kwargs = {
-                                key: value
-                                for key, value in api_kwargs.items()
-                                if key != "include"
-                            }
-                            answer_kwargs.update(store=False)
-                            try:
+                    async with deadline.limit():
+                        if api_mode == API_MODE_RESPONSES:
+                            if camera_finalizing:
+                                answer_kwargs = {
+                                    key: value
+                                    for key, value in api_kwargs.items()
+                                    if key != "include"
+                                }
+                                answer_kwargs.update(store=False)
+                                try:
+                                    response = await debug_attempt.create(
+                                        provider_client.responses,
+                                        input=[
+                                            *messages,
+                                            {
+                                                "role": "developer",
+                                                "content": CAMERA_ANSWER_INSTRUCTIONS,
+                                            },
+                                        ],
+                                        camera=camera_continuation,
+                                        **answer_kwargs,
+                                    )
+                                finally:
+                                    camera_continuation = None
+                                    if inspection is not None:
+                                        record_debug_phase(
+                                            "camera_continuation",
+                                            inspection.diagnostics,
+                                        )
+                            else:
                                 response = await debug_attempt.create(
                                     provider_client.responses,
-                                    input=[
-                                        *messages,
-                                        {
-                                            "role": "developer",
-                                            "content": CAMERA_ANSWER_INSTRUCTIONS,
-                                        },
-                                    ],
-                                    camera=camera_continuation,
-                                    **answer_kwargs,
+                                    input=messages,
+                                    **api_kwargs,
+                                    **tool_kwargs,
                                 )
-                            finally:
-                                camera_continuation = None
-                                if inspection is not None:
-                                    record_debug_phase(
-                                        "camera_continuation", inspection.diagnostics
-                                    )
+                            response_events = response
+                            if streaming:
+                                provider_stream = cast(AsyncStream[Any], response)
+                            else:
+                                response_events = completed_responses_events(
+                                    response,
+                                    request_usage,
+                                    moderate_azure=moderate_azure,
+                                )
+                            transformed_stream = self._transform_responses_stream(
+                                chat_log,
+                                response_events,
+                                request_usage,
+                                confirmed_native=confirmed_native,
+                                effective_output_limit=effective_output_limit,
+                                reasoning_route=reasoning_route,
+                                moderate_azure=moderate_azure and streaming,
+                                **({"answer_only": True} if camera_finalizing else {}),
+                                **(
+                                    {"prefer_confirmed_answers": True}
+                                    if recover_cutoff and tools
+                                    else {}
+                                ),
+                            )
                         else:
                             response = await debug_attempt.create(
-                                provider_client.responses,
-                                input=messages,
+                                provider_client.chat.completions,
+                                messages=messages,
                                 **api_kwargs,
                                 **tool_kwargs,
                             )
-                        response_events = response
-                        if streaming:
-                            provider_stream = cast(AsyncStream[Any], response)
-                        else:
-                            response_events = completed_responses_events(
-                                response, request_usage, moderate_azure=moderate_azure
+                            response_chunks = response
+                            if streaming:
+                                provider_stream = cast(
+                                    AsyncStream[ChatCompletionChunk], response
+                                )
+                            else:
+                                response_chunks = completed_chat_chunks(
+                                    response, request_usage
+                                )
+                            transformed_stream = self._transform_chat_stream(
+                                chat_log,
+                                response_chunks,
+                                request_usage,
+                                effective_output_limit=effective_output_limit,
+                                reasoning_route=reasoning_route,
                             )
-                        transformed_stream = self._transform_responses_stream(
-                            chat_log,
-                            response_events,
-                            request_usage,
-                            confirmed_native=confirmed_native,
-                            effective_output_limit=effective_output_limit,
-                            reasoning_route=reasoning_route,
-                            moderate_azure=moderate_azure and streaming,
-                            **({"answer_only": True} if camera_finalizing else {}),
-                            **(
-                                {"prefer_confirmed_answers": True}
-                                if recover_cutoff and tools
-                                else {}
-                            ),
-                        )
-                    else:
-                        response = await debug_attempt.create(
-                            provider_client.chat.completions,
-                            messages=messages,
-                            **api_kwargs,
-                            **tool_kwargs,
-                        )
-                        response_chunks = response
-                        if streaming:
-                            provider_stream = cast(
-                                AsyncStream[ChatCompletionChunk], response
-                            )
-                        else:
-                            response_chunks = completed_chat_chunks(
-                                response, request_usage
-                            )
-                        transformed_stream = self._transform_chat_stream(
-                            chat_log,
-                            response_chunks,
-                            request_usage,
-                            effective_output_limit=effective_output_limit,
-                            reasoning_route=reasoning_route,
-                        )
-                        if moderate_azure and streaming:
-                            transformed_stream = _buffer_azure_round(transformed_stream)
+                            if moderate_azure and streaming:
+                                transformed_stream = _buffer_azure_round(
+                                    transformed_stream
+                                )
 
-                    with (
-                        bind_tool_recovery_state(recovery_state),
-                        async_streaming_speech_cleanup(
-                            chat_log, options, completed=not streaming
-                        ) as speech_presentation,
-                    ):
-                        listener = getattr(chat_log, "delta_listener", None)
-                        if conditional_continue and not camera_finalizing:
-                            chat_log.delta_listener = None
-                        tool_round = bool(tools) and request_purpose == "conversation"
-                        try:
-                            with provider_output_presentation(
-                                chat_log, stage_unconfirmed=tool_round
-                            ) as commit_speech:
-                                async with aclosing(
-                                    chat_log.async_add_delta_content_stream(
-                                        self.entity_id, transformed_stream
-                                    )
-                                ) as updates:
-                                    async for content in updates:
-                                        if isinstance(
-                                            content, conversation.AssistantContent
-                                        ):
-                                            native = getattr(content, "native", None)
-                                            if (
-                                                getattr(native, "type", "")
-                                                == "web_search_call"
+                        with (
+                            bind_tool_recovery_state(recovery_state),
+                            async_streaming_speech_cleanup(
+                                chat_log, options, completed=not streaming
+                            ) as speech_presentation,
+                        ):
+                            listener = getattr(chat_log, "delta_listener", None)
+                            if conditional_continue and not camera_finalizing:
+                                chat_log.delta_listener = None
+                            tool_round = (
+                                bool(tools) and request_purpose == "conversation"
+                            )
+                            try:
+                                with provider_output_presentation(
+                                    chat_log, stage_unconfirmed=tool_round
+                                ) as commit_speech:
+                                    async with aclosing(
+                                        chat_log.async_add_delta_content_stream(
+                                            self.entity_id, transformed_stream
+                                        )
+                                    ) as updates:
+                                        async for content in updates:
+                                            if isinstance(
+                                                content, conversation.AssistantContent
                                             ):
-                                                request_usage.record_web_search()
-                                            if content.tool_calls:
-                                                pending_tool_calls.extend(
-                                                    content.tool_calls
+                                                native = getattr(
+                                                    content, "native", None
                                                 )
-                        finally:
-                            chat_log.delta_listener = listener
-                        output_consumed = True
-                        debug_attempt.consumed()
-                        if api_mode == API_MODE_RESPONSES and not pending_tool_calls:
-                            new_output = [
-                                item
-                                for item in chat_log.content
-                                if id(item) not in existing_content_ids
-                            ]
-                            if tool_round and (
-                                superseded := superseded_preambles(
-                                    new_output, confirmed_native
-                                )
+                                                if (
+                                                    getattr(native, "type", "")
+                                                    == "web_search_call"
+                                                ):
+                                                    request_usage.record_web_search()
+                                                if content.tool_calls:
+                                                    pending_tool_calls.extend(
+                                                        content.tool_calls
+                                                    )
+                            finally:
+                                chat_log.delta_listener = listener
+                            output_consumed = True
+                            debug_attempt.consumed()
+                            if (
+                                api_mode == API_MODE_RESPONSES
+                                and not pending_tool_calls
                             ):
-                                _discard_conditional_drafts(
-                                    chat_log, superseded, preserve_native=True
-                                )
                                 new_output = [
                                     item
-                                    for item in new_output
-                                    if id(item) not in superseded
+                                    for item in chat_log.content
+                                    if id(item) not in existing_content_ids
                                 ]
-                            if final_assistant_answer(new_output) is None:
-                                suffix = (
-                                    " after tool results"
-                                    if responses_leave_tool_results_unanswered(
-                                        chat_log.content
-                                    )
-                                    else ""
-                                )
-                                missing_answer = HomeAssistantError(
-                                    "OpenAI Responses completed without assistant output"
-                                    + suffix
-                                )
-                                draft_answer = final_assistant_answer(
-                                    [
-                                        item
-                                        for item in chat_log.content
-                                        if id(item) in draft_content_ids
-                                    ]
-                                )
-                                if (
-                                    camera_finalizing
-                                    or not conditional_continue
-                                    or (
-                                        finalization_retry_attempted
-                                        and draft_answer is None
+                                if tool_round and (
+                                    superseded := superseded_preambles(
+                                        new_output, confirmed_native
                                     )
                                 ):
-                                    raise missing_answer
-                        if not pending_tool_calls:
-                            commit_speech()
-                        if speech_presentation is not None and not streaming:
-                            # Publish a completed provider response only after the
-                            # parser and final-answer checks succeed.
-                            await speech_presentation.async_flush_completed(
-                                self.hass, chat_log
-                            )
+                                    _discard_conditional_drafts(
+                                        chat_log, superseded, preserve_native=True
+                                    )
+                                    new_output = [
+                                        item
+                                        for item in new_output
+                                        if id(item) not in superseded
+                                    ]
+                                if final_assistant_answer(new_output) is None:
+                                    suffix = (
+                                        " after tool results"
+                                        if responses_leave_tool_results_unanswered(
+                                            chat_log.content
+                                        )
+                                        else ""
+                                    )
+                                    missing_answer = HomeAssistantError(
+                                        "OpenAI Responses completed without assistant output"
+                                        + suffix
+                                    )
+                                    draft_answer = final_assistant_answer(
+                                        [
+                                            item
+                                            for item in chat_log.content
+                                            if id(item) in draft_content_ids
+                                        ]
+                                    )
+                                    if (
+                                        camera_finalizing
+                                        or not conditional_continue
+                                        or (
+                                            finalization_retry_attempted
+                                            and draft_answer is None
+                                        )
+                                    ):
+                                        raise missing_answer
+                            deadline.remaining()
+                            if not pending_tool_calls:
+                                commit_speech()
+                            if speech_presentation is not None and not streaming:
+                                # Publish a completed provider response only after the
+                                # parser and final-answer checks succeed.
+                                await speech_presentation.async_flush_completed(
+                                    self.hass, chat_log
+                                )
                 except BaseException as err:
                     if camera_finalizing and not isinstance(
                         err, asyncio.CancelledError
@@ -2336,6 +2375,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                     else {}
                                 ),
                             )
+                        # Do not start a proposed action after a slow usage write.
+                        # Once a tool exchange starts, let it settle its receipts.
+                        if pending_tool_calls:
+                            deadline.remaining()
                     except BaseException as err:
                         append_unresolved_tool_results(
                             chat_log,

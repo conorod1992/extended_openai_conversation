@@ -93,7 +93,7 @@ export function knowledgeAvailabilityMarkup(panel) {
   return `<div class="knowledge-availability-setting">
     <div class="config-toggle setting">
       <div class="setting-copy"><span class="setting-label-row"><label for="knowledge-enabled-toggle"><strong>Allow the assistant to use Knowledge</strong></label></span>${status}<small>Changes save immediately. You can manage sources while assistant access is off.</small></div>
-      <label class="switch-control" for="knowledge-enabled-toggle"><input id="knowledge-enabled-toggle" type="checkbox" role="switch" ${enabled ? "checked" : canEnableKnowledge(panel) ? "" : "disabled"}><span class="switch-track" aria-hidden="true"></span></label>
+      <span class="switch-control"><input id="knowledge-enabled-toggle" type="checkbox" role="switch" ${enabled ? "checked" : canEnableKnowledge(panel) ? "" : "disabled"}><span class="switch-track" aria-hidden="true"></span></span>
     </div>
   </div>`;
 }

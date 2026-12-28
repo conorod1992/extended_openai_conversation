@@ -59,6 +59,7 @@ from .private_backup import (
     decode_document,
     is_private_document,
 )
+from .read_only import read_only_enabled, require_read_only_restore
 from .record_timestamps import parse_datetime
 from .request_rules import (
     DEFAULT_MATCHING,
@@ -2184,6 +2185,9 @@ async def async_materialize_restore(
                 preview.pop(key, None)
     preview["configuration"] = SECTION_CONFIGURATION in selected
     if preview["configuration"]:
+        require_read_only_restore(hass, entry, subentry, target.config)
+        if read_only_enabled(target.config):
+            preview["read_only"] = True
         if (
             target.config.get(CONF_CAMERA_INSPECTION) is True
             and subentry.data.get(CONF_CAMERA_INSPECTION) is not True

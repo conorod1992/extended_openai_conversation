@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any, NamedTuple
 
 import yaml
@@ -19,6 +18,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .agent_config import (
     configured_function_tools_from_data,
     parse_configured_function_tools,
+    tool_validation_cache,
     validate_function_groups,
     validate_function_tools,
 )
@@ -149,8 +149,7 @@ def _isolate_function_tools_uncached(
     return valid, [], None
 
 
-@lru_cache(maxsize=128)
-def _cached_isolated_function_tools(
+def _isolate_function_tools_by_key(
     kind: str, payload: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
     return _isolate_function_tools_uncached(
@@ -165,12 +164,12 @@ def isolated_function_tools(
     kind, payload = _function_tools_cache_key(options)
     if not cacheable_authored_config(payload):
         return _isolate_function_tools_uncached(options)
-    valid, invalid, issue = _cached_isolated_function_tools(kind, payload)
+    isolate = tool_validation_cache(_isolate_function_tools_by_key, 128)
+    valid, invalid, issue = isolate(kind, payload)
     return deepcopy(valid), deepcopy(invalid), issue
 
 
-@lru_cache(maxsize=128)
-def _cached_function_tool_state(
+def _resolve_function_tool_state(
     kind: str, payload: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, int | None]:
     """Resolve one persisted Function Tool revision once for all Management reads."""
@@ -197,7 +196,8 @@ def resolved_function_tool_state(
     """Only reuse repair projections whose source belongs in a multi-entry cache."""
     kind, payload = _function_tools_cache_key(options)
     if cacheable_authored_config(payload):
-        return _cached_function_tool_state(kind, payload)
+        resolve = tool_validation_cache(_resolve_function_tool_state, 128)
+        return resolve(kind, payload)
     return _function_tool_state(options)
 
 

@@ -1,4 +1,5 @@
 import {syncOverviewBroadcastDestination} from "./overview-destination.js";
+import {setProseDirection} from "./prose-direction.js";
 import {bindMobileShell, globalManagementView, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {captureOverviewFocus, restoreOverviewFocus} from "./overview-focus.js";
 import {updateDialogs} from "./management-dialogs.js";
@@ -39,7 +40,12 @@ function renderRouteContent(panel, agent) {
   if (panel._busy) return panel._loadingContent?.(agent) || panel._loading();
   if (!agent && !["overview", "guide", "capabilities/quiet-hours"].includes(panel._viewKey())) return assistantSetup(panel);
   const section = panel._page === "assistant" && pageMetadata("assistant").sections.find(item => item.id === panel._subsection);
-  return (section ? `<section class="page-intro"><h1>${section.label}</h1><p>${section.description} Changes save together.</p></section>` : "") + panel._content(agent);
+  const limited = agent?.read_only && !globalManagementView(panel)
+    && ["overview", "capabilities", "data-memory"].includes(panel._page);
+  const access = limited
+    ? '<p class="notice" data-read-only><strong>Read-only assistant.</strong> Actions and external tools are blocked in conversation. You can still manage saved settings and data here.</p>'
+    : "";
+  return (section ? `<section class="page-intro"><h1>${section.label}</h1><p>${section.description} Changes save together.</p></section>` : "") + access + panel._content(agent);
 }
 
 function recoveryValues(panel, copy) {
@@ -270,7 +276,7 @@ async function selectAssistant(panel, nextAgent) {
   if (panel._eocAgentMutations || !panel._data?.agents.some(agent => agent.subentry_id === nextAgent)) return;
   if (panel._eocRemovedAssistant) {
     if ((!panel._eocRemovedAssistant.isAdmin || panel._data?.is_admin === true)
-        && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant")) return;
+        && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant", undefined, {danger:false})) return;
     panel._eocRemovedAssistant = null;
   } else if (!await panel._confirmUnsavedNavigation(null)) return;
   // Editor protection belongs to the panel, not the selected assistant.
@@ -330,6 +336,7 @@ export function reconcileHistoryConfiguration(panel, markup) {
   const host = panel.shadowRoot?.querySelector?.("[data-eoc-history-config]");
   if (!host) return false;
   host.innerHTML = markup;
+  setProseDirection(host);
   updateAgentActions(panel);
   const dialogs = panel._dialogs();
   updateDialogs(panel, dialogs, {preserveEditors: true});
@@ -415,6 +422,24 @@ function updateOverviewAroundBroadcast(main, markup) {
   for (const child of [...main.childNodes]) if (child !== current) child.remove();
   current.before(template.content);
   return true;
+}
+
+export function observeTable(panel, view) {
+  const region = (view === "guide" || view === "usage-maintenance/usage")
+    && panel.shadowRoot.querySelector("main :is(.table,.comparison-table)[aria-labelledby]");
+  if (region && panel._eocTable?.region === region) return;
+  panel._eocTable?.observer.disconnect();
+  panel._eocTable = null;
+  if (!region) return;
+  // Observe both sides. A new row or a font change can resize just the table.
+  if (typeof ResizeObserver === "undefined") { region.tabIndex = 0; return; }
+  const observer = new ResizeObserver(() => {
+    if (region.scrollWidth > region.clientWidth) region.tabIndex = 0;
+    else region.removeAttribute("tabindex");
+  });
+  observer.observe(region);
+  observer.observe(region.querySelector("table"));
+  panel._eocTable = {region, observer};
 }
 
 // The host calls this directly; feature decorators cannot own shell lifetime.

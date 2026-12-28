@@ -273,8 +273,10 @@ def effective_configured_function_names(
     assume_ha_available: bool = False,
 ) -> set[str]:
     """List executable configured members across enabled groups."""
+    from .read_only import read_only_enabled, read_only_tool
     from .request import function_call_budget_available
 
+    read_only = read_only_enabled(options)
     if not function_call_budget_available(options):
         return set()
     disabled = {
@@ -287,6 +289,7 @@ def effective_configured_function_names(
         tool["spec"]["name"]
         for tool in tools
         if tool["spec"]["name"] not in disabled
+        and (not read_only or read_only_tool(tool))
         and function_tool_runtime_available(
             {**tool, "ha_available": True}
             if assume_ha_available and "ha_available" not in tool

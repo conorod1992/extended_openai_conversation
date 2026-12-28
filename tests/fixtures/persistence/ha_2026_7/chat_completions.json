@@ -1,0 +1,23 @@
+{
+  "pair": [
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"list\":[{\"domain\":\"light\",\"service\":\"turn_off\",\"service_data\":{\"entity_id\":[\"light.provider_wire\"]}}]}",
+            "name": "execute_services"
+          },
+          "id": "call-provider-wire",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "content": "{\"result\":[{\"previous_state\":{\"light.provider_wire\":{\"state\":\"on\"}},\"success\":true}]}",
+      "role": "tool",
+      "tool_call_id": "call-provider-wire"
+    }
+  ],
+  "sdk": "2.21.0"
+}

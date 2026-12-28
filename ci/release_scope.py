@@ -77,7 +77,7 @@ HA_PATHS = (
 CHECK_PATHS = {
     "android-companion-app.yml": (
         ".github/workflows/android-companion-app.yml", "tests_mobile/companion-app-*", "tests_mobile/android/*",
-        "ci/android*", "ci/*companion*", COMPONENT + "frontend/*",
+        "ci/android*", "ci/*companion*", "ci/browser_http.py", COMPONENT + "frontend/*",
         COMPONENT + "frontend*.py", "frontend/*",
     ),
     "haos-supervisor-vm-acceptance.yml": (
@@ -113,6 +113,7 @@ CHECK_PATHS = {
     ),
     CROSS_ENGINE_HANDOFF: (
         *BROWSER_PATHS, "tests_real_ha/test_browser_cross_engine_handoff_acceptance.py",
+        "tests_real_ha/test_browser_process_restart_acceptance.py", "tests_real_ha/process_harness.py",
         ".github/workflows/ha-browser-compatibility.yml",
     ),
     EXTERNAL_RECORDER: (*PACKAGING_PATHS, *RECORDER_PATHS, ".github/workflows/enhanced-stress.yml"),

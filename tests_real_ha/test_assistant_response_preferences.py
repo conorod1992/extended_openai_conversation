@@ -48,6 +48,7 @@ from tests_real_ha.test_assist_streaming_speech_processing import (
     _progressive_text,
     _record_assist_tts,
     _run_assist,
+    _run_recorded_assist,
     _speech_agent,
 )
 from tests_real_ha.test_cross_feature_acceptance import _rule, _say, _speech
@@ -565,9 +566,12 @@ async def test_cutoff_reconciles_every_stage_before_speaking_or_saving(
     body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in stream).encode()
     wire = _install_wire(monkeypatch, agent, [body, _responses_sse_text("A follow-up.")])
     client = await hass_ws_client(hass)
-    events = await _run_assist(
-        client, pipeline_id=agent.entity_id, conversation_id="unsafe-cutoff",
-        end_stage="tts", text="Turn off the provider wire test light",
+    events = await _run_recorded_assist(
+        hass,
+        client,
+        pipeline_id=agent.entity_id,
+        conversation_id="unsafe-cutoff",
+        text="Turn off the provider wire test light",
     )
     assert any(tool["name"] == "execute_services" for tool in wire.requests[0]["body"]["tools"])
     assert _final_speech(events) == OUTPUT_LIMIT_MESSAGE
@@ -632,9 +636,11 @@ async def test_cutoff_delivers_only_the_remaining_answer(
         for i, frame in enumerate(frames)
     ).encode()
     wire = _install_wire(monkeypatch, agent, [body])
-    events = await _run_assist(
-        await hass_ws_client(hass), pipeline_id=agent.entity_id,
-        conversation_id="cutoff-remainder", end_stage="tts",
+    events = await _run_recorded_assist(
+        hass,
+        await hass_ws_client(hass),
+        pipeline_id=agent.entity_id,
+        conversation_id="cutoff-remainder",
     )
     expected = [first, *([second] if snapshot in ("longer", "next-item") else []), OUTPUT_CUTOFF_NOTICE]
     for output in (_progressive_text(events), _final_speech(events), "".join(tts)):
@@ -959,12 +965,12 @@ async def test_conflicting_cutoff_does_not_confirm_or_repeat_an_action(
     response["output"][0]["status"] = "incomplete"
     body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames).encode()
     wire = _install_wire(monkeypatch, agent, [body])
-    await _run_assist(
+    await _run_recorded_assist(
+        hass,
         await hass_ws_client(hass),
         pipeline_id=agent.entity_id,
         text="Turn off the provider wire test light",
         conversation_id="conflicting-cutoff",
-        end_stage="tts",
     )
     assert not calls
     assert len(wire.requests) == 1

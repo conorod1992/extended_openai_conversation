@@ -1664,6 +1664,7 @@ async def test_usage_dispatch_covers_all_read_routes(
     usage.async_clear_details.assert_awaited_once_with(confirm=True)
 
 
+@pytest.mark.usefixtures("hass")
 async def test_conversation_memory_and_knowledge_dispatch(monkeypatch) -> None:
     entry, subentry = _residual_entry_pair()
     hass = _residual_hass(entry)
@@ -2024,6 +2025,7 @@ async def test_configuration_read_preserves_values_that_require_repair(
     hass.config_entries.async_update_subentry.assert_not_called()
 
 
+@pytest.mark.usefixtures("hass")
 async def test_voice_privacy_repair_preserves_damaged_general_and_owner_values(monkeypatch):
     entry, subentry = _residual_entry_pair()
     subentry.data.update({

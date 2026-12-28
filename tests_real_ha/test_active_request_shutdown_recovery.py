@@ -17,7 +17,15 @@ import homeassistant  # Initialize Core HTTP aliases before the child process im
 import httpx
 import pytest
 
-from tests_real_ha.process_harness import run_python_child
+from tests_real_ha.process_harness import isolated_ha_configuration, run_python_child
+from tests_real_ha.provider_wire_helpers import (
+    _TOOL_ARGUMENTS,
+    _chat_sse_text,
+    _chat_sse_tool_call,
+    _raw_client,
+    _responses_sse_text,
+    _responses_sse_tool_call,
+)
 
 DOMAIN = "extended_openai_conversation_responses"
 _CHILD_PHASE = "ACTIVE_REQUEST_SHUTDOWN_PHASE"
@@ -25,14 +33,6 @@ _CONFIG_DIR = "ACTIVE_REQUEST_SHUTDOWN_CONFIG_DIR"
 _STATE_FILE = "active-request-shutdown-state.json"
 _AFTER_TOOL = "ACTIVE_REQUEST_SHUTDOWN_AFTER_TOOL"
 _SLOW_NATIVE = "ACTIVE_REQUEST_SHUTDOWN_SLOW_NATIVE"
-
-
-def _raw_client(agent: Any) -> Any:
-    """Unwrap integration instrumentation while leaving the real OpenAI SDK intact."""
-    client = agent._client
-    while hasattr(client, "_delegate"):
-        client = client._delegate
-    return client
 
 
 class _BlockingWire:
@@ -48,12 +48,6 @@ class _BlockingWire:
     ) -> httpx.Response:
         del args, kwargs
         if os.environ.get(_AFTER_TOOL) == "1" and not self.requests:
-            from tests_real_ha.test_provider_wire_e2e import (
-                _TOOL_ARGUMENTS,
-                _chat_sse_tool_call,
-                _responses_sse_tool_call,
-            )
-
             self.requests.append(request.url.path)
             # This assistant was just created with the maintained timing preset.
             arguments = {**_TOOL_ARGUMENTS, "timing": {"mode": "now"}}
@@ -112,97 +106,6 @@ class _BlockingWire:
             self.cancelled.set()
             raise
         raise AssertionError("blocking provider request unexpectedly resumed")
-
-
-def _chat_sse_text(text: str) -> bytes:
-    chunk = {
-        "id": "chatcmpl-active-request-recovery",
-        "object": "chat.completion.chunk",
-        "created": 0,
-        "model": "gpt-5.6",
-        "choices": [
-            {
-                "index": 0,
-                "delta": {"role": "assistant", "content": text},
-                "finish_reason": "stop",
-            }
-        ],
-    }
-    return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
-
-
-def _response_object(text: str) -> dict[str, Any]:
-    item = {
-        "id": "msg-active-request-recovery",
-        "type": "message",
-        "role": "assistant",
-        "status": "completed",
-        "content": [
-            {
-                "type": "output_text",
-                "text": text,
-                "annotations": [],
-                "logprobs": [],
-            }
-        ],
-    }
-    return {
-        "id": "resp-active-request-recovery",
-        "object": "response",
-        "created_at": 0,
-        "status": "completed",
-        "error": None,
-        "incomplete_details": None,
-        "instructions": None,
-        "max_output_tokens": 500,
-        "model": "gpt-5.6",
-        "output": [item],
-        "parallel_tool_calls": True,
-        "previous_response_id": None,
-        "reasoning": {"effort": "medium", "summary": None},
-        "store": False,
-        "temperature": None,
-        "text": {"format": {"type": "text"}},
-        "tool_choice": "auto",
-        "tools": [],
-        "top_p": None,
-        "truncation": "disabled",
-        "usage": None,
-    }
-
-
-def _responses_sse_text(text: str) -> bytes:
-    response = _response_object(text)
-    item = response["output"][0]
-    events = [
-        {
-            "type": "response.output_item.added",
-            "output_index": 0,
-            "item": {**item, "status": "in_progress", "content": []},
-            "sequence_number": 0,
-        },
-        {
-            "type": "response.output_text.delta",
-            "content_index": 0,
-            "delta": text,
-            "item_id": item["id"],
-            "logprobs": [],
-            "output_index": 0,
-            "sequence_number": 1,
-        },
-        {
-            "type": "response.output_item.done",
-            "output_index": 0,
-            "item": item,
-            "sequence_number": 2,
-        },
-        {
-            "type": "response.completed",
-            "response": response,
-            "sequence_number": 3,
-        },
-    ]
-    return "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
 
 
 class _RecoveryWire:
@@ -481,8 +384,7 @@ def test_shutdown_cancels_inflight_provider_request_and_next_boot_is_healthy(
     destination.parent.mkdir(parents=True)
     shutil.copytree(source, destination)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Active Request Shutdown Acceptance\n"
-        f"http:\n  server_port: {unused_tcp_port}\n",
+        isolated_ha_configuration("Active Request Shutdown Acceptance", unused_tcp_port),
         encoding="utf-8",
     )
 

@@ -72,12 +72,14 @@ def test_defaults_are_isolated_and_snapshot_parses_tools(hass) -> None:
     assert snapshot["chat_model"]
 
 
+@pytest.mark.usefixtures("hass")
 def test_normalization_preserves_legacy_memory_fields() -> None:
     result = normalize_agent_config({CONF_MEMORY_MODE: "automatic"})
     assert result[CONF_MEMORY_ENABLED] is True
     assert result[CONF_MEMORY_AUTO_CREATE] is True
 
 
+@pytest.mark.usefixtures("hass")
 def test_normalization_accepts_legacy_numeric_selector_values() -> None:
     result = normalize_agent_config(
         {
@@ -143,7 +145,6 @@ def test_function_tool_metadata_uses_cached_tools_without_runtime_copy(
     monkeypatch,
 ) -> None:
     config = {"functions": yaml.safe_dump([_native_tool()], sort_keys=False)}
-    agent_config._cached_configured_tools.cache_clear()
     monkeypatch.setattr(
         agent_config,
         "copy_runtime_function_config",
@@ -247,6 +248,7 @@ def test_single_tool_yaml_validates_existing_function_types(
     assert validate_single_function_tool(yaml.safe_dump(tools[0]))["spec"]["name"]
 
 
+@pytest.mark.usefixtures("hass")
 def test_regex_validation_is_field_specific_and_ordered() -> None:
     config = normalize_agent_config(
         {
@@ -557,11 +559,13 @@ def test_legacy_number_coercion_handles_signed_decimal_and_invalid_float_strings
         ),
     ],
 )
+@pytest.mark.usefixtures("hass")
 def test_normalize_agent_config_rejects_residual_invalid_values(config, match) -> None:
     with pytest.raises(AgentConfigError, match=match):
         normalize_agent_config(config)
 
 
+@pytest.mark.usefixtures("hass")
 def test_normalize_agent_config_template_and_list_edges() -> None:
     for key in (
         agent_config.CONF_PROMPT,
@@ -581,6 +585,7 @@ def test_normalize_agent_config_template_and_list_edges() -> None:
     assert result[agent_config.CONF_GUEST_ALLOWED_GROUP_IDS] == ["one", "two"]
 
 
+@pytest.mark.usefixtures("hass")
 def test_model_switch_ignores_inactive_reasoning_from_full_editor_draft() -> None:
     current = normalize_agent_config(
         {"chat_model": "gpt-5-mini", "reasoning_effort": "minimal"}
@@ -591,11 +596,13 @@ def test_model_switch_ignores_inactive_reasoning_from_full_editor_draft() -> Non
     assert "reasoning_effort" not in changed
 
 
+@pytest.mark.usefixtures("hass")
 def test_system_prompt_allows_advanced_home_assistant_templates() -> None:
     prompt = "{% for s in states.light | selectattr('state', 'eq', 'on') %}{{ s.name }}{% endfor %} {{ now() | as_timestamp }}"
     assert normalize_agent_config({"prompt": prompt})["prompt"] == prompt
 
 
+@pytest.mark.usefixtures("hass")
 def test_reasoning_default_and_explicit_validation(monkeypatch) -> None:
     monkeypatch.setattr(agent_config, "get_reasoning_effort_options", lambda _model, **_kwargs: [])
     monkeypatch.setattr(
@@ -613,6 +620,7 @@ def test_reasoning_default_and_explicit_validation(monkeypatch) -> None:
         normalize_agent_config({agent_config.CONF_REASONING_EFFORT: "medium"})
 
 
+@pytest.mark.usefixtures("hass")
 def test_saved_null_reasoning_effort_uses_the_omitted_default() -> None:
     data = {agent_config.CONF_CHAT_MODEL: "gpt-5-mini"}
     expected = agent_config.agent_config_snapshot(data)
@@ -621,6 +629,7 @@ def test_saved_null_reasoning_effort_uses_the_omitted_default() -> None:
     assert agent_config.agent_config_model_repair_snapshot(data) == expected
 
 
+@pytest.mark.usefixtures("hass")
 def test_skills_fail_when_loader_status_reports_unavailable(monkeypatch) -> None:
     monkeypatch.setattr(
         agent_config,

@@ -2,7 +2,12 @@
   "schema_version": 1,
   "purpose": "Reviewed source-level tripwire for interactive frontend markup. Runtime reachability is exercised by tests_browser/control-reachability.spec.mjs.",
   "interactive_marker_pattern": "<(?:button|input|select|textarea|summary|a)\\\\b|<ha-selector\\\\b|role=[\\\"'](?:button|switch|checkbox|link|tab)[\\\"']",
-  "expected_total_markers": 502,
+  "expected_total_markers": 510,
+  "route_groups": {
+    "Assistant and navigation": ["overview", "guide", "assistant"],
+    "Capabilities": ["capabilities"],
+    "Data and maintenance": ["data-memory", "usage-maintenance"]
+  },
   "viewports": [
     {
       "name": "small-phone",
@@ -31,7 +36,7 @@
     }
   ],
   "files": {
-    "agent-config-editor-base.js": 57,
+    "agent-config-editor-base.js": 54,
     "agent-config-help-content.js": 1,
     "agent-config-help.js": 2,
     "agent-config-sections-capabilities.js": 3,
@@ -44,12 +49,13 @@
     "backup-transfer-ui.js": 5,
     "debug-panel.js": 29,
     "exposed-attributes-ui.js": 7,
+    "form-controls.js": 3,
     "function-add-menu.js": 5,
     "function-group-collection-repair.js": 4,
     "guest-mode-ui.js": 11,
     "guide-page-impl.js": 6,
     "ha-llm-tools-list.js": 3,
-    "ha-llm-tools.js": 9,
+    "ha-llm-tools.js": 11,
     "management-actions.js": 1,
     "management-decision-guidance.js": 3,
     "management-dialogs.js": 2,
@@ -60,7 +66,7 @@
     "management-history-pagination.js": 7,
     "management-knowledge-feature.js": 7,
     "management-memory-feature.js": 8,
-    "management-mobile-shell.js": 3,
+    "management-mobile-shell.js": 4,
     "management-navigation-search.js": 3,
     "management-overview-health-clarity.js": 1,
     "management-panel.js": 37,
@@ -69,6 +75,7 @@
     "management-scheduled-actions.js": 3,
     "management-temporary-memory.js": 16,
     "memory-settings-ui.js": 5,
+    "memory-explanation.js": 1,
     "memory-view-switch.js": 1,
     "model-bench.js": 10,
     "model-catalog.js": 2,
@@ -81,6 +88,7 @@
     "request-rules-match-test-ui.js": 2,
     "request-rules-ui-core.js": 42,
     "request-rules-ui-impl.js": 33,
+    "support-report.js": 4,
     "retention-settings-ui.js": 2,
     "shortcut-settings.js": 2,
     "unsaved-state.js": 2,
@@ -233,6 +241,19 @@
       "browser_spec": "tests_browser/control-reachability.spec.mjs"
     },
     {
+      "source": "support-report.js",
+      "scenario": "Preview a local support report, include only a chosen capture summary, copy or clear the reviewed text and handle clipboard refusal",
+      "selectors": [
+        "#support-change",
+        "#support-debug",
+        "#support-preview",
+        "#support-text",
+        "#support-copy",
+        "#support-clear"
+      ],
+      "browser_spec": "tests_browser/support-report.spec.mjs"
+    },
+    {
       "source": "model-bench.js",
       "scenario": "Administrators choose two or three distinct model and tier combinations and a run count, start the comparison and stop after the pending request",
       "selectors": [
@@ -335,6 +356,15 @@
         ".mobile-search-toggle"
       ],
       "browser_spec": "tests_browser/mobile-shell.spec.mjs"
+    },
+    {
+      "source": "management-mobile-shell.js",
+      "scenario": "Review controls take keyboard and touch users to the right footer when assistant and global drafts coexist",
+      "selectors": [
+        "[data-review=config]",
+        "[data-review=page]"
+      ],
+      "browser_spec": "tests_browser/mobile-review.spec.mjs"
     },
     {
       "source": "management-panel.js",

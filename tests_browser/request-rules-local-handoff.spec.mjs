@@ -85,3 +85,51 @@ for (const bundle of [false, true]) {
     await expectHarnessClean(page, errors);
   });
 }
+
+
+for (const theme of ["light", "dark"]) {
+  test(`Continue to AI explains repeats and respects the chosen tool setting (${theme})`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({width:320, height:610});
+    await page.goto(fixtureUrl("capabilities/request-rules", "&theme=" + theme));
+    const panel = page.locator("extended-openai-management-panel");
+    const card = panel.locator(".request-rule-card").first();
+    await expect(card).toBeVisible();
+    await panel.evaluate(host => {
+      Object.assign(host._result.rules[0], {
+        action_type:"local_action",
+        action:{actions:[{action:"light.toggle", target:{entity_id:"light.hall"}}], continue_to_ai:false},
+        request_skips:[],
+      });
+    });
+    await card.locator(".rule-edit").click();
+    const handoff = panel.getByRole("switch", {name:"Continue to AI", exact:true});
+    const tools = panel.getByRole("combobox", {name:"Function Tools", exact:true});
+    await expect(handoff).not.toBeChecked();
+    await expect(handoff).toHaveAccessibleDescription(/Leave off for a local reply/);
+    await handoff.press("Space");
+    await expect(handoff).toBeFocused();
+    await expect(handoff).toHaveAccessibleDescription(/could repeat a local action.*Skip under Function Tools/);
+    await expect(tools).toHaveValue("default");
+    await tools.selectOption("skip");
+    await expect(handoff).toHaveAccessibleDescription(/cannot run Function Tools for this request/);
+    await handoff.press("Space");
+    await expect(tools).toBeHidden();
+    await handoff.press("Space");
+    await expect(tools).toHaveValue("skip");
+    await panel.locator("#rule-save").click();
+    await expect(panel.locator("#rule-dialog")).toHaveJSProperty("open", false);
+    await card.locator(".rule-edit").click();
+    await expect(handoff).toBeChecked();
+    await expect(tools).toHaveValue("skip");
+    await expect(handoff).toHaveAccessibleDescription(/cannot run Function Tools/);
+    await tools.selectOption("default");
+    await expect(handoff).toHaveAccessibleDescription(/could repeat a local action/);
+    await panel.locator("#rule-handoff-help").scrollIntoViewIfNeeded();
+    await expect(panel.locator("#rule-handoff-help")).toBeInViewport();
+    expect(await panel.locator("#rule-dialog").evaluate(element =>
+      [element, element.querySelector("#rule-form"), element.querySelector("#rule-handoff-help").parentElement]
+        .every(node => node.scrollWidth <= node.clientWidth + 1))).toBe(true);
+    await expectHarnessClean(page, errors);
+  });
+}

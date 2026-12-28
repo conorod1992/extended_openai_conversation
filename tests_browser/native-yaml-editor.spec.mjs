@@ -319,3 +319,64 @@ test("Function Tool YAML keeps the textarea fallback when the HA editor is unava
 
   await expectHarnessClean(page, pageErrors);
 });
+
+
+test("Automation writes are explained in the preset, saved card and switch even after renaming", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.setViewportSize({width:320,height:800});
+  await page.goto(fixtureUrl("capabilities/functions","&theme=dark"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#function-add")).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host._call.bind(host);
+    const yaml = "spec:\n  name: plan_lights\n  description: Plan lights\n  parameters:\n    type: object\n    properties: {}\nfunction:\n  type: native\n  name: add_automation\n";
+    const implementation = {type:"native", name:"add_automation"};
+    host._call = async (section, action, payload) => {
+      if (section !== "tools") return call(section, action, payload);
+      if (action === "built_in_catalog") return {functions:[
+        {implementation:implementation.name, label:"Add automation", yaml, already_configured:false},
+      ]};
+      const response = await call(section, action, payload);
+      if (action === "validate_yaml" && response.config?.spec?.name === "plan_lights") {
+        response.config.function = implementation;
+      }
+      for (const tool of response.functions || []) {
+        if (tool.spec?.name === "plan_lights") tool.function = implementation;
+      }
+      return response;
+    };
+  });
+  const warning = /Admins.*automations\.yaml.*Avoid editing it elsewhere/;
+  await panel.locator("#function-add").click();
+  await panel.locator("#add-tool").click();
+  await panel.locator("#built-in-function").selectOption("add_automation");
+  await expect(panel.locator("#tool-error")).toContainText(warning);
+  await expect(panel.locator("#tool-error")).toBeInViewport();
+  await panel.locator("#tool-save").click();
+  const card = panel.locator('[data-tool-key="plan_lights"]');
+  await expect(card).toContainText(warning);
+  const control = card.getByRole("switch", {name:"Enable plan_lights", exact:true});
+  await expect(control).toHaveAccessibleDescription(warning);
+  await control.press("Space");
+  await expect(control).not.toBeChecked();
+  await expect(control).toBeEnabled();
+  await expect(control).toHaveAccessibleDescription(warning);
+  for (const zoom of ["100%", "200%"]) {
+    await page.evaluate(value=>document.documentElement.style.fontSize=value, zoom);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThan(2);
+    expect(await card.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThan(2);
+    for (const field of [control,card.getByRole("combobox"),card.getByRole("button",{name:"Delete",exact:true})]) {
+      await field.focus();
+      await expect(field).toBeFocused();
+      await expect(field).toBeInViewport();
+    }
+  }
+  await page.evaluate(()=>document.documentElement.style.fontSize="");
+  await card.getByRole("button", {name:"Edit",exact:true}).click();
+  await expect(panel.locator("#tool-error")).toContainText(warning);
+  await panel.locator("#tool-cancel").click();
+  await panel.locator("#function-add").click();
+  await panel.locator("#add-tool-yaml").click();
+  await expect(panel.locator("#tool-error")).toHaveText("Edit the YAML, then save the function.");
+  await expectHarnessClean(page, errors);
+});

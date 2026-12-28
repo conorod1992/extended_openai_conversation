@@ -1,231 +1,803 @@
 {
     "config": {
+        "abort": {
+            "provider_changed": "Die Verbindung ist belegt oder die Einstellungen haben sich geändert. Warte, bis die Einrichtung oder Wiederherstellung abgeschlossen ist. Öffne dann den Eintrag erneut und prüfe die Einstellungen.",
+            "provider_incompatible": "„{agent}“ konnte für diesen Anbieter nicht geprüft werden. Prüfe Modell, Werkzeuge und Anfrageregeln und versuche es erneut.",
+            "provider_update_uncertain": "Die Aktualisierung konnte nicht bestätigt werden. Prüfe den Eintrag und führe vor einem erneuten Versuch die Diagnose aus.",
+            "provider_updated": "Home Assistant hat die Verbindungseinstellungen übernommen. Prüfe nach der Einrichtung den Status des Eintrags und führe für jeden Assistenten die Diagnose aus. Der Modellzugriff wurde noch nicht geprüft.",
+            "reauth_successful": "Home Assistant hat den Schlüssel übernommen. Prüfe, ob der Eintrag geladen wird, und teste den Zugriff mit der Diagnose.",
+            "reauth_failed": "Die Verbindung zum Anbieter wurde nicht gefunden. Öffne die Einstellungen erneut und versuche es noch einmal."
+        },
         "error": {
-            "cannot_connect": "Fehler beim Verbindungsaufbau",
-            "invalid_auth": "Authentifizierung fehlgeschlagen",
-            "unknown": "Unbekannter Fehler"
+            "invalid_reconfigure_endpoint": "Prüfe Anbieter, vollständige HTTP- oder HTTPS-URL und Azure-API-Version. Wähle für Azure-Ressourcen Azure. Entferne Zugangsdaten und Fragmente aus der URL.",
+            "confirmation_required": "Prüfe das Ziel und bestätige die Änderung, um fortzufahren.",
+            "cannot_connect": "Verbindung fehlgeschlagen",
+            "invalid_auth": "Ungültige Zugangsdaten",
+            "invalid_provider_endpoint": "Prüfe die Basis-URL des Anbieters und ggf. die Azure-API-Version. Eigene Basis-URLs müssen absolute HTTP- oder HTTPS-URLs sein.",
+            "unknown": "Unerwarteter Fehler",
+            "provider_forbidden": "Der Anbieter hat den Zugriff verweigert. Prüfe Zugangsdaten und Kontoberechtigungen.",
+            "provider_rate_limited": "Anfragelimit des Anbieters erreicht. Versuche es später erneut.",
+            "insufficient_quota": "Der Anbieter meldet ein Kontingent- oder Abrechnungslimit. Prüfe Guthaben und Ausgabenlimit des Projekts.",
+            "provider_unavailable": "Der Anbieter ist vorübergehend nicht erreichbar. Versuche es später erneut.",
+            "provider_error": "Der Anbieter hat die Anfrage abgelehnt. Prüfe die Anbietereinstellungen und Home Assistant-Protokolle.",
+            "config_changed": "Die Verbindung wurde während der Prüfung geändert oder unterbrochen. Schließe den Dialog und prüfe vor dem nächsten Versuch den aktuellen Eintrag.",
+            "setup_base_url": "Gib die vollständige HTTP- oder HTTPS-Basis-URL des kompatiblen Servers an. Entferne Zugangsdaten, Fragmente und Ressourcennamen. Wähle für OpenAI oder Azure den jeweiligen Anbieter.",
+            "setup_list_failed": "Keine brauchbare Modellliste verfügbar. Prüfe Adresse, Schlüssel und Verbindung oder schalte die Liste ab und gib die Modell-ID selbst ein.",
+            "setup_model_id": "Verwende 1–256 druckbare Zeichen ohne Backticks und ohne Leerzeichen am Anfang oder Ende.",
+            "setup_unsupported": "Modell und API-Format sind nicht kompatibel. Prüfe die ID und wähle ein unterstütztes Format.",
+            "setup_reply_failed": "Der Server hat kein OK zurückgegeben. Prüfe ID und API-Format. Wähle den Test erneut oder lasse ihn ausgeschaltet, um ohne Prüfung fortzufahren.",
+            "setup_tool_failed": "Das Modell hat keinen einzelnen gültigen Testaufruf geliefert. Prüfe das API-Format oder lasse den Werkzeugtest aus und fahre nur mit Text fort.",
+            "setup_result_failed": "Der Testaufruf kam an, aber das Ergebnis des Modells war falsch. Prüfe das Format oder fahre nur mit Text fort.",
+            "setup_timed_out": "Zeitüberschreitung beim Test. Es können trotzdem Kosten anfallen. Wähle ihn erneut oder fahre ohne Prüfung fort.",
+            "setup_azure_environment": "Ein Azure-Endpunkt mit Datumsversion könnte AZURE_OPENAI_AD_TOKEN statt dieses Schlüssels verwenden. Prüfe die Einstellung oder nutze den v1-Endpunkt, falls unterstützt.",
+            "setup_pending": "Ein Test läuft bereits. Warte auf das Ergebnis. Es wurde kein zweiter Test gesendet."
         },
         "step": {
+            "reconfigure": {
+                "title": "Gemeinsame Anbieterverbindung ersetzen",
+                "description": "Dies ändert die Verbindung für **alle Gesprächsassistenten und KI-Aufgaben dieses Eintrags**. Gib die vollständigen neuen Einstellungen an. Danach prüfst du das Ziel und gibst einen neuen Schlüssel ein. Um nur den Schlüssel zu ersetzen, wähle in Extended OpenAI **Change API key**.",
+                "data": {
+                    "api_provider": "Anbieter",
+                    "base_url": "Basis-URL",
+                    "api_version": "Azure-API-Version",
+                    "organization": "Organisation",
+                    "skip_authentication": "Prüfung der Modellliste überspringen"
+                },
+                "data_description": {
+                    "base_url": "Gib den vollständigen Endpunkt mit Pfad ein. Für OpenAI direkt gilt `{openai_base_url}`. Lass Benutzernamen, Passwörter und URL-Fragmente weg.",
+                    "api_version": "Gib für ältere Azure-Endpunkte eine Version an oder setze OPENAI_API_VERSION. Für /openai/v1/ leer lassen.",
+                    "organization": "Leer lassen für die SDK-Vorgabe. Dabei wird die im Eintrag gespeicherte Organisation entfernt.",
+                    "skip_authentication": "Nur für Gateways ohne Modellliste. Anfragen verwenden weiterhin den Schlüssel."
+                }
+            },
+            "reconfigure_confirm": {
+                "title": "Gemeinsames Ziel prüfen",
+                "description": "Prüfe das Ziel `{origin}` vor der Schlüsseleingabe. Pfad und Abfrage der URL sind ausgeblendet. HTTP überträgt Daten unverschlüsselt.\n\nDies betrifft alle Assistenten und KI-Aufgaben dieses Eintrags (insgesamt {count}). Künftige Anfragen können Gesprächsverläufe, gespeicherte Erinnerungen und Kamerabilder enthalten. Prüfe nach der Einrichtung die Modell- und Bereitstellungsnamen.",
+                "data": {
+                    "api_key": "API-Schlüssel für dieses Ziel",
+                    "confirm": "Schlüssel bei diesem Anbieter prüfen und Verbindung übernehmen",
+                    "confirm_without_probe": "Verbindung ohne Schlüsselprüfung übernehmen",
+                    "compatible_replies": "Vollständige Antworten verwenden"
+                },
+                "data_description": {
+                    "api_key": "Gib den Schlüssel für das obige Ziel ein. Der bisherige Schlüssel wird nicht kopiert.",
+                    "compatible_replies": "Warte auf die vollständige Antwort und sende bei Chat-Werkzeugaufrufen leeren Text mit. Ausschalten, um bei unterstützten Modellen Streaming zu erlauben."
+                }
+            },
             "user": {
+                "title": "Anbieter verbinden",
+                "description": "Wähle das Ziel der Anfragen. Nutze **OpenAI-kompatibel oder lokal** für andere Anbieter, ein Gateway oder deinen eigenen Server.",
                 "data": {
                     "name": "Name",
-                    "api_key": "API Key",
-                    "base_url": "Base Url",
-                    "api_version": "Api Version",
-                    "organization": "Organization",
-                    "skip_authentication": "Authentifizierung überspringen",
-                    "api_provider": "Api Provider"
+                    "api_provider": "API-Anbieter"
+                },
+                "data_description": {
+                    "name": "Optional. Wähle einen Namen, den du bei der Assistentenauswahl erkennst.",
+                    "api_provider": "Wähle Azure OpenAI für eine Azure-Ressource und -Bereitstellung."
+                }
+            },
+            "reauth_confirm": {
+                "title": "Extended OpenAI erneut authentifizieren",
+                "description": "Gib einen Schlüssel für den aktuellen Anbieter ein. Dies betrifft alle Assistenten und KI-Aufgaben dieses Eintrags. Wird die Prüfung der Modellliste übersprungen, kann der Schlüssel ungeprüft gespeichert werden. Zum Ändern des Ziels wähle „Neu konfigurieren“.",
+                "data": {
+                    "api_key": "API-Schlüssel"
+                }
+            },
+            "openai_credentials": {
+                "title": "OpenAI verbinden",
+                "description": "Füge unten deinen OpenAI-API-Schlüssel ein. Du hast noch keinen? Lies die [Kurzanleitung]({api_key_guide_url}) oder öffne [OpenAI-API-Schlüssel]({openai_api_keys_url}). Die API-Nutzung wird getrennt von ChatGPT-Abos abgerechnet.",
+                "data": {
+                    "api_key": "OpenAI-API-Schlüssel",
+                    "advanced_provider_settings": "Erweiterte Anbietereinstellungen anzeigen"
+                },
+                "data_description": {
+                    "api_key": "Dein geheimer OpenAI-API-Schlüssel. Gib hier kein ChatGPT-Passwort ein.",
+                    "advanced_provider_settings": "Für die normale OpenAI-Einrichtung ausgeschaltet lassen."
+                }
+            },
+            "openai_advanced": {
+                "title": "Erweiterte Anbietereinstellungen",
+                "description": "Meist ist hier keine Änderung nötig. Lass Basis-URL und Organisation für die SDK-Vorgaben leer.",
+                "data": {
+                    "base_url": "Basis-URL",
+                    "organization": "Organisation",
+                    "skip_authentication": "Prüfung der Modellliste überspringen",
+                    "api_key": "Neuer Schlüssel"
+                },
+                "data_description": {
+                    "base_url": "Leer lassen für die SDK-Vorgabe einschließlich OPENAI_BASE_URL, falls gesetzt. Gib für OpenAI ausdrücklich {openai_base_url} oder die URL eines kompatiblen Gateways ein.",
+                    "organization": "Optional. Meist kannst du dieses Feld leer lassen.",
+                    "skip_authentication": "Überspringe die Prüfung nur bei Servern ohne Modellliste. Anfragen verwenden weiterhin den Schlüssel.",
+                    "api_key": "Leer lassen, um deinen OpenAI-Schlüssel für OpenAI zu behalten. Für ein neues Ziel wirst du nach einem eigenen Schlüssel gefragt."
+                }
+            },
+            "azure_credentials": {
+                "title": "Azure OpenAI verbinden",
+                "description": "Gib Endpunkt und Schlüssel dieser Azure-Ressource ein. Die Verbindung ignoriert automatische OpenAI-Kontoheader aus der Umgebung.",
+                "data": {
+                    "api_key": "Azure-OpenAI-API-Schlüssel",
+                    "base_url": "Azure-OpenAI-Endpunkt",
+                    "api_version": "API-Version",
+                    "skip_authentication": "Prüfung der Modellliste überspringen"
+                },
+                "data_description": {
+                    "api_key": "Der API-Schlüssel deiner Azure-OpenAI-Ressource.",
+                    "base_url": "Der in deiner Azure-Ressource angezeigte Endpunkt für Azure OpenAI.",
+                    "api_version": "Gib für ältere Azure-Endpunkte eine Version mit Datum ein. Ist OPENAI_API_VERSION gesetzt, kannst du das Feld weglassen. Für Endpunkte mit /openai/v1/ am Ende leer lassen.",
+                    "skip_authentication": "Modelllistenprüfung bei Gateways überspringen, die nur Bereitstellungen anbieten. Anfragen verwenden weiterhin den angegebenen API-Schlüssel."
+                }
+            },
+            "compatible_endpoint": {
+                "title": "Kompatiblen Server verbinden",
+                "description": "Gib die für Home Assistant erreichbare Adresse ein. In diesem Schritt wird keine Anfrage gesendet.",
+                "data": {
+                    "base_url": "Basis-URL des Servers"
+                },
+                "data_description": {
+                    "base_url": "Gib den API-Pfad an, z. B. `{example_url}`. Lass `/chat/completions`, `/responses` und `/models` weg. Keine Schlüssel in der URL."
+                }
+            },
+            "compatible_credentials": {
+                "title": "Ziel prüfen",
+                "description": "Prüfe `{origin}` vor der Schlüsseleingabe. HTTP überträgt Daten unverschlüsselt. Diese Verbindung ignoriert OpenAI-Kontoheader aus der Umgebung.",
+                "data": {
+                    "api_key": "Schlüssel für diesen Server",
+                    "list_models": "Verfügbare Modelle auflisten",
+                    "compatible_replies": "Vollständige Antworten verwenden"
+                },
+                "data_description": {
+                    "api_key": "Für Server ohne Schlüssel leer lassen. Der Client sendet `local-no-key` als Platzhalter.",
+                    "list_models": "Prüft den Schlüssel jetzt und beim Laden der Integration mit `/models`. Schalte dies für eine manuelle ID aus, falls der Server keine Liste anbietet.",
+                    "compatible_replies": "Warte auf die vollständige Antwort und sende bei Chat-Werkzeugaufrufen leeren Text mit. Ausschalten, um bei unterstützten Modellen Streaming zu erlauben."
+                }
+            },
+            "setup_model": {
+                "title": "Textmodell wählen",
+                "description": "Beide Agenten verwenden `{origin}`. Die Haussteuerung ist anfangs ausgeschaltet.\n\n**Optionale Tests können Kosten verursachen.** Sie nutzen fiktive Daten und bis zu 128 Ausgabetokens pro Anfrage. Es werden keine Daten deines Zuhauses oder echten Werkzeuge verwendet.",
+                "data": {
+                    "chat_model": "Modell-ID",
+                    "deployment": "Bereitstellungsname",
+                    "azure_model": "Zugrunde liegendes Azure-Modell",
+                    "api_mode": "API-Format",
+                    "test_reply": "Kurze Antwort testen",
+                    "test_tools": "Simulierten Werkzeugaustausch testen"
+                },
+                "data_description": {
+                    "chat_model": "Gib die genaue ID ein oder wähle einen Vorschlag. Die Liste kann auch Modelle ohne Chatfunktion enthalten.",
+                    "deployment": "Gib den Azure-Bereitstellungsnamen ein. Er kann von der Modell-ID abweichen.",
+                    "azure_model": "Wenn bekannt, gib die Modell-ID dieser Bereitstellung ein, damit die unterstützten Einstellungen geprüft werden können.",
+                    "api_mode": "Beginne im Zweifel mit Chat Completions. Die API wechselt nicht automatisch.",
+                    "test_reply": "Eine Anfrage, die um die Antwort OK bittet.",
+                    "test_tools": "Bis zu zwei Anfragen, um die Farbe einer fiktiven Lampe abzufragen und zurückzugeben."
+                }
+            },
+            "setup_review": {
+                "title": "Einrichtung nur für Text prüfen",
+                "description": "`{model}` mit **{mode}** bei `{origin}` für Gespräche und KI-Aufgaben speichern.\n\n- Kurze Antwort — nicht getestet\n- Simulierter Werkzeugaustausch — nicht getestet\n\nGerätelisten und Werkzeuge sind anfangs ausgeschaltet. Streaming, strukturierte Ausgaben für KI-Aufgaben und Haussteuerung sind ungeprüft.",
+                "data": {
+                    "decision": "Nächster Schritt"
+                }
+            },
+            "setup_review_tools": {
+                "title": "Einrichtung nur für Text prüfen",
+                "description": "`{model}` mit **{mode}** bei `{origin}` für Gespräche und KI-Aufgaben speichern.\n\n- Kurze Antwort — nicht getestet\n- Simulierter Werkzeugaustausch — Test bestanden\n\nGerätelisten und Werkzeuge sind anfangs ausgeschaltet. Streaming, strukturierte Ausgaben für KI-Aufgaben und Haussteuerung sind ungeprüft.",
+                "data": {
+                    "decision": "Nächster Schritt"
+                }
+            },
+            "setup_review_reply": {
+                "title": "Einrichtung nur für Text prüfen",
+                "description": "`{model}` mit **{mode}** bei `{origin}` für Gespräche und KI-Aufgaben speichern.\n\n- Kurze Antwort — Test bestanden\n- Simulierter Werkzeugaustausch — nicht getestet\n\nGerätelisten und Werkzeuge sind anfangs ausgeschaltet. Streaming, strukturierte Ausgaben für KI-Aufgaben und Haussteuerung sind ungeprüft.",
+                "data": {
+                    "decision": "Nächster Schritt"
+                }
+            },
+            "setup_review_reply_tools": {
+                "title": "Einrichtung nur für Text prüfen",
+                "description": "`{model}` mit **{mode}** bei `{origin}` für Gespräche und KI-Aufgaben speichern.\n\n- Kurze Antwort — Test bestanden\n- Simulierter Werkzeugaustausch — Test bestanden\n\nGerätelisten und Werkzeuge sind anfangs ausgeschaltet. Streaming, strukturierte Ausgaben für KI-Aufgaben und Haussteuerung sind ungeprüft.",
+                "data": {
+                    "decision": "Nächster Schritt"
                 }
             }
         }
     },
     "config_subentries": {
         "conversation": {
-            "entry_type": "Conversation agent",
+            "entry_type": "Gesprächsagent",
             "initiate_flow": {
-                "reconfigure": "Reconfigure conversation agent",
-                "user": "Add conversation agent"
+                "reconfigure": "Gesprächsagent neu konfigurieren",
+                "user": "Gesprächsagent hinzufügen"
             },
             "step": {
                 "init": {
                     "data": {
-                        "max_tokens": "Maximale Anzahl an Tokens, die in einer Antwort zurückgegeben werden",
-                        "model": "Completion Model",
-                        "prompt": "Prompt Vorlage",
-                        "max_function_calls_per_conversation": "Maximale Anzahl an Funktionsaufrufen pro Konversation",
-                        "skills": "Skills",
+                        "name": "Name des Agenten",
+                        "management_panel": "Einstellungen in der Seitenleiste öffnen",
+                        "max_tokens": "Maximale Tokenzahl pro Antwort",
+                        "model": "Antwortmodell",
+                        "api_mode": "API-Modus",
+                        "web_search": "Websuche",
+                        "web_search_context": "Umfang der Websuche",
+                        "memory_mode": "Speichermodus für Erinnerungen",
+                        "knowledge_enabled": "Wissensbibliothek",
+                        "archive_enabled": "Gesprächsarchiv",
+                        "archive_retention_days": "Aufbewahrung im Archiv (Tage)",
+                        "archive_model_search_enabled": "Archivsuche durch das Modell erlauben",
+                        "shared_archive_enabled": "Gemeinsames Haushaltsarchiv erlauben",
+                        "archive_session_timeout_minutes": "Archivierung nach Inaktivität (Minuten)",
+                        "voice_scope_policy": "Bei unbekannter Stimme",
+                        "voice_unmapped_policy": "Bei Satelliten ohne Zuordnung",
+                        "voice_default_user_id": "Standardbenutzer für Sprache",
+                        "voice_device_mappings": "Satelliten Benutzern zuordnen",
+                        "shared_memory_mode": "Gemeinsame Erinnerungen im Haushalt",
+                        "usage_request_retention_days": "Aufbewahrung der Anfragedetails (Tage)",
+                        "usage_run_retention_days": "Aufbewahrung der Ausführungsdetails (Tage)",
+                        "continue_conversation": "Gespräch fortsetzen",
+                        "prompt": "Vorlage für die Anweisung",
+                        "max_function_calls_per_conversation": "Maximale Werkzeugaufrufe je Anfrage",
+                        "skills": "Fähigkeiten",
                         "functions": "Funktionen",
-                        "attach_username": "Benutzernamen mitgeben",
-                        "context_threshold": "Context Threshold",
-                        "context_truncate_strategy": "Context truncation strategy when exceeded threshold",
-                        "advanced_options": "Advanced Options",
-                        "knowledge_enabled": "Knowledge Library"
+                        "attach_username": "Benutzernamen der Nachricht hinzufügen",
+                        "context_threshold": "Kontextschwelle",
+                        "context_truncate_strategy": "Kontext bei Überschreiten der Schwelle kürzen",
+                        "advanced_options": "Erweiterte Optionen"
                     },
                     "data_description": {
-                        "knowledge_enabled": "Allow on-demand search and retrieval of this agent's locally stored Knowledge sources."
+                        "web_search": "Dem Modell die native Websuche von OpenAI für aktuelle oder externe Informationen erlauben. Erfordert die direkte Responses-API von OpenAI.",
+                        "web_search_context": "Legt den Umfang nur bei aktiver Websuche fest. Für kurze Sprachantworten wird „Niedrig“ empfohlen.",
+                        "memory_mode": "„Aus“ deaktiviert dauerhafte Erinnerungen. „Manuell“ speichert nur auf ausdrückliche Bitte. „Automatisch“ kann beständige, nützliche Fakten nach den geltenden Schutzregeln selbstständig speichern.",
+                        "knowledge_enabled": "Suche und Abruf lokal gespeicherter Wissensquellen dieses Agenten bei Bedarf erlauben.",
+                        "archive_enabled": "Benutzernachrichten und abschließende Assistentenantworten lokal speichern. Standardmäßig ausgeschaltet.",
+                        "archive_model_search_enabled": "Begrenzte Stichwortsuche im aktuellen Archivbereich für das Modell freigeben. Keine zusätzlichen Modellaufrufe oder Einbettungen.",
+                        "voice_scope_policy": "Legt den Datenbereich für unbekannte Stimmen fest. „Nicht speichern“ ist die datensparsame Vorgabe.",
+                        "voice_device_mappings": "Home Assistant-Geräte-IDs Benutzer-IDs, dem Haushalt oder „Nicht speichern“ zuordnen.",
+                        "continue_conversation": "„HA-Standard“ folgt der Zeichensetzung wie in Home Assistant. „Immer“ hört nach erfolgreichen Antworten erneut zu. Bei „Bedingt“ entscheidet das Sprachmodell, ob eine direkte Rückfrage erwartet wird.",
+                        "max_function_calls_per_conversation": "Höchstzahl der vom Modell angeforderten Werkzeugausführungen für eine Antwort auf eine Benutzeranfrage.",
+                        "context_threshold": "Vom Anbieter gemeldete Zahl an Eingabetokens, ab der die Kontextverwaltung greift.",
+                        "context_truncate_strategy": "Empfohlen wird, die neuesten Nachrichten zu behalten. Alles zu löschen entspricht dem früheren Verhalten. Die Zusammenfassung sendet eine begrenzte Modellanfrage und behält bei einem Fehler die neuesten Nachrichten."
                     }
                 },
                 "advanced": {
-                    "title": "Advanced Options",
+                    "title": "Erweiterte Optionen",
                     "data": {
                         "temperature": "Temperatur",
                         "top_p": "Top P",
-                        "reasoning_effort": "Reasoning effort",
-                        "service_tier": "Service tier",
-                        "shorten_tool_call_id": "Shorten tool call IDs"
+                        "reasoning_effort": "Denkaufwand",
+                        "service_tier": "Dienststufe",
+                        "shorten_tool_call_id": "IDs von Werkzeugaufrufen kürzen",
+                        "memory_auto_retrieve_limit": "Erinnerungen automatisch einbeziehen",
+                        "memory_retrieval_mode": "Abruf von Erinnerungen",
+                        "memory_embedding_model": "Einbettungsmodell"
                     },
                     "data_description": {
-                        "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
+                        "shorten_tool_call_id": "Für die Mistral AI Cloud-API erforderlich. Nur aktivieren, wenn der Anbieter kurze Werkzeugaufruf-IDs mit 9 Zeichen verlangt. Für OpenAI und die meisten anderen Anbieter ausgeschaltet lassen.",
+                        "memory_auto_retrieve_limit": "Wählt zu Gesprächsbeginn höchstens so viele passende Erinnerungen aus. Diese bleiben für das Gespräch verfügbar. Mit 0 werden Erinnerungen nur bei Bedarf abgerufen.",
+                        "memory_retrieval_mode": "Lokale Stichwortsuche oder optionale hybride semantische Suche mit Einbettungen verwenden.",
+                        "memory_embedding_model": "Einbettungsmodell nur für die hybride semantische Suche."
                     }
                 }
+            },
+            "abort": {
+                "entry_not_loaded": "Der Integrationseintrag ist nicht geladen. Aktiviere oder repariere die Anbieterverbindung und versuche es erneut.",
+                "reconfigure_successful": "Gesprächsagent neu konfiguriert.",
+                "agent_configuration_managed_in_panel": "Öffne Extended OpenAI in der Seitenleiste und wähle einen Assistenten aus, um seine Einstellungen zu ändern."
+            },
+            "error": {
+                "invalid_name": "Gib einen Agentennamen mit höchstens 255 Zeichen ein."
             }
         },
         "ai_task_data": {
-            "entry_type": "AI Task agent",
+            "error": {
+                "task_changed": "Diese KI-Aufgabe oder ihr Anbieter hat sich geändert oder ist nicht verfügbar. Nichts wurde gespeichert. Notiere deine Änderungen, schließe das Formular und öffne die Aufgabe erneut, um die Einstellungen zu prüfen.",
+                "invalid_request": "Mit diesen KI-Aufgabeneinstellungen ist keine gültige Anfrage möglich. {reason}"
+            },
+            "entry_type": "Agent für KI-Aufgaben",
             "initiate_flow": {
-                "reconfigure": "Reconfigure AI Task agent",
-                "user": "Add AI Task agent"
+                "reconfigure": "Agent für KI-Aufgaben neu konfigurieren",
+                "user": "Agent für KI-Aufgaben hinzufügen"
             },
             "step": {
                 "init": {
                     "data": {
-                        "name": "[%key:common::config_flow::data::name%]",
-                        "chat_model": "Model",
-                        "max_tokens": "Maximum tokens to return in response",
-                        "advanced_options": "Advanced options"
+                        "name": "Name des Agenten",
+                        "chat_model": "Modell",
+                        "azure_model": "Zugrunde liegendes Azure-Modell",
+                        "clear_azure_model": "Gespeicherte Azure-Modellzuordnung entfernen",
+                        "api_mode": "API-Modus",
+                        "max_tokens": "Maximale Tokenzahl pro Antwort",
+                        "provider_timeout": "Zeitlimit für die Aufgabenantwort",
+                        "web_search": "Websuche",
+                        "advanced_options": "Erweiterte Optionen"
+                    },
+                    "data_description": {
+                        "provider_timeout": "5 bis 3600 Sekunden für Modellantworten und Werkzeuge zusammen. Home Assistant kann früher aufhören zu warten. Laufende Befehle können noch abgeschlossen werden.",
+                        "azure_model": "Gib bei eigenen Azure-Bereitstellungsnamen die zugrunde liegende Modell-ID an, etwa gpt-4.1. Mit der Option zum Entfernen löschst du eine gespeicherte Zuordnung.",
+                        "clear_azure_model": "Verwendet den Bereitstellungsnamen für die Funktionserkennung. Bei Auswahl wird das Textfeld für das Modell ignoriert.",
+                        "web_search": "Diesem Agenten für KI-Aufgaben die native Websuche von OpenAI für aktuelle oder externe Informationen erlauben. Erfordert die direkte Responses-API von OpenAI."
                     }
                 },
                 "advanced": {
-                    "title": "Advanced options",
+                    "title": "Erweiterte Optionen",
                     "data": {
-                        "temperature": "Temperature",
+                        "temperature": "Temperatur",
                         "top_p": "Top P",
-                        "reasoning_effort": "Reasoning effort",
-                        "service_tier": "Service tier",
-                        "shorten_tool_call_id": "Shorten tool call IDs"
+                        "clear_temperature": "Eigene Temperatureinstellung entfernen",
+                        "clear_top_p": "Eigenen Top-P-Wert entfernen",
+                        "reasoning_effort": "Denkaufwand",
+                        "service_tier": "Dienststufe",
+                        "shorten_tool_call_id": "IDs von Werkzeugaufrufen kürzen"
                     },
                     "data_description": {
-                        "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
+                        "clear_temperature": "Verwendet die Temperaturvorgabe des Anbieters. Bei Auswahl wird das Zahlenfeld ignoriert.",
+                        "clear_top_p": "Verwendet die Top-P-Vorgabe des Anbieters. Bei Auswahl wird das Zahlenfeld ignoriert.",
+                        "shorten_tool_call_id": "Für die Mistral AI Cloud-API erforderlich. Nur aktivieren, wenn der Anbieter kurze Werkzeugaufruf-IDs mit 9 Zeichen verlangt. Für OpenAI und die meisten anderen Anbieter ausgeschaltet lassen."
                     }
                 }
+            },
+            "abort": {
+                "entry_not_loaded": "Der Integrationseintrag ist nicht geladen. Aktiviere oder repariere die Anbieterverbindung und versuche es erneut.",
+                "reconfigure_successful": "Agent für KI-Aufgaben neu konfiguriert."
             }
         }
     },
-    "services": {
-        "query_image": {
-            "name": "Query image",
-            "description": "Take in images and answer questions about them",
-            "fields": {
-                "azure_model": {
-                    "name": "Zugrunde liegendes Azure-Modell",
-                    "description": "Gib bei einem benutzerdefinierten Azure-Bereitstellungsnamen die zugrunde liegende Modell-ID ein. Sie bestimmt das API-Format und das standardmäßige Ausgabe-Tokenlimit."
-                },
-                "config_entry": {
-                    "name": "Config Entry",
-                    "description": "The config entry to use for this service"
-                },
-                "model": {
-                    "name": "Model",
-                    "description": "The model",
-                    "example": "gpt-4.1-mini"
-                },
-                "prompt": {
-                    "name": "Prompt",
-                    "description": "The text to ask about image",
-                    "example": "What’s in this image?"
-                },
-                "images": {
-                    "name": "Images",
-                    "description": "A list of images that would be asked"
-                },
-                "max_tokens": {
-                    "name": "Max Tokens",
-                    "description": "The maximum tokens",
-                    "example": "300"
-                }
-            }
-        },
-        "change_config": {
-            "name": "Change configuration",
-            "description": "Changes the configuration of the integration.",
-            "fields": {
-                "config_entry": {
-                    "name": "Config Entry",
-                    "description": "The config entry to update."
-                },
-                "api_key": {
-                    "name": "API Key",
-                    "description": "The API key."
-                },
-                "base_url": {
-                    "name": "Base Url",
-                    "description": "The base URL."
-                },
-                "api_version": {
-                    "name": "Api Version",
-                    "description": "The API version."
-                },
-                "organization": {
-                    "name": "Organization",
-                    "description": "The organization."
-                },
-                "skip_authentication": {
-                    "name": "Authentifizierung überspringen",
-                    "description": "Skip authentication."
-                },
-                "api_provider": {
-                    "name": "Api Provider",
-                    "description": "The API provider. (OpenAI or Azure)"
-                }
-            }
-        },
-        "reload_skills": {
-            "name": "Reload skills",
-            "description": "Reload skills from the skills directory."
-        },
-    "broadcast": {
-      "name": "Sprachnachricht übertragen",
-      "description": "Eine TTS-Durchsage an ausgewählte Assist-Satelliten senden, ohne laufende Sprachsitzungen zu unterbrechen. Die Übertragung muss zuerst in Extended OpenAI aktiviert werden.",
-      "fields": {
-        "message": {
-          "name": "Nachricht",
-          "description": "Text der Durchsage."
-        },
-        "whole_home": {
-          "name": "Ganzes Zuhause",
-          "description": "An alle durchsagefähigen Assist-Satelliten außer dem Ursprung senden."
-        },
-        "entity_id": {
-          "name": "Assist-Satelliten",
-          "description": "Eine oder mehrere Assist-Satelliten-Entitäten."
-        },
-        "device_id": {
-          "name": "Geräte",
-          "description": "Geräte, deren Assist-Satelliten die Durchsage empfangen sollen."
-        },
-        "area_id": {
-          "name": "Bereiche",
-          "description": "Bereiche, deren Assist-Satelliten die Durchsage empfangen sollen."
-        },
-        "floor_id": {
-          "name": "Etagen",
-          "description": "Etagen, deren Assist-Satelliten die Durchsage empfangen sollen."
-        },
-        "label_id": {
-          "name": "Labels",
-          "description": "Labels, deren Assist-Satelliten die Durchsage empfangen sollen."
-        },
-        "ttl_seconds": {
-          "name": "Warteschlangenablauf",
-          "description": "Maximale Wartezeit in Sekunden für die Zustellung an einen beschäftigten Satelliten."
-        }
-      }
-    },
-    "enable_quiet_hours": {
-      "name": "Ruhezeiten-Zeitplan aktivieren",
-      "description": "Den gespeicherten Ruhezeiten-Zeitplan einschalten. Falls jetzt Ruhezeit vorgesehen ist, beginnt sie sofort."
-    },
-    "disable_quiet_hours": {
-      "name": "Ruhezeiten-Zeitplan deaktivieren",
-      "description": "Den gespeicherten Ruhezeiten-Zeitplan ausschalten. Durch Ruhezeiten geänderte Lautsprecher- und Aktivierungswort-Einstellungen werden wiederhergestellt, sofern sie seitdem nicht geändert wurden."
-    }
-  },
     "options": {
         "step": {
             "init": {
                 "menu_options": {
-                    "manage_knowledge": "Manage knowledge"
+                    "test_agent": "Agent testen",
+                    "manage_memory": "Erinnerungen verwalten",
+                    "manage_knowledge": "Wissen verwalten"
                 },
                 "menu_option_descriptions": {
-                    "manage_knowledge": "Open the per-agent Knowledge Library management panel."
+                    "test_agent": "Lokale Prüfungen ausführen und höchstens eine kurze Modellanfrage senden. Dafür kann der Anbieter Kosten berechnen.",
+                    "manage_memory": "Verwaltung der Erinnerungen des aktuellen Benutzers öffnen.",
+                    "manage_knowledge": "Wissensbibliothek des jeweiligen Agenten verwalten."
+                }
+            },
+            "test_agent": {
+                "data": {
+                    "agent_id": "Gesprächsagent"
+                },
+                "description": "Lokale Prüfungen ausführen und höchstens eine kurze Modellanfrage senden. Dafür kann der Anbieter Kosten berechnen."
+            },
+            "test_result": {
+                "data": {
+                    "report": "Testergebnis"
                 }
             },
             "manage_knowledge": {
-                "description": "Open this path from the Home Assistant sidebar or browser to manage Knowledge sources.",
+                "description": "Öffne diesen Pfad über die Seitenleiste von Home Assistant oder im Browser, um Wissensquellen zu verwalten.",
                 "data": {
-                    "panel_path": "Knowledge Library panel path"
+                    "panel_path": "Pfad zur Wissensbibliothek"
+                }
+            },
+            "manage_memory": {
+                "description": "Öffne diesen Pfad über die Seitenleiste von Home Assistant oder im Browser, um Erinnerungen zu verwalten.",
+                "data": {
+                    "panel_path": "Pfad zur Erinnerungsverwaltung"
                 }
             }
+        }
+    },
+    "selector": {
+        "web_search_context": {
+            "options": {
+                "low": "Niedrig",
+                "medium": "Mittel",
+                "high": "Hoch"
+            }
+        },
+        "continue_conversation": {
+            "options": {
+                "ha_default": "HA-Standard",
+                "always": "Immer",
+                "conditional": "Bedingt"
+            }
+        },
+        "memory_mode": {
+            "options": {
+                "off": "Aus",
+                "manual": "Manuell",
+                "automatic": "Automatisch"
+            }
+        },
+        "voice_scope_policy": {
+            "options": {
+                "unretained": "Nicht speichern",
+                "shared": "Gemeinsamer Haushalt",
+                "default_user": "Ausgewählter Benutzer",
+                "device_mapping": "Zuordnung je Satellit"
+            }
+        },
+        "voice_unmapped_policy": {
+            "options": {
+                "unretained": "Nicht speichern",
+                "shared": "Gemeinsamer Haushalt",
+                "default_user": "Ausgewählter Benutzer",
+                "device_mapping": "Zuordnung je Satellit"
+            }
+        },
+        "shared_memory_mode": {
+            "options": {
+                "disabled": "Deaktiviert",
+                "explicit": "Nur auf ausdrückliche Anfrage",
+                "automatic": "Automatisch"
+            }
+        },
+        "setup_provider": {
+            "options": {
+                "openai": "OpenAI",
+                "compatible": "OpenAI-kompatibel oder lokal",
+                "azure": "Azure OpenAI"
+            }
+        },
+        "setup_decision": {
+            "options": {
+                "save": "Zwei Agenten nur für Text speichern",
+                "edit": "Modell oder Tests ändern",
+                "connection": "Mit anderer Verbindung neu beginnen"
+            }
+        }
+    },
+    "entity": {
+        "sensor": {
+            "usage": {
+                "name": "Gesamtnutzung"
+            },
+            "usage_today": {
+                "name": "Nutzung heute"
+            },
+            "usage_month": {
+                "name": "Nutzung diesen Monat"
+            },
+            "last_response_usage": {
+                "name": "Nutzung der letzten Antwort"
+            },
+            "guest_mode": {
+                "name": "Gastmodus"
+            }
+        }
+    },
+    "services": {
+        "call_function": {
+            "name": "Konfigurierte Funktion aufrufen",
+            "description": "Aktivierte Funktion von Extended OpenAI aus der Aktionsfolge einer Anfrageregel aufrufen. Der Rückgabewert steht in der Antwortvariablen unter result.",
+            "fields": {
+                "function": {
+                    "name": "Funktionswerkzeug"
+                },
+                "arguments": {
+                    "name": "Argumente"
+                }
+            }
+        },
+        "memory_list": {
+            "name": "Erinnerungen auflisten",
+            "description": "Dauerhafte Erinnerungen des aufrufenden Home Assistant-Benutzers anzeigen oder durchsuchen.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung"
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent"
+                },
+                "query": {
+                    "name": "Suchanfrage"
+                },
+                "category": {
+                    "name": "Kategorie"
+                },
+                "limit": {
+                    "name": "Maximale Trefferzahl"
+                },
+                "offset": {
+                    "name": "Zu überspringende Treffer"
+                }
+            }
+        },
+        "memory_delete": {
+            "name": "Erinnerungen löschen",
+            "description": "Ausgewählte dauerhafte Erinnerungen des aufrufenden Home Assistant-Benutzers unwiderruflich löschen.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung"
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent"
+                },
+                "memory_ids": {
+                    "name": "Erinnerungs-IDs"
+                }
+            }
+        },
+        "rebuild_memory_embeddings": {
+            "name": "Einbettungen für Erinnerungen neu erstellen",
+            "description": "Entfernt die abgeleiteten Vektoren des hybriden Speichers dieses Agenten. Die Suche erzeugt sie bei Bedarf für lesbare Erinnerungen neu. Die Erinnerungen bleiben erhalten.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung",
+                    "description": "Verbindung, zu der der Gesprächsagent gehört."
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent",
+                    "description": "Agent, dessen abgeleitete Erinnerungsvektoren entfernt werden sollen."
+                }
+            }
+        },
+        "memory_clear": {
+            "name": "Erinnerungsspeicher leeren",
+            "description": "Alle Erinnerungen oder eine Kategorie des aufrufenden Home Assistant-Benutzers unwiderruflich löschen.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung"
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent"
+                },
+                "category": {
+                    "name": "Kategorie"
+                },
+                "confirm": {
+                    "name": "Löschen bestätigen"
+                }
+            }
+        },
+        "enable_function_tools": {
+            "name": "Funktionswerkzeuge aktivieren",
+            "description": "Aktiviert konfigurierte Werkzeuge eines Gesprächsagenten. Diese Administratoraktion wird dem Modell nicht automatisch angeboten.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung"
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent"
+                },
+                "functions": {
+                    "name": "Funktionswerkzeuge"
+                }
+            }
+        },
+        "disable_function_tools": {
+            "name": "Funktionswerkzeuge deaktivieren",
+            "description": "Deaktiviert konfigurierte Werkzeuge. Ihre Schemata werden zurückgehalten und Aufrufe abgewiesen. Diese Administratoraktion wird dem Modell nicht automatisch angeboten.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung"
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent"
+                },
+                "functions": {
+                    "name": "Funktionswerkzeuge"
+                }
+            }
+        },
+        "enable_function_groups": {
+            "name": "Funktionsgruppen aktivieren",
+            "description": "Aktiviert konfigurierte Funktionsgruppen. Der Aktivierungsstatus jedes einzelnen Werkzeugs bleibt erhalten.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung"
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent"
+                },
+                "function_groups": {
+                    "name": "Funktionsgruppen"
+                }
+            }
+        },
+        "disable_function_groups": {
+            "name": "Funktionsgruppen deaktivieren",
+            "description": "Macht Gruppen und deren Werkzeuge unverfügbar. Der Aktivierungsstatus jedes einzelnen Werkzeugs bleibt erhalten.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung"
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent"
+                },
+                "function_groups": {
+                    "name": "Funktionsgruppen"
+                }
+            }
+        },
+        "guest_mode_update": {
+            "name": "Gastmodus aktualisieren",
+            "description": "Ersetzt den Zeitraum des Gastmodus. Ohne Start beginnt er jetzt. Ohne Ende entfällt auch ein bisheriges Ablaufdatum. Diese Administratoraktion kann den Zeitraum verkürzen oder verschieben.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung"
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent"
+                },
+                "active_from": {
+                    "name": "Startzeit",
+                    "description": "Startzeit nach ISO 8601. Für sofortigen Start weglassen."
+                },
+                "active_until": {
+                    "name": "Endzeit",
+                    "description": "Endzeit nach ISO 8601. Ohne Angabe kein Ablauf, auch bei indefinite=false. Wird bei indefinite=true ignoriert."
+                },
+                "indefinite": {
+                    "name": "Unbefristet",
+                    "description": "Bei Aktivierung wird jede Endzeit ignoriert. Für eine begrenzte Dauer deaktivieren und eine Endzeit angeben."
+                }
+            }
+        },
+        "guest_mode_disable": {
+            "name": "Gastmodus beenden",
+            "description": "Aktiven Gastmodus sofort beenden oder einen geplanten Gastmodus für einen Gesprächsagenten absagen.",
+            "fields": {
+                "config_entry": {
+                    "name": "Anbieterverbindung"
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent"
+                }
+            }
+        },
+        "query_image": {
+            "name": "Frage zu Bildern stellen",
+            "description": "Bilder an den ausgewählten Anbieter senden und eine Frage stellen.",
+            "fields": {
+                "azure_model": {
+                    "name": "Zugrunde liegendes Azure-Modell",
+                    "description": "Gib bei eigenen Azure-Bereitstellungsnamen die zugrunde liegende Modell-ID an, um API-Format und Standardlimit für Ausgabetokens festzulegen."
+                },
+                "config_entry": {
+                    "name": "Konfigurationseintrag",
+                    "description": "Konfigurationseintrag für diese Aktion."
+                },
+                "model": {
+                    "name": "Modell",
+                    "description": "Ohne Angabe gilt gpt-6-luna für OpenAI direkt und gpt-4.1-mini für andere Verbindungen. Azure akzeptiert einen Bereitstellungsnamen.",
+                    "example": "gpt-6-luna"
+                },
+                "api_mode": {
+                    "name": "API-Modus",
+                    "description": "Auto, Chat Completions oder Responses wählen"
+                },
+                "prompt": {
+                    "name": "Anweisung",
+                    "description": "Frage zu den Bildern.",
+                    "example": "Was ist auf diesem Bild zu sehen?"
+                },
+                "images": {
+                    "name": "Bilder",
+                    "description": "An den Anbieter zu sendende Bilder."
+                },
+                "max_tokens": {
+                    "name": "Maximale Tokenzahl",
+                    "description": "Maximale Tokenzahl für die Antwort.",
+                    "example": "300"
+                }
+            }
+        },
+        "process": {
+            "name": "Anfrage direkt verarbeiten",
+            "description": "Verarbeitet Text mit Extended OpenAI wie üblich, ohne ihn erneut über die Gesprächssteuerung von Home Assistant zu leiten.",
+            "fields": {
+                "text": {
+                    "name": "Text",
+                    "description": "Die zu verarbeitende Anfrage."
+                },
+                "agent_id": {
+                    "name": "Gesprächsagent",
+                    "description": "Optional, wenn nur ein Gesprächsagent von Extended OpenAI verfügbar ist."
+                },
+                "conversation_id": {
+                    "name": "Gesprächs-ID",
+                    "description": "Optionales bestehendes Gespräch zum Fortsetzen."
+                },
+                "device_id": {
+                    "name": "Geräte-ID",
+                    "description": "Optionaler Kontext des Quellgeräts."
+                },
+                "satellite_id": {
+                    "name": "Satelliten-ID",
+                    "description": "Optionaler Kontext des Assist-Satelliten."
+                },
+                "language": {
+                    "name": "Sprache",
+                    "description": "Optionaler Sprachcode."
+                }
+            }
+        },
+        "change_config": {
+            "name": "Konfiguration ändern",
+            "description": "Aktualisiert die gemeinsame Anbieterverbindung. Ohne neuen Schlüssel kann ein neuer Endpunkt den gespeicherten Schlüssel erhalten. Prüfe das Ziel vorher mit „Neu konfigurieren“.",
+            "fields": {
+                "config_entry": {
+                    "name": "Konfigurationseintrag",
+                    "description": "Zu aktualisierender Konfigurationseintrag."
+                },
+                "api_key": {
+                    "name": "API-Schlüssel",
+                    "description": "Der API-Schlüssel."
+                },
+                "base_url": {
+                    "name": "Basis-URL",
+                    "description": "Die Basis-URL."
+                },
+                "api_version": {
+                    "name": "API-Version",
+                    "description": "Die API-Version."
+                },
+                "organization": {
+                    "name": "Organisation",
+                    "description": "Die Organisation."
+                },
+                "skip_authentication": {
+                    "name": "Prüfung der Modellliste überspringen",
+                    "description": "Überspringt die Prüfung der Modellliste. Anfragen verwenden weiterhin den Schlüssel."
+                },
+                "api_provider": {
+                    "name": "API-Anbieter",
+                    "description": "API-Anbieter (OpenAI oder Azure)."
+                }
+            }
+        },
+        "reload_skills": {
+            "name": "Fähigkeiten neu laden",
+            "description": "Fähigkeiten aus dem Verzeichnis für Skills neu laden."
+        },
+        "broadcast": {
+            "name": "Sprachnachricht übertragen",
+            "description": "Eine TTS-Durchsage an ausgewählte Assist-Satelliten senden, ohne laufende Sprachsitzungen zu unterbrechen. Die Übertragung muss zuerst in Extended OpenAI aktiviert werden.",
+            "fields": {
+                "message": {
+                    "name": "Nachricht",
+                    "description": "Text der Durchsage."
+                },
+                "whole_home": {
+                    "name": "Ganzes Zuhause",
+                    "description": "An alle durchsagefähigen Assist-Satelliten außer dem Ursprung senden."
+                },
+                "entity_id": {
+                    "name": "Assist-Satelliten",
+                    "description": "Eine oder mehrere Assist-Satelliten-Entitäten."
+                },
+                "device_id": {
+                    "name": "Geräte",
+                    "description": "Geräte, deren Assist-Satelliten die Durchsage empfangen sollen."
+                },
+                "area_id": {
+                    "name": "Bereiche",
+                    "description": "Bereiche, deren Assist-Satelliten die Durchsage empfangen sollen."
+                },
+                "floor_id": {
+                    "name": "Etagen",
+                    "description": "Etagen, deren Assist-Satelliten die Durchsage empfangen sollen."
+                },
+                "label_id": {
+                    "name": "Labels",
+                    "description": "Labels, deren Assist-Satelliten die Durchsage empfangen sollen."
+                },
+                "ttl_seconds": {
+                    "name": "Warteschlangenablauf",
+                    "description": "Maximale Wartezeit in Sekunden für die Zustellung an einen beschäftigten Satelliten."
+                }
+            }
+        },
+        "enable_quiet_hours": {
+            "name": "Ruhezeiten-Zeitplan aktivieren",
+            "description": "Den gespeicherten Ruhezeiten-Zeitplan einschalten. Falls jetzt Ruhezeit vorgesehen ist, beginnt sie sofort."
+        },
+        "disable_quiet_hours": {
+            "name": "Ruhezeiten-Zeitplan deaktivieren",
+            "description": "Den gespeicherten Ruhezeiten-Zeitplan ausschalten. Durch Ruhezeiten geänderte Lautsprecher- und Aktivierungswort-Einstellungen werden wiederhergestellt, sofern sie seitdem nicht geändert wurden."
+        }
+    },
+    "issues": {
+        "assistant_storage_repair": {
+            "title": "Speicher eines Extended OpenAI-Assistenten prüfen",
+            "description": "**{store}** für **{assistant}** muss wiederhergestellt werden. Bewahre die vorhandenen Dateien und Sicherungen auf. Starte Home Assistant neu, um eine ausstehende Wiederherstellung fortzusetzen. Prüfe andernfalls Backup & Restore und stelle die Daten bei Bedarf in einem leeren Assistenten wieder her."
+        },
+        "retired_model": {
+            "title": "Nicht mehr verfügbare Modelle eines Extended OpenAI-Assistenten",
+            "description": "OpenAI hat **{model}** für **{assistant}** nach dem geplanten Abschaltdatum (**{shutdown_at}**) abgelehnt. Prüfe bei einem Gesprächsassistenten Assistant → Model & provider und die Modellvorgaben in Request Rules. Wähle bei einem Agenten für KI-Aufgaben in Home Assistant „Neu konfigurieren“."
         }
     }
 }

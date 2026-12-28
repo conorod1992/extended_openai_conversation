@@ -146,7 +146,8 @@ for (const bundled of [false, true]) {
     await expect(panel.locator("main")).toContainText("Information already sent to the AI for the current response cannot be taken back");
     await go("capabilities/quiet-hours");
     await expect(panel.locator("main")).toContainText("Starting volume limit");
-    await expect(panel.locator("main")).toContainText("Later volume changes by you or automations are kept");
+    await expect(panel.locator("main")).toContainText("When EOAI detects a later volume change by you or an automation, it keeps that choice for this period");
+    await expect(panel.getByRole("switch", {name:"Enable daily schedule"})).toHaveAccessibleDescription(/takes effect immediately after saving/);
     await expect(panel.locator("main")).toContainText("raise an adjusted speaker up to its original volume");
     await go("usage-maintenance/retention");
     await expect(panel.locator("main")).toContainText("Overall usage totals are kept.");

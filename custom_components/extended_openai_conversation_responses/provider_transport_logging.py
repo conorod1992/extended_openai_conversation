@@ -8,6 +8,18 @@ from typing import Any
 
 
 @dataclass(slots=True)
+class TransportMeasurements:
+    """Local SDK request entries, excluding redirects and proxy internals."""
+
+    submissions: int = 0
+
+
+transport_measurements: ContextVar[TransportMeasurements | None] = ContextVar(
+    "eoai_provider_transport_measurements", default=None
+)
+
+
+@dataclass(slots=True)
 class _ProviderRequest:
     active: bool = True
 
@@ -25,7 +37,7 @@ def _include_transport_record(_record: logging.LogRecord) -> bool:
 def protect_provider_transport_logging(client: Any) -> None:
     """Scope suppression to the SDK request, including send, retries and errors."""
     request = getattr(client, "request", None)
-    if not callable(request):
+    if not callable(request) or getattr(request, "_eoai_transport", False) is True:
         return
     # Filters on ancestor loggers are skipped for propagated records. Install
     # only on transport emitters, with unchanged handling in every other task.
@@ -41,6 +53,8 @@ def protect_provider_transport_logging(client: Any) -> None:
 
     @wraps(request)
     async def private_request(*args: Any, **kwargs: Any) -> Any:
+        if (measurements := transport_measurements.get()) is not None:
+            measurements.submissions += 1
         scope = _ProviderRequest()
         with _PROVIDER_REQUEST.set(scope):
             try:
@@ -48,4 +62,5 @@ def protect_provider_transport_logging(client: Any) -> None:
             finally:
                 scope.active = False
 
+    private_request.__dict__["_eoai_transport"] = True
     client.request = private_request

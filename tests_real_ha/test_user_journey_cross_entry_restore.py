@@ -7,7 +7,7 @@ from custom_components.extended_openai_conversation_responses.knowledge import (
 from custom_components.extended_openai_conversation_responses.memory import (
     async_get_memory,
 )
-from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from tests_real_ha.recorder_lifecycle import async_fire_final_write
 from tests_real_ha.test_acceptance_lifecycle import (
     _conversation_subentry,
     _make_entry,
@@ -92,8 +92,7 @@ async def test_backup_import_to_different_entry_preserves_target_credentials_and
 
     # Reuse the existing cold-load boundary: cached singleton reads alone do not
     # prove that the destination's independent stores contain the imported data.
-    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
-    await hass.async_block_till_done()
+    await async_fire_final_write(hass)
     assert await hass.config_entries.async_unload(origin.entry_id)
     assert await hass.config_entries.async_unload(target.entry_id)
     await hass.async_block_till_done()

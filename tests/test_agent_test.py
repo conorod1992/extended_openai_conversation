@@ -136,6 +136,17 @@ async def test_invalid_saved_tier_does_not_skip_the_connectivity_probe():
     assert "service_tier" not in client.chat.completions.create.await_args.kwargs
 
 
+@pytest.mark.parametrize("key", ["provider_timeout", "satellite_provider_timeout"])
+async def test_invalid_reply_limit_links_to_specific_setting(key):
+    hass, entry, subentry, _, usage = _objects({key: 3601})
+    with patch.object(agent_test, "async_get_usage", AsyncMock(return_value=usage)):
+        result = await async_test_agent(hass, entry, subentry)
+    check = next(item for item in result.as_dict()["checks"] if item["name"] == "Saved request settings")
+    assert check["status"] == "Failed"
+    assert check["recovery_setting"] == key
+    assert "5 to 3600 seconds" in check["message"]
+
+
 async def test_invalid_saved_output_limit_targets_output_limit_setting():
     hass, entry, subentry, client, usage = _objects({"max_tokens": 999999999})
     with patch.object(agent_test, "async_get_usage", AsyncMock(return_value=usage)):
@@ -484,6 +495,18 @@ async def test_auto_web_search_probes_production_responses_path():
     assert result.status == "Passed"
     client.responses.create.assert_awaited_once()
     client.chat.completions.create.assert_not_awaited()
+
+
+async def test_read_only_probe_leaves_web_search_and_skills_dormant():
+    result, client, _ = await _run(
+        {"read_only": True, CONF_WEB_SEARCH: True, "skills": ["weather"]}
+    )
+    checks = {check.name: check for check in result.checks}
+    assert checks["Read-only assistant"].status == "Passed"
+    assert checks["Web Search"].message == "Inactive while read-only"
+    assert checks["Skills"].status == "Skipped"
+    sent = client.chat.completions.create.await_args.kwargs
+    assert all(t["type"] != "web_search" for t in sent.get("tools", []))
 
 
 async def test_invalid_authentication() -> None:
@@ -1423,7 +1446,7 @@ async def test_guest_active_message_and_exposed_entity_lookup_failure(
     assert checks["Guest Mode"].status == "Passed"
     assert checks["Guest Mode"].message == "Active; 3 visible entities; 2 custom tools"
     assert checks["Exposed entities"].status == "Warning"
-    assert checks["Exposed entities"].message == "0"
+    assert "Could not read Assist exposure" in checks["Exposed entities"].message
 
 
 @pytest.mark.asyncio

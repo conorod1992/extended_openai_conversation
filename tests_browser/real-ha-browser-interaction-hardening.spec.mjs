@@ -1,5 +1,4 @@
 import {expect, test} from "@playwright/test";
-import {readFile} from "node:fs/promises";
 import {openColdHaRoute, replaceNativeYaml} from "./real-ha-shell-helpers.mjs";
 
 const baseUrl = process.env.REAL_HA_FRONTEND_URL;
@@ -130,22 +129,27 @@ test("nested Request Rule conditions can be authored through visible HA controls
 
   // Home Assistant owns these selector menus. Use their rendered controls and
   // accessible labels rather than assigning selector.value or editing YAML.
-  const andChoice = page.getByRole("menuitem", {name:/and/i}).first();
-  await expect(andChoice).toBeVisible();
-  await andChoice.click();
+  await page.getByRole("button", {name:"Blocks", exact:true}).click();
+  await page.getByRole("button", {name:/^and\b/i}).click();
 
   const rootRow = selector.locator("ha-automation-condition-row").first();
-  await expect(rootRow).toBeVisible();
   const childAdd = rootRow.getByRole("button", {name:/add condition/i}).first();
-  for (const expression of ["{{ true }}", "{{ is_state('sun.sun', 'above_horizon') }}"]) {
+  const expressions = ["{{ true }}", "{{ is_state('sun.sun', 'above_horizon') }}"];
+  for (const [index, expression] of expressions.entries()) {
     await childAdd.click();
-    const templateChoice = page.getByRole("menuitem", {name:/template/i}).first();
-    await expect(templateChoice).toBeVisible();
-    await templateChoice.click();
-    const fields = rootRow.locator("textarea, input");
-    const target = fields.last();
-    await expect(target).toBeVisible();
-    await target.fill(expression);
+    await page.getByPlaceholder("Search", {exact:true}).fill("template");
+    // Older HA uses a list item here. Both pickers show the same label.
+    await page.getByText("Template", {exact:true}).click({timeout:15000});
+    const editors = rootRow.locator(".cm-content[contenteditable=true]");
+    await expect(editors).toHaveCount(index + 1);
+    await editors.nth(index).click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.insertText(expression);
+    // Tab indents a CodeMirror template. Move focus outside it to commit.
+    await panel.locator("#rule-name").click();
+    await expect.poll(() => selector.evaluate(element =>
+      element.value[0]?.conditions?.map(item => item.value_template)
+    )).toEqual(expressions.slice(0, index + 1));
   }
 
   await panel.locator("#rule-save").click();
@@ -156,6 +160,7 @@ test("nested Request Rule conditions can be authored through visible HA controls
   expect(rule.conditions[0].condition).toBe("and");
   expect(rule.conditions[0].conditions).toHaveLength(2);
   expect(rule.conditions[0].conditions.every(item => item.condition === "template")).toBe(true);
+  expect(rule.conditions[0].conditions.map(item => item.value_template)).toEqual(expressions);
 });
 
 test("RTL document, mixed-direction text and locale decimal input survive genuine HA saves", async ({browser}) => {
@@ -178,28 +183,52 @@ test("RTL document, mixed-direction text and locale decimal input survive genuin
     await expect(prompt).toHaveValue(mixed);
 
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
-    const decimal = panel.locator('input[type="number"][step]:not([step="1"])').first();
-    await expect(decimal).toBeVisible();
-    await decimal.focus();
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.type("0,7");
-    const typed = await decimal.inputValue();
-    const key = await decimal.getAttribute("data-config");
-    if (typed === "0,7" || typed === "0.7") {
-      await panel.locator("#save-config").click();
-      await expect(panel.locator(".save-bar")).toHaveCount(0);
-      const saved = await panel.evaluate(host => host._call("configuration", "get"));
-      if (key) expect(Number(saved.config[key])).toBeCloseTo(0.7);
-    } else {
-      // Native number controls may reject a locale decimal separator. That is
-      // acceptable only if EOAI leaves the setting dirty/invalid rather than
-      // silently saving a different numeric value.
-      await expect(panel.locator("#save-config")).toBeEnabled();
-      const before = await panel.evaluate(host => host._call("configuration", "get"));
-      await panel.locator("#save-config").click();
-      const after = await panel.evaluate(host => host._call("configuration", "get"));
-      if (key) expect(after.config[key]).toBe(before.config[key]);
-    }
+    const model = panel.locator("#config-chat_model");
+    await model.fill("gpt-4.1");
+    await model.press("Tab");
+    const temperature = panel.locator("#config-temperature");
+    const diversity = panel.locator("#config-top_p");
+    const save = panel.locator("#save-config");
+    await expect(temperature).toBeEnabled();
+    await expect(panel.locator(".page-shell")).toHaveAttribute("lang", "en");
+    await expect(panel.locator(".page-shell")).toHaveCSS("direction", "rtl");
+    await expect(panel.locator(".page-intro p")).toHaveCSS("direction", "ltr");
+    await expect(temperature).toHaveCSS("direction", "ltr");
+    await expect(panel.locator("#detail-temperature")).toHaveCSS("direction", "ltr");
+    await expect(panel.locator(".eoc-guidance-note").filter({hasText:"Automatic format resolved"})).toHaveCSS("direction", "ltr");
+    await save.click();
+    await expect(save).toHaveCount(0);
+
+    const read = () => panel.evaluate(async host => (await host._call("configuration", "get")).config);
+    const before = await read();
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], {origin:baseUrl});
+    await page.evaluate(() => navigator.clipboard.writeText("0,\r\n1"));
+    await temperature.selectText();
+    await page.keyboard.press("ControlOrMeta+V");
+    await expect(temperature).toHaveValue("0, 1");
+    await save.click();
+    await expect(temperature).toBeFocused();
+    await expect(temperature).toHaveAttribute("aria-invalid", "true");
+    expect(await read()).toMatchObject({temperature:before.temperature});
+    await temperature.selectText();
+    await page.keyboard.type("0,1");
+    await expect(temperature).toHaveValue("0,1");
+    await diversity.selectText();
+    await page.keyboard.insertText("٠٫٥٫٦");
+    await save.click();
+    await expect(diversity).toBeFocused();
+    await expect(diversity).toHaveAttribute("aria-invalid", "true");
+    await expect(diversity).toHaveValue("٠٫٥٫٦");
+    expect(await read()).toMatchObject({temperature:before.temperature, top_p:before.top_p});
+
+    await diversity.selectText();
+    await page.keyboard.insertText("٠٫٥");
+    await save.click();
+    await expect(save).toHaveCount(0);
+    expect(await read()).toMatchObject({temperature:0.1, top_p:0.5});
+    await page.reload();
+    await expect(temperature).toHaveValue("0.1");
+    await expect(diversity).toHaveValue("0.5");
   } finally {
     await context.close();
   }
@@ -244,11 +273,57 @@ test("IME composition preserves prompt, Knowledge, Memory, YAML comments and sea
   const yaml = panel.locator("#tool-yaml-native");
   await replaceNativeYaml(page, yaml, "spec:\n  name: ime_yaml_probe\n  description: IME YAML\n  parameters:\n    type: object\n    properties: {}\nfunction:\n  type: template\n  value_template: ok\n# 日本語コメント\n");
   const surface = yaml.locator('[contenteditable="true"], textarea').first();
+  await surface.click();
+  await page.keyboard.press("ControlOrMeta+End");
   await surface.dispatchEvent("compositionstart", {data:""});
-  await surface.dispatchEvent("compositionend", {data:"日本語コメント"});
+  await page.keyboard.insertText("# 入力完了");
+  await surface.dispatchEvent("compositionend", {data:"入力完了"});
+  await expect.poll(() => yaml.evaluate(element => element.yaml)).toContain("# 入力完了");
   await expect.poll(() => yaml.evaluate(element => element.yaml)).toContain("# 日本語コメント");
   await panel.locator("#tool-save").click();
   await expect(panel.locator('[data-tool-key="ime_yaml_probe"]')).toBeVisible();
+});
+
+test("phone navigation opens a private support preview and copies only reviewed text", async ({context, page}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {origin:baseUrl});
+  await page.setViewportSize({width:390, height:844});
+  const commands = [];
+  page.on("websocket", socket => socket.on("framesent", ({payload}) => {
+    if (typeof payload !== "string" || !payload.includes("diagnostics")) return;
+    const message = JSON.parse(payload);
+    if (message.section === "diagnostics") commands.push([message.action, message.settings]);
+  }));
+  const panel = await openRoute(context, page, "overview");
+  await panel.locator(".mobile-destinations summary").click();
+  await panel.getByRole("link", {name:"Diagnostics", exact:true}).click();
+  const card = panel.locator("#support-report");
+  await expect(card).toBeVisible();
+  const summary = card.getByRole("switch", {name:"Include latest debug summary"});
+  const preview = card.getByRole("button", {name:"Preview report"});
+  const text = card.getByRole("textbox", {name:"Report preview"});
+  await expect(summary).not.toBeChecked();
+  await card.getByLabel("What changed recently?").selectOption({label:"Updated Home Assistant"});
+  expect(commands).toEqual([]);
+  await preview.press("Enter");
+  await expect(text).toHaveValue(/Recent change — Updated Home Assistant/);
+  expect(await text.inputValue()).not.toMatch(/capture|gpt|sk-|https?:|@/i);
+  await summary.press("Space");
+  await expect(text).toBeHidden();
+  await preview.press("Enter");
+  await expect(text).toHaveValue(/No finished request capture available/);
+  const reviewed = await text.inputValue();
+  expect(reviewed).toMatch(/Home Assistant \d{4}\.\d+\.\d+/);
+  expect(reviewed).toMatch(/OpenAI SDK \d+\.\d+\.\d+/);
+  expect(reviewed).toMatch(/Tool definitions \(including disabled\) — \d+/);
+  await card.getByRole("button", {name:"Copy report"}).click();
+  await expect(card.getByRole("status")).toHaveText("Report copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reviewed);
+  await card.getByRole("button", {name:"Clear preview"}).click();
+  await expect(preview).toBeFocused();
+  expect(commands).toEqual([
+    ["support_preview", {include_debug:false}],
+    ["support_preview", {include_debug:true}],
+  ]);
 });
 
 test("real clipboard round-trip preserves multiline native YAML semantics", async ({context, page}) => {
@@ -276,9 +351,7 @@ test("real clipboard round-trip preserves multiline native YAML semantics", asyn
   await page.keyboard.press("ControlOrMeta+A");
   await page.keyboard.press("ControlOrMeta+C");
   const copied = await page.evaluate(() => navigator.clipboard.readText());
-  expect(copied.replace(/\r\n/g, "\n")).toContain("clipboard_yaml_probe");
-  expect(copied).toContain("Unicode Δ 東京");
-  expect(copied.endsWith("\n")).toBe(false);
+  expect(copied.replace(/\r\n/g, "\n")).toBe(document.replace(/\r\n/g, "\n"));
 
   await panel.locator("#tool-save").click();
   await expect(panel.locator('[data-tool-key="clipboard_yaml_probe"]')).toBeVisible();

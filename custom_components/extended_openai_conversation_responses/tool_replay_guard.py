@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from functools import wraps
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
@@ -21,7 +21,12 @@ from homeassistant.helpers import llm
 
 from .action_timing import model_timing_spec, parse_action_timing
 from .const import DOMAIN
-from .exceptions import EffectReplayBlocked, FunctionValidationInfrastructureError
+from .effect_summary import spoken_effects
+from .exceptions import (
+    EffectReplayBlocked,
+    FunctionValidationInfrastructureError,
+    RepeatedRuleCommand,
+)
 from .execution_arguments import _ResponseIdentity, execution_identity
 from .function_execution import (
     _schema_contains_pattern,
@@ -34,7 +39,11 @@ from .function_execution import (
 from .function_tool_policy import is_integration_owned_read_only_tool
 from .function_tool_recovery import MalformedToolArguments
 from .ha_tool_result_compat import is_tool_result_content
+from .request_context import current_rule_handoff
 from .schema_errors import SCHEMA_ERRORS
+
+if TYPE_CHECKING:
+    from .execution_outcomes import EffectReceipt
 
 _MAX_AMBIGUOUS_CONVERSATIONS = 32
 _MAX_RETIRED_CONVERSATIONS = 4096
@@ -297,10 +306,57 @@ def effect_signature(kind: str, prepared: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def check_effect_replay(entity: Any, signature: str) -> None:
+def rule_power_key(effect: dict[str, Any]) -> str | None:
+    """Compare single power commands without weakening the recovery ledger.
+
+    Core may use TargetKey.ENTITY_ID and wrap light fields in params. Match
+    only a bare power request across generic and domain-specific commands.
+    Keep all other prepared data and the caller in the comparison.
+    """
+    data = effect["data"]
+    if (
+        effect["service"] not in {"toggle", "turn_on", "turn_off"}
+        or effect["return_response"]
+        or type(data) is not dict
+    ):
+        return None
+    parameters = data.copy()
+    target = parameters.pop("entity_id", None)
+    if type(target) is list and len(target) == 1:
+        target = target[0]
+    if not isinstance(target, str) or "." not in target:
+        return None
+    domain = effect["domain"]
+    if (
+        domain == "light"
+        and type(params := parameters.get("params")) is dict
+        and not params
+    ):
+        del parameters["params"]
+    if domain == "homeassistant" and not parameters:
+        domain = target.split(".", 1)[0]
+    try:
+        return effect_signature(
+            "rule_power",
+            {**effect, "domain": domain, "data": {**parameters, "entity_id": target}},
+        )
+    except UnidentifiableEffect:
+        return None
+
+
+def check_effect_replay(
+    entity: Any, signature: str, *, service: dict[str, Any] | None = None
+) -> None:
     scope = _effect_replay_scope.get()
     if scope is None or not scope.active or scope.entity is not entity:
         return
+    if (
+        service is not None
+        and (handoff := current_rule_handoff(entity)) is not None
+        and handoff.power_key is not None
+        and rule_power_key(service) == handoff.power_key
+    ):
+        raise RepeatedRuleCommand()
     signatures = replay_safety(entity).effects.get(scope.conversation_id, ())
     if (
         signature in signatures
@@ -309,9 +365,8 @@ def check_effect_replay(entity: Any, signature: str) -> None:
         or _replay_history_incomplete(entity, scope.conversation_id)
     ):
         raise EffectReplayBlocked(
-            "A prior effect was not acknowledged, so this operation cannot safely "
-            "proceed during provider recovery. Complete a turn without effects "
-            "before retrying, or start a new conversation"
+            "I blocked a similar action because its prior result was not acknowledged. "
+            "Check the result before repeating the command."
         )
 
 
@@ -565,6 +620,37 @@ def _needs_tool_wide_guard(entity: Any, call: llm.ToolInput) -> bool:
         and (item.kind not in _PRECISE_EFFECT_KINDS or item.signature == "*")
         for item in receipts
     )
+
+
+def turn_action_receipt(
+    entity: Any,
+    chat_log: conversation.ChatLog,
+    existing_content_ids: set[int],
+    *,
+    uncertainty_reported: bool = False,
+) -> str:
+    """Report only this turn's owned effects, without arguments or device details.
+
+    A model can repeat an ID or invent a successful result. Require the exact
+    dispatched input and count trusted occurrences once across validated aliases.
+    A returned service handler establishes acceptance, never physical state.
+    """
+    dispatched = getattr(entity, "_dispatched_tool_inputs", {})
+    read_only = getattr(entity, "_read_only_tool_inputs", {})
+    ledger = getattr(entity, "_execution_effect_receipts", {})
+
+    def owned_receipts() -> Iterator[EffectReceipt]:
+        for content in chat_log.content:
+            if id(content) in existing_content_ids or not isinstance(
+                content, conversation.AssistantContent
+            ):
+                continue
+            for call in content.tool_calls or ():
+                key = id(call)
+                if dispatched.get(key) is call and read_only.get(key) is not call:
+                    yield from ledger.get(key, ())
+
+    return spoken_effects(owned_receipts(), uncertainty_reported=uncertainty_reported)
 
 
 def remember_unacknowledged_calls(

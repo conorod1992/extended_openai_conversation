@@ -140,6 +140,7 @@ def test_import_rejects_versions_unknown_fields_and_credentials() -> None:
         )
 
 
+@pytest.mark.usefixtures("hass")
 def test_import_uses_title_contract_and_removes_redaction_sentinel() -> None:
     config = agent_config_defaults()
     config["voice_device_mappings"] = {"device": None}

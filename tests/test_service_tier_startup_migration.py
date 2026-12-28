@@ -28,6 +28,7 @@ from custom_components.extended_openai_conversation_responses.request import (
 from homeassistant.exceptions import HomeAssistantError
 
 
+@pytest.mark.usefixtures("hass")
 def test_legacy_gpt4o_processing_tier_stays_omitted_until_an_explicit_selection():
     # 6.8.3 stored the hidden Priority choice and its request did not send it.
     saved = {**agent_config_defaults(), "chat_model": "gpt-4o", "service_tier": "priority"}
@@ -45,6 +46,7 @@ def test_legacy_gpt4o_processing_tier_stays_omitted_until_an_explicit_selection(
         merge_agent_config(saved, {"service_tier": "priority"})
 
 
+@pytest.mark.usefixtures("hass")
 def test_unsupported_saved_processing_tier_is_visible_for_repair():
     saved = {"chat_model": "gpt-4.1", "service_tier": "flex", "temperature": True}
     assert not _migrate_saved_service_tier(saved)

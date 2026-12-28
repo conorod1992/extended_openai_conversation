@@ -1,3 +1,4 @@
+import {readFile} from "node:fs/promises";
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -35,20 +36,16 @@ test("Request debugging capture policy persists across a fresh panel", async ({p
   await expectHarnessClean(page, errors);
 });
 
+async function expectCaptureDownload(pending, filename, expected) {
+  const download = await pending;
+  expect(download.suggestedFilename()).toBe(filename);
+  expect(JSON.parse(await readFile(await download.path(), "utf8"))).toEqual(expected);
+}
+
 test("Request debugging browses retained fields and downloads the full capture", async ({page}) => {
   await page.setViewportSize({width:360, height:640});
   const errors = trackPageErrors(page);
   const downloadPath = "/api/extended_openai_conversation_responses/request_debug/entry/agent/capture";
-  await page.context().route("**" + downloadPath, route => route.fulfill({
-    contentType: "application/json",
-    headers: {"Content-Disposition": 'attachment; filename="request-debug-capture.json"'},
-    body: '{"run":{}}',
-  }));
-  await page.context().route("**" + downloadPath + "/with_camera_frame", route => route.fulfill({
-    contentType: "application/json",
-    headers: {"Content-Disposition": 'attachment; filename="request-debug-camera.json"'},
-    body: '{"camera_frame":{}}',
-  }));
   await page.context().route("**" + downloadPath + "/camera_preview", route => route.fulfill({
     contentType: "image/gif",
     body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
@@ -110,11 +107,11 @@ test("Request debugging browses retained fields and downloads the full capture",
   await expect(debug.locator("#debug-inspect")).toContainText("First part");
   const downloaded = page.waitForEvent("download");
   await debug.getByRole("button", {name:"Download retained capture"}).click();
-  expect((await downloaded).suggestedFilename()).toBe("request-debug-capture.json");
+  await expectCaptureDownload(downloaded, "request-debug-capture.json", {run: {}});
   await includeFrame.check();
   const downloadedFrame = page.waitForEvent("download");
   await debug.getByRole("button", {name:"Download retained capture"}).click();
-  expect((await downloadedFrame).suggestedFilename()).toBe("request-debug-camera.json");
+  await expectCaptureDownload(downloadedFrame, "request-debug-camera.json", {camera_frame: {}});
   await debug.evaluate(panel => { panel.omitFrame = true; });
   const button = debug.getByRole("button", {name:"Download retained capture"});
   await button.press("Enter");
@@ -123,7 +120,7 @@ test("Request debugging browses retained fields and downloads the full capture",
   await includeFrame.press("Space");
   const withoutFrame = page.waitForEvent("download");
   await button.press("Enter");
-  expect((await withoutFrame).suggestedFilename()).toBe("request-debug-capture.json");
+  await expectCaptureDownload(withoutFrame, "request-debug-capture.json", {run: {}});
   await expect(debug.locator("#debug-download-status")).toContainText("Download requested");
   await expectHarnessClean(page, errors);
 });

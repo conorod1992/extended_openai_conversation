@@ -45,13 +45,6 @@ python - <<'PY'
 from importlib.metadata import version
 
 print("homeassistant=" + version("homeassistant"))
-try:
-    print(
-        "pytest-homeassistant-custom-component="
-        + version("pytest-homeassistant-custom-component")
-    )
-except Exception:
-    pass
 PY
 echo "home-assistant-core-sha=$(cat /opt/eoai-ci/ha-core-sha)"
 

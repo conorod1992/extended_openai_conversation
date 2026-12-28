@@ -9,6 +9,9 @@ on:
       - "mkdocs.yml"
       - "requirements-docs.txt"
       - "scripts/check_docs.py"
+      - "scripts/panel_navigation.py"
+      - "scripts/build_documentation.py"
+      - "scripts/docs-theme/**"
       - ".github/workflows/docs.yml"
   workflow_call:
   workflow_dispatch:
@@ -43,11 +46,56 @@ jobs:
       - name: Build documentation
         run: mkdocs build --strict
 
+      # Exercise the version switch, theme and both output paths before a
+      # merge. Forks can run the same check without a published release.
+      - name: Test both guides using local content
+        if: github.event_name != 'push'
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.build_documentation import MANIFEST, ROOT, build
+          version = json.loads((ROOT / MANIFEST).read_text(encoding="utf-8"))["version"]
+          build(version, ROOT, Path(os.environ["RUNNER_TEMP"]) / "test-guides")
+          PY
+
+      - name: Identify the published guide
+        id: published
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the published documentation
+        if: github.event_name == 'push'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ steps.published.outputs.tag }}
+          path: .released-docs
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /docs/
+            /mkdocs.yml
+            /custom_components/extended_openai_conversation_responses/manifest.json
+
+      - name: Stage the published guide and a separate development preview
+        if: github.event_name == 'push'
+        env:
+          PUBLISHED_TAG: ${{ steps.published.outputs.tag }}
+        run: |
+          python scripts/build_documentation.py --release-checkout .released-docs \
+            --tag "$PUBLISHED_TAG" --site-dir "$RUNNER_TEMP/eoai-pages"
+
       - name: Upload Pages artifact
         if: github.event_name == 'push'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
-          path: site
+          path: ${{ runner.temp }}/eoai-pages
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'

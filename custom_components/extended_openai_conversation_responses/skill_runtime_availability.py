@@ -17,6 +17,7 @@ from .function_groups import (
 from .function_tool_quarantine import (
     _runtime_validate_function_groups as validate_function_groups,
 )
+from .read_only import read_only_enabled, read_only_tool
 from .skill_availability import (
     effective_skill_loader_status,
     is_canonical_skill_loader,
@@ -62,7 +63,8 @@ def effective_tool_runtime_scope(
             configured_tools,
             options=options,
         )
-    selected = options.get(CONF_SKILLS, []) or []
+    read_only = read_only_enabled(options)
+    selected = [] if read_only else options.get(CONF_SKILLS, []) or []
     selected_names = [name for name in selected if isinstance(name, str)]
     installed = (
         manager.get_all_skills() if manager is not None and selected_names else []
@@ -102,6 +104,8 @@ def effective_tool_runtime_scope(
                 session.skill_dependency = group_id, frozenset(permitted)
 
     def tool_available(tool: dict[str, Any]) -> bool:
+        if read_only:
+            return read_only_tool(tool)
         return not is_canonical_skill_loader(tool) or skill_status.available
 
     with function_tool_runtime_scope(

@@ -43,6 +43,9 @@ for (const size of [51, 1]) test(`Shipped Archive deletion shows the remaining b
     }));
     localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
   }, size);
+  // Finish lazy imports before replacing the document. WebKit reports an
+  // interrupted module request as a network failure during navigation.
+  await page.waitForLoadState("networkidle");
   await page.goto(url);
   const pager = panel.locator(".eoc-history-pager");
   await expect(pager).toContainText(size === 51 ? "1–50 of 51 conversations" : "1–1 of 1 conversations");
@@ -120,6 +123,9 @@ test("Deleting from a middle Archive page keeps Next and Previous on page bounda
     }));
     localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
   });
+  // Finish lazy imports before replacing the document. WebKit reports an
+  // interrupted module request as a network failure during navigation.
+  await page.waitForLoadState("networkidle");
   await page.goto(url);
   const pager = panel.locator(".eoc-history-pager");
   const next = pager.getByRole("button", {name:"Next", exact:true});
@@ -153,6 +159,9 @@ test("Archive search and repeated page navigation settle their controls", async 
     state.conversations.sessions = Array.from({length:125}, (_, i) => ({...structuredClone(original), session_id:`session-${i+1}`, title:`Archive ${i+1}`}));
     localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
   });
+  // Finish lazy imports before replacing the document. WebKit reports an
+  // interrupted module request as a network failure during navigation.
+  await page.waitForLoadState("networkidle");
   await page.goto(url);
   const pager = panel.locator(".eoc-history-pager");
   const next = pager.getByRole("button", {name:"Next", exact:true});

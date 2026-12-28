@@ -1,0 +1,18 @@
+{
+  "pair": [
+    {
+      "arguments": "{\"list\":[{\"domain\":\"light\",\"service\":\"turn_off\",\"service_data\":{\"entity_id\":[\"light.provider_wire\"]}}]}",
+      "call_id": "call-provider-wire",
+      "id": "fc-provider-wire",
+      "name": "execute_services",
+      "status": "completed",
+      "type": "function_call"
+    },
+    {
+      "call_id": "call-provider-wire",
+      "output": "{\"result\":[{\"previous_state\":{\"light.provider_wire\":{\"state\":\"on\"}},\"success\":true}]}",
+      "type": "function_call_output"
+    }
+  ],
+  "sdk": "2.21.0"
+}

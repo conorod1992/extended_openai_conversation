@@ -165,6 +165,23 @@ def test_narrowed_live_selector_does_not_shrink_reviewed_obligation():
     )
 
 
+def test_reviewed_selection_tracks_edits_and_isolates_callers():
+    policy = contract()
+    selector = NODE.split("::")[0]
+    other = f"{selector}::test_probe_extra[param]"
+    policy["selections"]["runtime"][:] = [selector]
+    cases = expected_cases(policy, "runtime")
+    assert cases == {NODE, BROWSER}
+    cases.clear()
+    assert expected_cases(policy, "runtime") == {NODE, BROWSER}
+    policy["pytest"].append(other)
+    assert expected_cases(policy, "runtime") == {NODE, other, BROWSER}
+    policy["selections"]["runtime"][:] = [NODE]
+    assert expected_cases(policy, "runtime") == {NODE, BROWSER}
+    policy["browser"]["runtime"].clear()
+    assert expected_cases(policy, "runtime") == {NODE}
+
+
 def test_explicit_reviewed_partial_selection_remains_valid():
     policy = contract()
     first = "tests_stress/test_runtime_soak.py::test_probe"
@@ -383,6 +400,7 @@ def test_minimum_feature_contract_covers_distinct_native_boundaries():
     nodes = expected_cases(policy, "minimum-ha-features")
     for file in [
         "test_public_version_journeys",
+        "test_historical_state_compatibility",
         "test_ha_llm_tool_acceptance",
         "test_native_indirect_target_resolution",
         "test_user_permission_acceptance",

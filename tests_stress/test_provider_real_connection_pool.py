@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 import ipaddress
@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import socket
 import ssl
+from types import SimpleNamespace
 from typing import Any
 
 from aiohttp import ClientSession, web
@@ -441,6 +442,130 @@ def _rotating_tls_material(tmp_path: Path):
     return server, verifier, key_path, expired, replacement
 
 
+class _LoopbackEndpoint:
+    """Identify a rejected peer by its protocol, even after TLS drops the socket."""
+
+    def __init__(self, runner):
+        self.runner = runner
+        self.listener: asyncio.Server
+        self._expected = None
+
+    def _protocol(self):
+        factory = self.runner.server
+        assert factory is not None
+        protocol = factory()
+        if self._expected is not None:
+            self._expected.append(protocol)
+        return protocol
+
+    async def start(self, tls):
+        loop = asyncio.get_running_loop()
+        self.listener = await loop.create_server(
+            self._protocol, "127.0.0.1", 0, ssl=tls
+        )
+        return self.listener.sockets[0].getsockname()[1]
+
+    async def cleanup(self):
+        self.listener.close()
+        try:
+            await self.runner.cleanup()
+        finally:
+            await self.listener.wait_closed()
+
+    @asynccontextmanager
+    async def rejected_certificate(self):
+        """Account for at most one expected handshake error on this endpoint."""
+        loop = asyncio.get_running_loop()
+        previous = loop.get_exception_handler()
+        observed = asyncio.Event()
+        errors = []
+        protocols = []
+
+        def account_rejection(active_loop, context):
+            if (
+                len(protocols) == 1
+                and context.get("protocol") is protocols[0]
+                and not errors
+                and context.get("message")
+                == "Error on transport creation for incoming connection"
+                and isinstance(
+                    context.get("exception"), (ConnectionResetError, ssl.SSLError)
+                )
+            ):
+                errors.append(type(context["exception"]).__name__)
+                observed.set()
+            elif previous is not None:
+                previous(active_loop, context)
+            else:
+                active_loop.default_exception_handler(context)
+
+        assert self._expected is None
+        self._expected = protocols
+        loop.set_exception_handler(account_rejection)
+        try:
+            yield errors
+            assert len(protocols) == 1
+            # Debug loops can report the peer reset after the client has failed.
+            # Some SSL implementations close quietly without a callback.
+            if loop.get_debug() and not observed.is_set():
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(observed.wait(), timeout=1)
+        finally:
+            self._expected = None
+            loop.set_exception_handler(previous)
+
+
+@pytest.mark.parametrize("use_default", [False, True])
+async def test_certificate_rejection_is_limited_to_one_server_protocol(
+    monkeypatch, use_default
+):
+    """Unrelated failures still reach HA, even during a deliberate rejection."""
+    loop = asyncio.get_running_loop()
+    original = loop.get_exception_handler()
+    forwarded = []
+
+    def previous(active_loop, context):
+        assert active_loop is loop
+        forwarded.append(context)
+
+    endpoint = _LoopbackEndpoint(SimpleNamespace(server=asyncio.Protocol))
+    expected_handler = None if use_default else previous
+    if use_default:
+        monkeypatch.setattr(loop, "default_exception_handler", forwarded.append)
+    loop.set_exception_handler(expected_handler)
+    try:
+        async with endpoint.rejected_certificate() as errors:
+            peer = endpoint._protocol()
+            rejected = {
+                "message": "Error on transport creation for incoming connection",
+                "exception": ConnectionResetError(),
+                "protocol": peer,
+            }
+            unrelated = [
+                {**rejected, "protocol": asyncio.Protocol()},
+                {**rejected, "protocol": None},
+                {**rejected, "message": "Unexpected reset"},
+                {**rejected, "exception": ValueError()},
+            ]
+            for context in unrelated:
+                loop.call_exception_handler(context)
+            assert forwarded == unrelated
+            assert not errors
+            # A closed transport may already have lost all its socket metadata.
+            loop.call_exception_handler(rejected)
+            assert errors == ["ConnectionResetError"]
+            loop.call_exception_handler(rejected)
+            assert forwarded == [*unrelated, rejected]
+        assert loop.get_exception_handler() is expected_handler
+
+        with pytest.raises(asyncio.CancelledError):
+            async with endpoint.rejected_certificate():
+                raise asyncio.CancelledError
+        assert loop.get_exception_handler() is expected_handler
+    finally:
+        loop.set_exception_handler(original)
+
+
 async def _local_endpoint(handler, *, tls=None, idle_probe=None):
     app = web.Application()
     app.router.add_post("/v1/chat/completions", handler)
@@ -449,11 +574,13 @@ async def _local_endpoint(handler, *, tls=None, idle_probe=None):
         app.router.add_get("/v1/models", idle_probe)
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=tls)
-    await site.start()
-    assert site._server is not None
-    port = site._server.sockets[0].getsockname()[1]
-    return runner, f"{'https' if tls else 'http'}://127.0.0.1:{port}/v1"
+    endpoint = _LoopbackEndpoint(runner)
+    try:
+        port = await endpoint.start(tls)
+    except BaseException:
+        await runner.cleanup()
+        raise
+    return endpoint, f"{'https' if tls else 'http'}://127.0.0.1:{port}/v1"
 
 
 @pytest.mark.parametrize("mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
@@ -520,36 +647,6 @@ async def test_verified_https_buffered_sse_and_idle_close_recover(
     proxy_runner, proxy_url = await _local_endpoint(
         proxy, tls=server_tls, idle_probe=idle_probe
     )
-    # An intentionally rejected certificate also closes the peer's incoming
-    # handshake. Account for only that server socket; retain HA's strict handler
-    # for every unrelated background exception and all later trusted traffic.
-    loop = asyncio.get_running_loop()
-    previous_handler = loop.get_exception_handler()
-    rejecting_certificate = True
-    handshake_errors = []
-    proxy_port = int(proxy_url.split(":")[2].split("/")[0])
-
-    def account_rejected_handshake(active_loop, context):
-        transport = context.get("transport")
-        address = transport.get_extra_info("sockname") if transport else None
-        if (
-            rejecting_certificate
-            and address
-            and address[1] == proxy_port
-            and context.get("message")
-            == "Error on transport creation for incoming connection"
-            and isinstance(
-                context.get("exception"), (ConnectionResetError, ssl.SSLError)
-            )
-        ):
-            handshake_errors.append(type(context["exception"]).__name__)
-            return
-        if previous_handler:
-            previous_handler(active_loop, context)
-        else:
-            active_loop.default_exception_handler(context)
-
-    loop.set_exception_handler(account_rejected_handshake)
     client = httpx.AsyncClient(verify=verifier, trust_env=False, timeout=10)
     monkeypatch.setattr(helpers, "get_async_client", lambda _hass: client)
     entry = _make_entry(
@@ -562,12 +659,10 @@ async def test_verified_https_buffered_sse_and_idle_close_recover(
         await _setup_entry(hass, entry)
         agent = conversation.async_get_agent(hass, entry.entry_id)
         _raw_client(agent).max_retries = 0
-        failed = await _say(hass, entry.entry_id, "Untrusted certificate")
-        assert failed.response.error_code is not None
-        assert upstream_bodies == [] and transports == []
-        await asyncio.sleep(0.05)  # Let the rejected server handshake finish.
-        rejecting_certificate = False
-        assert len(handshake_errors) <= 1
+        async with proxy_runner.rejected_certificate() as handshake_errors:
+            failed = await _say(hass, entry.entry_id, "Untrusted certificate")
+            assert failed.response.error_code is not None
+            assert upstream_bodies == [] and transports == []
         # Add this CA to the same live client after the failed handshake. A new
         # Assist request must recover through a genuinely verified TLS connection.
         await hass.async_add_executor_job(
@@ -606,7 +701,6 @@ async def test_verified_https_buffered_sse_and_idle_close_recover(
             idle_connection_recoveries=1,
         )
     finally:
-        loop.set_exception_handler(previous_handler)
         await client.aclose()
         await proxy_runner.cleanup()
         await proxy_client.close()
@@ -650,33 +744,6 @@ async def test_expired_provider_certificate_rotation_recovers_same_live_client(
             CONF_CHAT_MODEL: "gpt-5.6",
         },
     )
-    loop = asyncio.get_running_loop()
-    previous_handler = loop.get_exception_handler()
-    port = int(url.split(":")[2].split("/")[0])
-    expected_expiry_rejections = []
-    expired_phase = False
-
-    def account_expired_leaf_rejection(active_loop, context):
-        transport = context.get("transport")
-        address = transport.get_extra_info("sockname") if transport else None
-        if (
-            expired_phase
-            and address
-            and address[1] == port
-            and context.get("message")
-            == "Error on transport creation for incoming connection"
-            and isinstance(
-                context.get("exception"), (ConnectionResetError, ssl.SSLError)
-            )
-        ):
-            expected_expiry_rejections.append(type(context["exception"]).__name__)
-            return
-        if previous_handler:
-            previous_handler(active_loop, context)
-        else:
-            active_loop.default_exception_handler(context)
-
-    loop.set_exception_handler(account_expired_leaf_rejection)
     try:
         await _setup_entry(hass, entry)
         agent = conversation.async_get_agent(hass, entry.entry_id)
@@ -685,12 +752,10 @@ async def test_expired_provider_certificate_rotation_recovers_same_live_client(
             await _say(hass, entry.entry_id, "Before certificate rotation")
         ) == ("Verified replacement certificate recovered.")
         server_tls.load_cert_chain(expired_path, key_path)
-        expired_phase = True
-        rejected = await _say(hass, entry.entry_id, "Expired provider certificate")
-        assert rejected.response.error_code is not None
-        assert len(request_bodies) == 1
-        await asyncio.sleep(0.05)
-        expired_phase = False
+        async with runner.rejected_certificate() as expected_expiry_rejections:
+            rejected = await _say(hass, entry.entry_id, "Expired provider certificate")
+            assert rejected.response.error_code is not None
+            assert len(request_bodies) == 1
 
         server_tls.load_cert_chain(replacement_path, key_path)
         assert _speech(
@@ -710,8 +775,6 @@ async def test_expired_provider_certificate_rotation_recovers_same_live_client(
             expected_server_handshake_errors=len(expected_expiry_rejections),
         )
     finally:
-        expired_phase = False
-        loop.set_exception_handler(previous_handler)
         await client.aclose()
         await runner.cleanup()
 

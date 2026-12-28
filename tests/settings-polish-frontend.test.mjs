@@ -15,7 +15,18 @@ assert.match(config, /<h2 class="eyebrow">General<\/h2>/);
 assert.doesNotMatch(config, /<section class="page-intro"><h1>General<\/h1>/);
 assert.match(config, /Auto is recommended unless your provider requires a specific API/);
 assert.match(config, /<summary>Advanced request settings<\/summary>/);
-assert.match(config, /data-search="advanced request settings provider api format tool call limit safe tool error recovery"/);
+assert.match(config, /data-search="advanced request settings provider api format tool call limit safe tool error recovery reply timeout voice satellite"/);
+for (const [key, seconds] of [["provider_timeout", 180], ["satellite_provider_timeout", 90]]) {
+  assert.ok(config.includes(`<label for="config-${key}">`));
+  const control = config.match(new RegExp(`<input id="config-${key}"[^>]+>`))[0];
+  assert.ok(control.includes(`value="${seconds}"`));
+  assert.ok(control.includes('inputmode="numeric"'));
+  assert.ok(control.includes('data-min="5" data-max="3600"'));
+  assert.ok(control.includes('aria-keyshortcuts="ArrowUp ArrowDown"'));
+  assert.ok(control.includes(`aria-describedby="detail-${key}"`));
+  assert.ok(config.includes(`id="detail-${key}"`));
+}
+assert.ok(config.includes("Commands already running can finish."));
 assert.doesNotMatch(config, /Recommended default: Automatic \(Auto\)/);
 assert.doesNotMatch(config, /eoc-decision-badge default[^>]*>Default: Automatic/);
 assert.match(config, /Uses Home Assistant sessions/);

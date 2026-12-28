@@ -11,6 +11,8 @@ import pytest
 
 from custom_components.extended_openai_conversation_responses.function_groups import (
     FunctionGroupRuntime,
+    FunctionToolAdmission,
+    ToolRuntimeAvailability,
     assemble_function_tools,
     load_function_groups,
 )
@@ -61,10 +63,59 @@ def test_assembly_keeps_ungrouped_and_always_tools_but_withholds_on_demand() -> 
     assembly = assemble_function_tools(tools, groups, set())
 
     assert _names(assembly) == ["general", "calendar", "load_function_groups"]
+    assert assembly.configured_count == 3
+    assert assembly.configured_schemas_sent == 2
+    assert assembly.available_on_demand_groups == 1
+    assert assembly.loaded_group_ids == []
+    assert assembly.serialized_configured_schema_characters > 0
     loader = assembly.tools[-1]
     assert loader["spec"]["parameters"]["properties"]["groups"]["items"]["enum"] == [
         "reminders"
     ]
+
+
+def test_runtime_support_limits_both_schemas_and_summary() -> None:
+    """A model without functions cannot receive an old group's schemas or loader."""
+    runtime = ToolRuntimeAvailability(function_tools_supported=False)
+    assembly = assemble_function_tools(
+        [_tool("one"), _tool("two")],
+        [_group("pair", ["one", "two"])],
+        {"pair"},
+        runtime=runtime,
+    )
+    assert assembly.tools == []
+    assert assembly.configured_count == 2
+    assert assembly.configured_schemas_sent == 0
+    assert assembly.available_on_demand_groups == 0
+    assert assembly.loaded_group_ids == []
+    assert assembly.serialized_configured_schema_characters == 0
+
+    # A loader is an integration tool, so an unloaded group sends no configured schema.
+    waiting = assemble_function_tools([_tool("one")], [_group("group", ["one"])], set())
+    assert _names(waiting) == ["load_function_groups"]
+    assert waiting.configured_schemas_sent == 0
+    assert waiting.serialized_configured_schema_characters == 0
+
+
+def test_recovery_lists_only_reachable_groups_within_remaining_capacity() -> None:
+    """A retry should never suggest a group that cannot fit in this round."""
+    session = FunctionGroupRuntime().begin("conversation:one", 30)
+    session.loaded_group_ids.add("first")
+    groups = [_group("first", ["one"]), _group("next", ["two"])]
+    tools = [_tool("one"), _tool("two")]
+    admission = FunctionToolAdmission(max_tools=2)
+    response = load_function_groups(session, [], groups, tools, admission=admission)
+    assert response["status"] == "error"
+    assert response["loadable_groups"] == ["next"]
+    assert session.loaded_group_ids == {"first"}
+    no_loader = FunctionToolAdmission(loader_available=False)
+    blocked = load_function_groups(session, [], groups, tools, admission=no_loader)
+    assert blocked["loadable_groups"] == []
+    session.last_active = -1
+    result = load_function_groups(session, ["next"], groups, tools, admission=admission)
+    assert result["status"] == "success"
+    assert session.last_active > 0
+    assert session.loaded_group_ids == {"first", "next"}
 
 
 def test_loading_on_demand_group_exposes_its_members_and_removes_empty_loader() -> None:

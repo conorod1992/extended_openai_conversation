@@ -117,6 +117,9 @@ async def test_real_ha_llm_tool_catalog_add_reload_and_dispatch(
     discovered = next(
         item for item in catalog["tools"] if item["name"] == tool.name
     )
+    assert catalog["discovery"]["registered_apis"] >= 1
+    assert catalog["discovery"]["disabled_mcp"] == 0
+    assert catalog["discovery"]["read_only"] is False
     reference = discovered["reference"]
     assert reference == {
         "type": "ha_llm",

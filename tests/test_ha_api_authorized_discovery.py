@@ -8,7 +8,6 @@ import pytest
 from custom_components.extended_openai_conversation_responses.ha_llm_tools import (
     async_discover,
 )
-from homeassistant.components import llm as llm_component
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import llm
 from tests.test_ha_llm_tools import TestAPI, context, register
@@ -36,12 +35,13 @@ async def test_public_authorization_denial_never_calls_api_implementation(
     snapshot = await async_discover(hass, context("member"))
     assert not snapshot.tools
     assert snapshot.unavailable_sources == [api.id]
+    assert snapshot.denied_sources == 1
     assert api.contexts == []
     assert api.tools[0].calls == []
 
 
 async def test_platform_attribution_cannot_bypass_an_api_authorization_gate(
-    hass, monkeypatch
+    hass, monkeypatch, llm_component
 ):
     api = register(hass, llm_component.AssistAPI(hass))
     monkeypatch.setattr(type(api), "requires_admin", True, raising=False)
@@ -56,6 +56,7 @@ async def test_platform_attribution_cannot_bypass_an_api_authorization_gate(
     acquire.assert_awaited_once_with(hass, api.id, current)
     assert not snapshot.tools
     assert snapshot.unavailable_sources == [api.id]
+    assert snapshot.denied_sources == 1
     platforms.assert_not_awaited()
 
 

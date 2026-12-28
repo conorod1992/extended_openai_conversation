@@ -1,5 +1,6 @@
 """Public errors must not contain backend configuration or template source."""
 
+from enum import Enum
 from http import HTTPStatus
 
 from homeassistant.exceptions import HomeAssistantError, TemplateError
@@ -15,6 +16,8 @@ from .exceptions import (
     EffectResultUnavailable,
     EntityNotExposed,
     FunctionResponseParseError,
+    FunctionValidationInfrastructureError,
+    RepeatedRuleCommand,
     SQLiteDeadlineExceeded,
     SQLiteResultLimitExceeded,
     SQLiteResultValueError,
@@ -50,6 +53,55 @@ class SanitizedBackendError(HomeAssistantError):
     def __init__(self) -> None:
         super().__init__(
             "Function execution failed. Check the tool configuration and permissions."
+        )
+
+
+_INCOMPLETE_VALIDATION = (
+    "Could not finish checking the Function Tool. "
+    "Check the tool definition and system load before retrying."
+)
+
+
+class RecorderProblem(Enum):
+    """Fixed explanations with no IDs, private metadata or driver diagnostics."""
+
+    UNAVAILABLE = "Recorder is unavailable. Check that the Home Assistant Recorder integration is loaded."
+    HISTORY_READ = "History is temporarily unavailable"
+    STATISTICS_READ = "Statistics are temporarily unavailable"
+    UNIT_CLASS = (
+        "A requested unit class does not match these statistics. "
+        "Omit units to use Home Assistant display units."
+    )
+    CHANGED = (
+        "Statistics settings changed during the read. Request the measurements again."
+    )
+    WINDOW = "Statistics window exceeds the supported local dates."
+    LIMIT = (
+        "Recorder result exceeds the row or byte safety budget. Request fewer IDs, "
+        "a shorter time range, or a coarser statistics period. No partial result was returned."
+    )
+    WORK_LIMIT = (
+        "Recorder statistics aggregation exceeds the row or byte safety budget. "
+        "Request fewer IDs or fewer calendar periods. Day, week, month and year "
+        "queries expand to whole calendar periods. No partial result was returned."
+    )
+
+
+class RecorderReadError(HomeAssistantError):
+    """A read failed without providing a measurement."""
+
+    def __init__(self, problem: RecorderProblem) -> None:
+        self.problem = problem
+        super().__init__(problem.value)
+
+
+class AutomationValidationError(HomeAssistantError):
+    """The editor could not confirm the proposed automation before a write."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Home Assistant could not validate the automation. Nothing was written. "
+            "Check the triggers, conditions, actions and any !secret references."
         )
 
 
@@ -126,6 +178,12 @@ def safe_operational_explanation(error: BaseException) -> str | None:
         return str(EntityNotExposed("", error.reason))
     if type(error) is InvalidIndirectTarget:
         return str(InvalidIndirectTarget())
+    if type(error) is AutomationValidationError:
+        return str(AutomationValidationError())
+    if type(error) is FunctionValidationInfrastructureError:
+        return _INCOMPLETE_VALIDATION
+    if type(error) is RecorderReadError and type(error.problem) is RecorderProblem:
+        return error.problem.value
     if type(error) is InvalidScrapeSelector:
         return str(InvalidScrapeSelector())
     if type(error) is CrossOriginRedirectBlocked:
@@ -151,7 +209,11 @@ def safe_operational_explanation(error: BaseException) -> str | None:
     if type(error) is StorageRepairRequired:
         return "The store is quarantined. Have an administrator repair it or recover a validated backup into a clean assistant."
     if type(error) is EffectOutcomeUnknown:
+        if error.lookup_failed is True:
+            return str(EffectOutcomeUnknown(lookup_failed=True))
         return "An action may already have taken effect. Check the actual result before retrying."
+    if type(error) is RepeatedRuleCommand:
+        return str(RepeatedRuleCommand())
     if type(error) is EffectReplayBlocked:
         return "A previous effect is unacknowledged. Check the actual result before retrying."
     if (
@@ -178,6 +240,12 @@ def sanitize_backend_error(error: BaseException) -> BaseException:
         return error
     if isinstance(error, (EffectResultUnavailable, SQLiteResultValueError)):
         return error
+    if type(error) is FunctionValidationInfrastructureError:
+        return FunctionValidationInfrastructureError(_INCOMPLETE_VALIDATION)
+    if type(error) is RecorderReadError and type(error.problem) is RecorderProblem:
+        return RecorderReadError(error.problem)
+    if type(error) is AutomationValidationError:
+        return AutomationValidationError()
     public = sanitize_template_error(error)
     if public is not error or isinstance(
         error,
@@ -195,6 +263,8 @@ def sanitize_backend_error(error: BaseException) -> BaseException:
         return public
     # These types control recovery and must retain their semantics through
     # nested/composite calls. Reconstruct them using fixed, source-free text.
+    if type(error) is RepeatedRuleCommand:
+        return RepeatedRuleCommand()
     if isinstance(error, EffectReplayBlocked):
         return EffectReplayBlocked(
             "A prior effect was not acknowledged, so this operation cannot safely repeat."

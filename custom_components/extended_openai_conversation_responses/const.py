@@ -27,6 +27,10 @@ CONF_SKIP_AUTHENTICATION = "skip_authentication"
 DEFAULT_SKIP_AUTHENTICATION = False
 CONF_API_PROVIDER = "api_provider"
 CONF_EXPLICIT_OPENAI_APIM = "explicit_openai_apim"
+CONF_COMPATIBLE_REPLIES = "compatible_replies"
+CONF_CONNECTION_HEADERS_ONLY = "connection_headers_only"
+CONF_SETUP_MODEL = "setup_model"
+CONF_SETUP_CHECK = "setup_check"
 API_PROVIDERS = [
     {"key": "openai", "label": "OpenAI"},
     {"key": "azure", "label": "Azure OpenAI"},
@@ -62,6 +66,7 @@ entity_id,name,state,area_id,aliases
 """
 CONF_CONTINUE_CONVERSATION = "continue_conversation"
 CONF_CAMERA_INSPECTION = "camera_inspection"
+CONF_READ_ONLY = "read_only"
 CONF_REPEAT_LAST_RESPONSE = "repeat_last_response"
 CONF_SHORTCUT_CREATION_MODE = "shortcut_creation_mode"
 SHORTCUT_CREATION_MODES = ("disabled", "on_request", "proactive")
@@ -375,6 +380,13 @@ DEFAULT_GUEST_KNOWLEDGE_ENABLED = False
 
 CONF_MAX_TOKENS = "max_tokens"
 DEFAULT_MAX_TOKENS = 500
+CONF_PROVIDER_TIMEOUT = "provider_timeout"
+CONF_SATELLITE_PROVIDER_TIMEOUT = "satellite_provider_timeout"
+DEFAULT_PROVIDER_TIMEOUT = 180
+DEFAULT_SATELLITE_PROVIDER_TIMEOUT = 90
+DEFAULT_AI_TASK_PROVIDER_TIMEOUT = 600
+MIN_PROVIDER_TIMEOUT = 5
+MAX_PROVIDER_TIMEOUT = 3600
 CONF_TOP_P = "top_p"
 DEFAULT_TOP_P = 1
 CONF_TEMPERATURE = "temperature"
@@ -525,10 +537,12 @@ DEFAULT_CONF_FUNCTION_TOOLS = [
 
 # Spoken-response post-processing. These options never mutate the visual response.
 CONF_SPEECH_PROCESSING_ENABLED = "speech_processing_enabled"
+CONF_SPEECH_SKIP_STRUCK = "speech_skip_struck"
 CONF_SPEECH_STRIP_MARKDOWN = "speech_strip_markdown"
 CONF_SPEECH_STRIP_URLS = "speech_strip_urls"
 CONF_SPEECH_REGEX_REPLACEMENTS = "speech_regex_replacements"
 DEFAULT_SPEECH_PROCESSING_ENABLED = False
+DEFAULT_SPEECH_SKIP_STRUCK = True
 DEFAULT_SPEECH_STRIP_MARKDOWN = True
 DEFAULT_SPEECH_STRIP_URLS = True
 DEFAULT_SPEECH_REGEX_REPLACEMENTS: list[dict[str, str]] = []
@@ -574,6 +588,7 @@ DEFAULT_AI_TASK_OPTIONS = {
     CONF_CHAT_MODEL: DEFAULT_CHAT_MODEL,
     CONF_API_MODE: DEFAULT_API_MODE,
     CONF_MAX_TOKENS: DEFAULT_MAX_TOKENS,
+    CONF_PROVIDER_TIMEOUT: DEFAULT_AI_TASK_PROVIDER_TIMEOUT,
     CONF_ADVANCED_OPTIONS: DEFAULT_ADVANCED_OPTIONS,
 }
 

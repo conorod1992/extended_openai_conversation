@@ -800,7 +800,7 @@ async def test_guest_update_rejects_utc_overflow_before_persistence(
     await manager.async_update_trusted(indefinite=True, now=now)
     before = await manager.async_backup_data()
     manager._store.async_save.reset_mock()
-    with pytest.raises(ValueError, match="active_until.*UTC timestamp range"):
+    with pytest.raises(ValueError, match=r"active_until.*UTC timestamp range"):
         await getattr(manager, update)(active_until=timestamp, now=now)
     manager._store.async_save.assert_not_awaited()
     assert await manager.async_backup_data() == before
@@ -977,6 +977,26 @@ def test_resolve_guest_policy_routes_current_policy_to_exclusion_resolver(
     assert called == [(hass, options, configured_tools)]
 
 
+@pytest.mark.parametrize("visible", [[], [{"entity_id": "light.allowed"}]])
+def test_guest_policy_cannot_widen_request_exposure(hass, monkeypatch, visible):
+    """A limited request must never fall back to the wider Assist catalogue."""
+    monkeypatch.setattr(
+        guest_mode,
+        "get_exposed_entities",
+        lambda hass: [*visible, {"entity_id": "light.hidden"}],
+    )
+    options = {guest_mode.CONF_GUEST_POLICY_VERSION: guest_mode.GUEST_POLICY_VERSION}
+    result = guest_mode.resolve_guest_policy(
+        hass,
+        options,
+        SimpleNamespace(is_active=lambda: True),
+        exposed_entities=visible,
+    )
+    expected = frozenset(item["entity_id"] for item in visible)
+    assert result.guest_active
+    assert result.readable_entity_ids == result.controllable_entity_ids == expected
+
+
 def test_resolve_guest_policy_routes_legacy_policy_to_legacy_resolver(
     monkeypatch,
 ) -> None:
@@ -1073,8 +1093,6 @@ async def test_start_now_conflict_and_expired_schedule(hass):
     ],
 )
 async def test_guest_tool_dispatch_rejects_malformed_arguments(arguments, message):
-    from homeassistant.helpers import llm
-
     from custom_components.extended_openai_conversation_responses.function_tool_recovery import (
         CorrectableToolFailure,
         ToolRecoveryState,
@@ -1082,6 +1100,7 @@ async def test_guest_tool_dispatch_rejects_malformed_arguments(arguments, messag
     from custom_components.extended_openai_conversation_responses.tool_exchange import (
         _async_validate_recoverable_call,
     )
+    from homeassistant.helpers import llm
 
     entity = object.__new__(ExtendedOpenAIAgentEntity)
     entity.subentry = SimpleNamespace(data={CONF_GUEST_MODE_ENABLED: True})
@@ -1205,7 +1224,8 @@ def test_guest_shared_memory_switch_applies_even_to_personal_scope():
         resolve_effective_capabilities,
     )
     from custom_components.extended_openai_conversation_responses.const import (
-        CONF_SHARED_MEMORY_MODE, SHARED_MEMORY_DISABLED,
+        CONF_SHARED_MEMORY_MODE,
+        SHARED_MEMORY_DISABLED,
     )
 
     policy = GuestCapabilityPolicy(True, shared_memory_read=True, shared_memory_write=True)

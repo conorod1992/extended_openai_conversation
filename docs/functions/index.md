@@ -6,6 +6,8 @@ You do **not** need to define a custom function just to control an ordinary expo
 
 Custom functions are for cases where the model needs a new action or data source.
 
+Try [five examples with preview enabled](recipes.md) for script fields and results, shopping lists, Music Assistant by area, calendar events and a daily weather Skill. A [read-only assistant](../features/read-only-assistant.md) excludes these script tools.
+
 Before enabling a Function Tool, review its templates, credentials and any scripts or external services it calls. [Permission checks](../features/home-assistant-access.md#limits-of-permission-checks) cannot guarantee that every effect is safe, especially on shared voice devices.
 
 ## When to create one
@@ -28,7 +30,7 @@ A function entry has two main parts:
 1. **`spec`** — the tool schema given to the model: its name, description, parameters, and required fields.
 2. **`function`** — how Home Assistant should implement the tool call.
 
-In **Extended OpenAI → Capabilities → Functions → + Add → Function Tool**, paste one object with `spec:` and `function:` at the top level. The single-tool editor does not accept a surrounding YAML list.
+In **Extended OpenAI → Capabilities → Function Tools → + Add → Function Tool**, paste one object with `spec:` and `function:` at the top level. The single-tool editor does not accept a surrounding YAML list.
 
 A minimal template example:
 
@@ -69,7 +71,7 @@ If a Function Tool is edited, disabled, deleted, or removed from an available Fu
 
 ## Optional function groups
 
-Large function collections can be organized into **Always available** and **Load when needed** groups from **Capabilities → Functions**. On-demand groups initially send only a compact name and description; the model loads their complete schemas through the existing tool loop when a task needs them. Function YAML remains unchanged, and ungrouped functions keep the previous always-available behaviour.
+Large function collections can be organized into **Always available** and **Load when needed** groups from **Capabilities → Function Tools**. On-demand groups initially send only a compact name and description; the model loads their complete schemas through the existing tool loop when a task needs them. Function YAML remains unchanged, and ungrouped functions keep the previous always-available behaviour.
 
 See [Function groups](../features/function-groups.md) for lifecycle, compatibility, UI, diagnostics, and token-use details.
 
@@ -119,7 +121,7 @@ The integration supports several implementation types:
 
 See [Function types and examples](function-types.md), [Native Function Tools](native-details.md), [File Function Tools](file-tools.md), [Bash Function Tool](bash.md), [SQLite Function Tool](sqlite.md), and [Scrape Function Tool](scrape.md) for details.
 
-Use **+ Add**, then **Home Assistant tool** to select capabilities supplied by Home Assistant or installed
+Use **+ Add**, then **Use a Home Assistant tool** to select capabilities supplied by Home Assistant or installed
 services, including registered MCP APIs. These are live references, with the same
 enabled controls and Function Groups, rather than editable Function YAML. Bulk
 addition saves only the individual tools selected now; future source tools are not

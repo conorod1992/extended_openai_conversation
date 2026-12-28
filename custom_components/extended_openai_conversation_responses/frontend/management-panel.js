@@ -1,6 +1,7 @@
 import {syncOverviewBroadcastDestination} from "./overview-destination.js";
 import {MANAGEMENT_THEME} from "./management-theme.js";
-import {globalManagementView, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
+import {setProseDirection} from "./prose-direction.js";
+import {globalManagementView, mobileDestinations, mobileReviews, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {showFrontendAssetFailure} from "./frontend-assets-ui.js";
 import {functionUncertainty, requireFunctionAcknowledgement, markFunctionUncertainty, settleFunctionRead} from "./function-acknowledgement.js";
 import {clearRequestRuleUncertainty, requestRuleUncertainty, requireRequestRuleAcknowledgement, markUncertainRuleMutation} from "./request-rule-acknowledgement.js";
@@ -13,7 +14,7 @@ import {captureAuthentication, updateAuthenticationPresentation} from "./authent
 import {stopLiveStatus, pauseLiveStatus, resumeLiveStatus, watchTimedFeatureStatus} from "./management-live-status.js";
 import {bindConfigurationClarity, enhanceConfigurationClarity} from "./management-draft-navigation.js";
 import {formatManagementTimestamp, prepareMemoryBrowser, ensureTemporaryScope, storeRuntimeGuidance} from "./management-data-state.js";
-import {enhanceConfirmationScope} from "./management-confirmation-scope.js";
+import {enhanceConfirmationScope, prepareConfirmationDetails} from "./management-confirmation-scope.js";
 import {settleSecondaryRead, trackSecondaryRead, publishSecondaryResult} from "./management-secondary-reads.js";
 import {configurationDestinations} from "./management-config-destinations.js";
 import {
@@ -28,7 +29,7 @@ import {
 import {invalidateUsageWindows, cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline, dialogState} from "./management-dialogs.js";
 import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
-import {bindManagementNavigation, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
+import {bindManagementNavigation, observeTable, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
@@ -155,10 +156,12 @@ const CRITICAL_STYLE = `${MANAGEMENT_THEME}
   input,select,textarea,button{font:inherit}
   input,select,textarea{width:100%;min-height:42px;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:9px;padding:10px 12px}
   button{min-height:42px;border:0;border-radius:9px;padding:9px 16px;cursor:pointer;background:var(--eoc-action-background,var(--primary-color));color:var(--eoc-action-text,var(--card-background-color))}
-  .mobile-destinations,.mobile-search-toggle,.mobile-product-title,[data-mobile-scope]{display:none}
+  .mobile-review,.mobile-destinations,.mobile-search-toggle,.mobile-product-title,[data-mobile-scope]{display:none}
   .eoc-agent-context-row{display:flex;align-items:end;gap:12px;margin:0 0 14px}
   .eoc-agent-context-row .agent-picker{width:min(390px,100%);min-width:0;margin:0}
   .eoc-agent-context-row .agent-picker.eoc-agent-context{min-width:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+  .agent-picker.eoc-agent-context>span{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--eoc-muted-text)}
+  .agent-picker.eoc-agent-context select{font-weight:700;font-size:15px}
   .eoc-agent-actions{display:grid;justify-items:end;gap:5px;margin-left:auto}
   .top-nav{display:flex;overflow:visible;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
   .header-navigation,.ha-sidebar-control,.ha-sidebar-control ha-menu-button:not(:defined),
@@ -560,6 +563,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    observeTable(this, null);
     this._eocGutterStyle?.remove();
     this._eocGutterStyle = null;
     this._interruptInitialAgents();
@@ -771,6 +775,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         || !Array.isArray(configData?.config?.function_groups)) return;
     const agent = this._selectedAgent();
     if (agent && Object.hasOwn(options, "previousTitle") && agent.title === previousTitle && typeof configData.title === "string") agent.title = configData.title;
+    if (agent && typeof configData.config.read_only === "boolean") agent.read_only = configData.config.read_only;
     const existing = agent?.configuration_issue;
     if (!agent || (existing && existing.field !== "functions")) return;
     const repair = configData.function_repair;
@@ -2206,6 +2211,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       if (view === "usage-maintenance/diagnostics") getRouteFeature(view)?.enhanceDiagnostics(this);
       if (view === "assistant/model-responses") getRouteFeature(view)?.enhanceProviderSettings(this);
       if (preserve) return undefined;
+      setProseDirection(root);
       return result;
     } finally {
       const main = this.shadowRoot?.querySelector?.("[data-eoc-main]")
@@ -2226,11 +2232,14 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const view = this._viewKey();
     if (!this._canAccessView(this._page, this._subsection) || this._eocRemovedAssistant) {
       renderManagement(this);
+      observeTable(this, null);
+      syncSharedConfigurationBar(this);
       return;
     }
     const ownsPageDraft = ["capabilities/guest-mode", "capabilities/quiet-hours", "capabilities/request-rules"].includes(view);
     if (ownsPageDraft) initializePageDraft(this);
     renderManagement(this);
+    observeTable(this, view);
     this._eocRenderedFeatureReady = routeFeaturesReady(view);
     const main = this.shadowRoot?.querySelector?.("[data-eoc-main]") || this.shadowRoot?.querySelector?.("main");
     const routeTitle = main?.querySelector?.(".page-intro h1");
@@ -2281,7 +2290,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     this._eocRenderedRoute = `${this._agentId}|${this._viewKey()}`;
     const shell = document.createElement("template");
     shell.innerHTML = `
-      <div class="page-shell" data-eoc-persistent-shell>
+      <div class="page-shell" data-eoc-persistent-shell lang="en">
         <header>
           <div class="header-navigation">
             <span class="ha-sidebar-control"><ha-menu-button></ha-menu-button><button type="button" class="secondary ha-sidebar-fallback" aria-label="Sidebar toggle">☰</button></span>
@@ -2301,6 +2310,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         </div>
         <nav class="top-nav" aria-label="Management sections">${navigation.map((item) => `<button type="button" data-page="${item.id}" class="${item.id === this._page ? "active" : ""}" ${item.id === this._page ? 'aria-current="page"' : ""}>${item.label}</button>`).join("")}</nav>
         <nav class="subsection-nav" aria-label="${this._e(pageMetadata(this._page).label)} sections" ${local.length > 1 ? "" : "hidden"}>${local.length > 1 ? local.map((item) => `<button type="button" data-subsection="${this._e(item.id)}" class="${item.id === this._subsection ? "active" : ""}" ${item.id === this._subsection ? 'aria-current="page"' : ""}>${this._e(item.label)}</button>`).join("") : ""}</nav>
+        ${mobileReviews()}
         <div id="eoc-memories-intro-host">${renderMemoriesIntro(this)}</div>
         <div id="eoc-scope-host">${["data-memory/conversations", "data-memory/memories"].includes(this._viewKey()) ? this._scopePicker() : ""}</div>
         <div class="section-layout">
@@ -2308,8 +2318,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         </div>
         <div id="eoc-shared-configuration-bar" hidden></div>
       </div>
-      <div id="eoc-dialog-host">${this._eocDialogMarkup}</div>
-      <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
+      <div id="eoc-dialog-host" lang="en">${this._eocDialogMarkup}</div>
+      <div id="toast" class="toast" role="status" aria-live="polite" lang="en" dir="auto"></div>`;
     for (const child of [...this.shadowRoot.children]) {
       if (!child.matches('style[data-eoc-critical-styles],link[data-eoc-persistent-styles],[data-frontend-asset-error="styles"]')) child.remove();
     }
@@ -2362,7 +2372,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       const specialized = getRouteFeature(view);
       return (getConfigurationEditor()?.renderConfiguration(this, {
         voiceIdentity,
-        renderExposedAttributes: view === "assistant/prompt-context" ? () => `<div class="exposed-attribute-settings" data-exposed-feature style="min-height:96px;padding:16px 0 4px;border-top:1px solid var(--divider-color)"><h3>Additional entity attributes</h3><p class="help">Loading Assist-exposed entity choices…</p></div>` : specialized?.renderExposedAttributeSettings,
+        renderExposedAttributes: view === "assistant/prompt-context" ? () => `<div class="exposed-attribute-settings" data-exposed-feature style="min-height:96px;padding:16px 0 4px;border-top:1px solid var(--divider-color)"><h2>Additional entity attributes</h2><p class="help">Loading Assist-exposed entity choices…</p></div>` : specialized?.renderExposedAttributeSettings,
       }) || this._loading());
     }
     if (view === "capabilities/request-rules") return getRouteFeature("capabilities/request-rules")?.renderRequestRules(this) || this._loading();
@@ -2620,7 +2630,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       ${view === "data-memory/memories" && owned.has("memory-dialog") ? `<dialog id="memory-dialog" class="editor-dialog" aria-labelledby="memory-dialog-title"><form id="memory-form"><div class="dialog-header"><h2 id="memory-dialog-title">Add memory</h2><button type="button" class="icon close-editor" aria-label="Close">×</button></div><div class="dialog-body"><label>Memory<textarea id="memory-content" required spellcheck="true" placeholder="What should the agent remember?"></textarea></label><div id="memory-metadata"></div><p id="memory-meta" class="meta"></p><div id="memory-error" class="inline-error" role="alert"></div></div><div class="dialog-actions"><button type="button" id="memory-delete" class="danger" hidden>Delete</button><button type="button" class="secondary close-editor">Cancel</button><button type="submit" id="memory-save">Save</button></div></form></dialog>` : ""}
       ${view === "data-memory/conversations" && owned.has("session-dialog") ? `<dialog id="session-dialog" class="editor-dialog wide" aria-labelledby="session-title"><div class="dialog-header"><h2 id="session-title">Conversation</h2><button type="button" class="icon close-session" aria-label="Close">×</button></div><div id="session-body" class="dialog-body session-body"></div><div class="dialog-actions"><button type="button" class="secondary close-session">Close</button></div></dialog>` : ""}
       ${view === "data-memory/memories" && this._memoryKind !== "temporary" && owned.has("reassign-dialog") ? `<dialog id="reassign-dialog" class="editor-dialog" aria-labelledby="reassign-title"><div class="dialog-header"><h2 id="reassign-title">Assign unowned memory</h2></div><div class="dialog-body"><p class="help">Choose the user or household that should be able to use this older memory.</p><label>Assign to<select id="reassign-scope"></select></label></div><div class="dialog-actions"><button type="button" class="secondary" id="reassign-cancel">Cancel</button><button type="button" id="reassign-save">Assign memory</button></div></dialog>` : ""}
-      <dialog id="confirm-dialog" class="editor-dialog confirm-dialog" aria-labelledby="confirm-title"><div class="dialog-header"><h2 id="confirm-title">Confirm</h2></div><div class="dialog-body"><p id="confirm-message"></p></div><div class="dialog-actions"><button type="button" class="secondary" id="confirm-cancel">Cancel</button><button type="button" class="danger" id="confirm-accept">Confirm</button></div></dialog>
+      <dialog id="confirm-dialog" class="editor-dialog confirm-dialog" aria-labelledby="confirm-title"><div class="dialog-header"><h2 id="confirm-title">Confirm</h2></div><div class="dialog-body" role="region" aria-label="Confirmation details"><p id="confirm-message"></p></div><div class="dialog-actions"><button type="button" class="secondary" id="confirm-cancel" autofocus>Cancel</button><button type="button" class="danger" id="confirm-accept">Confirm</button></div></dialog>
       ${view === "capabilities/request-rules" ? (getRouteFeature(view)?.requestRulesDialog(this) || "") : ""}${configDialogs ? getConfigurationEditor()?.configurationDialogs(this) || "" : view === "capabilities/functions" ? getConfigurationTools()?.configurationDialogs(this) || "" : ""}${view === "usage-maintenance/backup-restore" ? getRouteFeature("usage-maintenance/backup-restore")?.renderRestoreTransferDialog(this) || "" : ""}`;
     const usageDialog = view === "usage-maintenance/usage"
       ? getRouteFeature("usage-maintenance/usage")?.requestDetailsDialog() || "" : "";
@@ -2685,7 +2695,11 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       q("#list-search")?.addEventListener("input", (event) => { this._query = event.target.value; this._updateVisibleList(); });
     }
     const view = this._viewKey();
-    q("#reload-frontend")?.addEventListener("click", () => window.location.reload());
+    q("#reload-frontend")?.addEventListener("click", async () => {
+      const current = captureAuthentication(this);
+      if (await this._confirmUnsavedNavigation(null) && current()
+          && this.isConnected && this._viewKey() === view) window.location.reload();
+    });
     q("#retry-assistant-access")?.addEventListener("click", () => this._refreshAssistantAccess());
     q("#retry-route")?.addEventListener("click", () => {
       const retry = this._agentCatalogRetry;
@@ -2711,7 +2725,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     }
     if (view === "usage-maintenance/usage") q("#clear-details")?.addEventListener("click", (event) => this._clearUsageDetails(event.currentTarget));
     q("#test-agent")?.addEventListener("click", () => this._testAgent());
-    getRouteFeature("status")?.bindBench(this);
+    getRouteFeature("status")?.bindDiagnostics(this);
     if (view === "capabilities/guest-mode") {
       getRouteFeature("capabilities/guest-mode")?.bindGuestInterval(this);
       q("#guest-indefinite")?.addEventListener("change", (event) => { const end = q("#guest-end"); if (end) end.disabled = event.target.checked; });
@@ -3366,7 +3380,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     await this._loadSection(true);
   }
 
-  _confirm(title, message, confirmLabel = "Confirm", agent = this._selectedAgent?.()) {
+  _confirm(title, message, confirmLabel = "Confirm", agent = this._selectedAgent?.(), {danger = true} = {}) {
     const subject = this._eocDecisionConfirmSubject || "";
     this._eocDecisionConfirmSubject = "";
     const root = this.shadowRoot;
@@ -3375,9 +3389,12 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (!dialog) return Promise.resolve(false);
     root.querySelector("#confirm-title").textContent = title;
     root.querySelector("#confirm-message").textContent = message;
-    root.querySelector("#confirm-accept").textContent = confirmLabel;
+    const accept = root.querySelector("#confirm-accept");
+    accept.textContent = confirmLabel;
+    accept.classList.toggle("danger", danger);
     enhanceConfirmationScope(this, subject, agent);
     dialog.showModal();
+    prepareConfirmationDetails(dialog);
     return new Promise((resolve) => { this._confirmResolver = resolve; });
   }
 
@@ -3446,23 +3463,25 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     return query ? items.filter((item) => value(item).toLocaleLowerCase().includes(query)) : items;
   }
 
-  _retentionOptions(selected) { return [0,7,30,90,180,365].map((value) => `<option value="${value}" ${value === selected ? "selected" : ""}>${value ? `${formatUsageNumber(value)} days` : "Disabled"}</option>`).join(""); }
   _metric(title, value, detail = "") { const display = typeof value === "number" && Number.isFinite(value) ? formatUsageNumber(value) : String(value); return `<article class="metric"><span>${this._e(title)}</span><strong>${this._e(display)}</strong>${detail ? `<small>${this._e(String(detail))}</small>` : ""}</article>`; }
   _toggle(id, label, checked) { return `<label class="toggle"><span>${this._e(label)}</span><input id="${id}" type="checkbox" role="switch" ${checked ? "checked" : ""}></label>`; }
-  _table(headers, rows) { return `<div class="table"><table><thead><tr>${headers.map((header) => `<th>${this._e(header)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((value) => `<td>${this._e(typeof value === "number" && Number.isFinite(value) ? formatUsageNumber(value) : String(value))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`; }
   _loading() { return `<div class="loading" role="status"><span class="spinner"></span>Loading…</div>`; }
-  _routeError(message) { return `<section class="route-error-state" role="alert"><div><strong>Unable to load this section</strong><p>${this._e(message)}</p></div><button type="button" class="secondary" id="retry-route">Retry</button>${this._eocFrontendFailureView === this._viewKey() ? '<button type="button" class="secondary" id="reload-frontend">Reload panel</button>' : ""}</section>`; }
+  _routeError(message) {
+    const failure = this._eocFrontendFailure;
+    const asset = failure && failure.view === this._viewKey() && failure.message === message;
+    const title = asset ? failure.title || "Unable to load this frontend section" : "Unable to load this section";
+    const help = asset ? "Check your connection and retry. If the problem continues, reload the panel. Reloading can discard unsaved changes." : message;
+    return `<section class="route-error-state" role="alert">
+      <div><strong>${this._e(title)}</strong><p>${this._e(help)}</p></div>
+      <div class="actions">
+        <button type="button" class="secondary" id="retry-route">Retry</button>
+        ${asset ? `<button type="button" class="secondary" id="reload-frontend">Reload panel</button>` : ""}
+      </div>
+    </section>`;
+  }
   _empty(message) { return `<div class="empty">${this._e(message)}</div>`; }
   _label(value) { return value[0].toUpperCase() + value.slice(1); }
   _titleCase(value) { return String(value || "").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
-  _temporaryOwner(scopeId) {
-    const known = (this._data?.scopes || []).find((scope) => scope.scope_id === scopeId);
-    if (known) return known.display_name;
-    if (String(scopeId || "").startsWith("device:")) return "Assist device";
-    if (String(scopeId || "").startsWith("conversation:")) return "Current Assist conversation";
-    return "Current user";
-  }
-
   _formatDate(value, timeZoneName) {
     return formatManagementTimestamp(value, this._hass?.config?.time_zone, timeZoneName);
   }

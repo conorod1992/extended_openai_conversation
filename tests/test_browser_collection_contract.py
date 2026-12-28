@@ -1,5 +1,6 @@
 """Collection drift fails before browser execution without weakening certification."""
 
+import ast
 import json
 from pathlib import Path
 import re
@@ -141,6 +142,48 @@ def test_preflight_matches_actual_static_commands_and_runs_before_browser_tests(
     browser = next(
         index
         for index, step in enumerate(steps)
-        if step.get("name") == "Run shipped frontend browser smoke tests"
+        if step.get("name") == "Run frontend smoke tests on source and packaged assets"
     )
     assert install < preflight < browser
+
+
+def test_native_browser_specs_have_a_dedicated_harness():
+    """Fixture-only runs intentionally skip journeys needing a live HA server."""
+    root = Path(__file__).resolve().parents[1]
+    native = set()
+    for spec in (root / "tests_browser").glob("*.spec.mjs"):
+        text = spec.read_text(encoding="utf-8")
+        if "test.skip" in text and (
+            spec.name.startswith("real-ha-") or "REAL_HA_" in text
+        ):
+            native.add(spec.relative_to(root).as_posix())
+
+    # Parse real invocations. A mention in a comment or an inventory does
+    # not cause Playwright to run the spec with credentials.
+    invoked = set()
+    for directory in ("tests_real_ha", "tests_stress"):
+        for path in (root / directory).glob("test_*.py"):
+            source = path.read_text(encoding="utf-8")
+            if ".spec.mjs" not in source:
+                continue
+            tree = ast.parse(source)
+            constants = {
+                node.targets[0].id: node.value
+                for node in tree.body
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+            }
+            for call in ast.walk(tree):
+                if not isinstance(call, ast.Call) or ast.unparse(call.func) not in {
+                    "_run_playwright",
+                    "_run_runtime_browser",
+                    "asyncio.create_subprocess_exec",
+                }:
+                    continue
+                args = [*call.args, *(k.value for k in call.keywords if k.arg == "spec")]
+                for arg in args:
+                    if isinstance(arg, ast.Name):
+                        arg = constants.get(arg.id)
+                    if isinstance(arg, ast.Constant) and arg.value in native:
+                        invoked.add(arg.value)
+    assert native
+    assert native == invoked, f"No native browser invocation for {sorted(native - invoked)}"

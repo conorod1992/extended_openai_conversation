@@ -32,6 +32,7 @@ def test_substituted_sentence_capture_braces_remain_opaque():
         "{{ {'entity_id': 'light.kitchen'} }}",
     ],
 )
+@pytest.mark.usefixtures("hass")
 def test_dynamic_native_target_passes_static_rule_validation(target):
     actions = [{"action": "light.turn_on", "target": target}]
     assert rr._validate_script_sequence(actions) == actions

@@ -7,7 +7,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import uuid4
 
@@ -32,6 +32,7 @@ from .conversation_ids import (
     create_conversation_id,
 )
 from .exceptions import NestedConversationRejected
+from .memory_explanation import MemoryUse
 from .scope import ResolvedDataScope
 
 
@@ -257,6 +258,7 @@ class ActiveConversation:
     claim_token: str | None = None
     extra_system_prompt: str | None = None
     discard_history: bool = False
+    memory_use: MemoryUse | None = None
 
 
 @dataclass(slots=True)
@@ -326,6 +328,7 @@ class ConversationContinuity:
                 in_flight=False,
                 claim_token=None,
                 discard_history=True,
+                memory_use=None,
             )
             for key, active in self._sessions.items()
             if (
@@ -583,6 +586,7 @@ class ConversationContinuity:
                     active.conversation_id = conversation_id
                 active.history = []
                 active.extra_system_prompt = None
+                active.memory_use = None
                 self._memory_bundles.pop(f"continuity:{resolution.key}", None)
         return replace(
             resolution,
@@ -671,6 +675,7 @@ class ConversationContinuity:
         content: list[conversation.Content],
         *,
         extra_system_prompt: str | None = None,
+        memory_use: MemoryUse | None = None,
     ) -> None:
         """Record a successful turn only for the request that owns the claim."""
         if key is None or claim_token is None:
@@ -685,6 +690,7 @@ class ConversationContinuity:
             active.discard_history = False
             active.history = content.copy()
             active.extra_system_prompt = extra_system_prompt
+            active.memory_use = memory_use
             active.last_active = dt_util.utcnow()
             active.in_flight = False
             active.claim_token = None
@@ -778,6 +784,28 @@ class ConversationContinuity:
                 references.copy(), now, now, timeout_minutes
             )
             return references.copy()
+
+    async def async_latest_memory_use(
+        self, entry_id: str, scope_id: str, timeout_minutes: int
+    ) -> tuple[MemoryUse, datetime, str] | None:
+        """Read a live scope without extending, pruning or claiming a session."""
+        async with self._lock:
+            now = dt_util.utcnow()
+            timeout = timedelta(minutes=timeout_minutes)
+            return max(
+                (
+                    (use, active.last_active + timeout, f"continuity:{active.key}")
+                    for active in self._sessions.values()
+                    if (use := active.memory_use) is not None
+                    and use.scope_id == scope_id
+                    and use.entry_id == entry_id
+                    and not active.in_flight
+                    and active.key not in self._pending_ends
+                    and active.last_active + timeout > now
+                ),
+                key=lambda pair: pair[0].at,
+                default=None,
+            )
 
     async def async_list(self, timeout_minutes: int) -> list[dict[str, Any]]:
         """List compact non-transcript management data."""

@@ -132,6 +132,8 @@ def test_azure_unknown_annotation_shapes_do_not_certify_filtering():
 class _AssistantContent:
     """Small assistant-content stand-in for provider-stream tests."""
 
+    role = "assistant"
+
     def __init__(self, tool_calls) -> None:
         self.content = None
         self.tool_calls = tool_calls
@@ -199,9 +201,6 @@ def provider_loop_entity(monkeypatch):
             provider_tools=(),
         ),
     )
-    monkeypatch.setattr(
-        entity_module, "_convert_content_to_param", lambda *_args, reasoning_route=None: []
-    )
     monkeypatch.setattr(entity_module, "_format_tools", lambda _tools, _mode: [])
     monkeypatch.setattr(
         entity_module,
@@ -263,6 +262,8 @@ async def test_successful_request_usage_failure_appends_unresolved_results(
     args, kwargs = append_unresolved.call_args
     assert args[:3] == (chat_log, provider_loop_entity.entity_id, [call])
     assert isinstance(kwargs["error"], RuntimeError)
+    request = provider_loop_entity.entry.runtime_data.chat.completions.create
+    assert request.await_args.kwargs["messages"] == [{"role": "system", "content": "system"}]
 
 
 @pytest.mark.asyncio

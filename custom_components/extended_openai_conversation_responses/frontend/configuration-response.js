@@ -7,6 +7,7 @@ export function isConfigurationSnapshot(response, projection = "full", {baseline
       || typeof response.revision !== "string" || !response.revision.trim()
       || (response.options != null && !record(response.options))) return false;
   const keys = Object.keys(response.config);
+  if (Object.hasOwn(response.config, "read_only") && typeof response.config.read_only !== "boolean") return false;
   const retention = key => ["usage_request_retention_days", "usage_run_retention_days"].includes(key);
   if (projection === "retention") {
     // The backend deliberately projects raw damaged windows for repair.

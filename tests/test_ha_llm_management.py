@@ -115,8 +115,7 @@ async def test_adding_second_ha_tool_only_updates_checked_references(hass, monke
     } == (await command(hass, "ha_catalog"))["saved"]
 
 
-async def test_satellite_timer_can_be_discovered_and_added(hass, monkeypatch):
-    from homeassistant.components import llm as llm_component
+async def test_satellite_timer_can_be_discovered_and_added(hass, monkeypatch, llm_component):
     from homeassistant.components.intent import llm as intent_tools, timers
     from homeassistant.helpers import entity_registry, intent
 
@@ -195,3 +194,57 @@ def test_existing_full_backup_validation_keeps_unavailable_references():
     document["agent"]["config"]["function_groups"] = []
     prepared = inspect_backup(document, "destination")
     assert configured_function_tools_from_data(prepared.config) == [saved]
+
+
+async def test_catalogue_distinguishes_empty_disabled_and_broken_sources(
+    hass, monkeypatch
+):
+    """Report observable causes without returning private configuration or errors."""
+    setup_agent(hass, monkeypatch)
+    hass.config_entries.async_entries.return_value = [
+        SimpleNamespace(disabled_by="user", title="PRIVATE-SERVER"),
+        SimpleNamespace(disabled_by=None),
+    ]
+    catalogue = await command(hass, "ha_catalog")
+    assert catalogue["discovery"]["registered_apis"] == 0
+    assert catalogue["discovery"]["disabled_mcp"] == 1
+    assert "PRIVATE-SERVER" not in str(catalogue)
+    hass.config_entries.async_entries.assert_called_with("mcp")
+    with pytest.raises(HomeAssistantError, match="at least one"):
+        await command(hass, "ha_add", tools=[])
+
+    no_name, broken, first, second = Echo(), Echo(), Echo(), Echo()
+    no_name.name = None
+    broken.name = "malformed"
+    broken.description = {"key": "PRIVATE-SCHEMA"}
+    register(hass, TestAPI(hass, "examples", tools=[no_name, broken, first, second]))
+    register(hass, TestAPI(hass, "missing")).fail = True
+    register(hass, TestAPI(hass, "usable"))
+    mixed = await command(hass, "ha_catalog")
+    assert mixed["discovery"] == {
+        "registered_apis": 3,
+        "disabled_mcp": 1,
+        "ambiguous_tools": 2,
+        "invalid_tools": 2,
+        "denied_sources": 0,
+        "read_only": False,
+        "withheld_commands": 0,
+    }
+    assert mixed["unavailable_sources"] == ["missing"]
+    assert [t["reference"]["api_id"] for t in mixed["tools"]] == ["usable"]
+    assert "PRIVATE-SCHEMA" not in str(mixed)
+
+
+async def test_unrecognized_platform_list_keeps_independent_apis_usable(
+    hass, monkeypatch, llm_component,
+):
+    setup_agent(hass, monkeypatch)
+    register(hass, llm_component.AssistAPI(hass))
+    hass.data[llm_component.DATA_PLATFORMS] = SimpleNamespace(
+        async_get_platforms=AsyncMock(return_value=None)
+    )
+    register(hass, TestAPI(hass, "healthy"))
+    mixed = await command(hass, "ha_catalog")
+    assert mixed["unavailable_sources"] == ["assist"]
+    assert mixed["discovery"]["denied_sources"] == 0
+    assert [t["reference"]["api_id"] for t in mixed["tools"]] == ["healthy"]

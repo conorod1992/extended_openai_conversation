@@ -145,13 +145,25 @@ async def test_failed_response_removes_only_its_reasoning_and_keeps_calls(hass):
             ),
         ]
     )
+    # Exercise producer-owned cleanup synchronously. A queued Core consumer may
+    # append items after the producer exits. The public wire test checks that
+    # path after the conversation loop (which owns final cleanup) has settled.
+    deltas = []
     with pytest.raises(HomeAssistantError, match="terminal"):
-        _ = [
-            content
-            async for content in log.async_add_delta_content_stream(
-                "agent", _stream_entity()._transform_responses_stream(log, stream)
-            )
-        ]
+        async for delta in _stream_entity()._transform_responses_stream(log, stream):
+            deltas.append(delta)
+            if "native" in delta or "tool_calls" in delta:
+                log.content.append(
+                    conversation.AssistantContent(
+                        agent_id="agent",
+                        native=delta.get("native"),
+                        tool_calls=delta.get("tool_calls"),
+                    )
+                )
+    assert [item["native"].id for item in deltas if "native" in item] == ["new"]
+    assert [call.id for item in deltas for call in item.get("tool_calls", [])] == [
+        "call"
+    ]
     assert all(actual is old for actual, old in zip(log.content, existing))
     assert len(log.content) == len(existing) + 1
     assert log.content[-1].tool_calls[0].id == "call"

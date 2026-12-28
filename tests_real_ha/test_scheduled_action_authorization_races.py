@@ -575,12 +575,12 @@ async def test_due_automation_rechecks_admin_before_submitting_write(
         {"automation_config": "alias: Test automation\ntrigger: []\naction: []"},
         GROUP_ID_ADMIN,
     )
-    validate = native.automation.config._async_validate_config_item
+    validate = native.automation.config.async_validate_config_item
 
     revoked = asyncio.Event()
 
-    async def revoke_after_validation(*args):
-        result = await validate(*args)
+    async def revoke_after_validation(*args, **kwargs):
+        result = await validate(*args, **kwargs)
         if revoke == "admin":
             await hass.auth.async_update_user(caller, group_ids=[GROUP_ID_USER])
         elif revoke == "guest":
@@ -592,7 +592,7 @@ async def test_due_automation_rechecks_admin_before_submitting_write(
 
     append = Mock(side_effect=AssertionError("Automation write was submitted"))
     monkeypatch.setattr(
-        native.automation.config, "_async_validate_config_item", revoke_after_validation
+        native.automation.config, "async_validate_config_item", revoke_after_validation
     )
     monkeypatch.setattr(native, "_append_automation_atomic", append)
 

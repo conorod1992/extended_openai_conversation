@@ -176,9 +176,9 @@ def _config(state: dict[str, Any]) -> dict[str, Any]:
     if state["voice_scope_policy"] == "default_user":
         config["voice_default_user_id"] = "coverage-owner"
     if state["speech_behavior"] == "plain":
-        config.update(speech_strip_markdown=False, speech_strip_urls=False)
+        config.update(speech_strip_markdown=False, speech_strip_urls=False, speech_skip_struck=False)
     elif state["speech_behavior"] == "strip":
-        config.update(speech_strip_markdown=True, speech_strip_urls=True)
+        config.update(speech_strip_markdown=True, speech_strip_urls=True, speech_skip_struck=True)
     elif state["speech_behavior"] == "regex":
         config["speech_regex_replacements"] = [
             {"pattern": "alpha", "replacement": "beta"}

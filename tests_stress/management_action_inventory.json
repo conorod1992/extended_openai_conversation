@@ -200,25 +200,30 @@
       "actions": [
         "bench_models",
         "bench_trial",
+        "support_preview",
         "test_agent"
       ],
       "evidence": [
         "tests/test_model_bench.py",
+        "tests/test_support_report.py",
         "tests_real_ha/test_management_backend_acceptance.py"
       ],
       "semantic_classes": {
         "bench_models": "read_only",
         "bench_trial": "validation_or_preview",
+        "support_preview": "read_only",
         "test_agent": "validation_or_preview"
       },
       "authorization_classes": {
         "bench_models": "admin_only",
         "bench_trial": "admin_only",
+        "support_preview": "admin_only",
         "test_agent": "admin_only"
       },
       "behavioral_evidence": {
         "bench_models": "tests/test_model_bench.py::test_bench_synthetic_request",
         "bench_trial": "tests/test_model_bench.py::test_bench_real_sdk_wire",
+        "support_preview": "tests_real_ha/test_management_backend_acceptance.py::test_support_preview_requires_admin_and_explicit_capture_opt_in",
         "test_agent": "tests/test_management_ui.py::test_backup_preview_and_diagnostics_success_routes"
       },
       "durability_evidence": {}
@@ -417,6 +422,7 @@
         "add",
         "clear",
         "delete",
+        "explain",
         "list",
         "reassign_legacy",
         "search",
@@ -429,12 +435,14 @@
       ],
       "evidence": [
         "tests_stress/test_memory_knowledge_scale.py",
+        "tests_real_ha/test_memory_explanation.py",
         "tests_browser/real-ha-backend.spec.mjs"
       ],
       "semantic_classes": {
         "add": "durable_mutation",
         "clear": "destructive_mutation",
         "delete": "destructive_mutation",
+        "explain": "read_only",
         "list": "read_only",
         "reassign_legacy": "durable_mutation",
         "search": "read_only",
@@ -449,6 +457,7 @@
         "add": "authenticated_user_scoped",
         "clear": "authenticated_user_scoped",
         "delete": "authenticated_user_scoped",
+        "explain": "authenticated_user_scoped",
         "list": "authenticated_user_scoped",
         "reassign_legacy": "admin_only",
         "search": "authenticated_user_scoped",
@@ -463,6 +472,7 @@
         "add": "tests_real_ha/test_management_backend_acceptance.py::test_manual_shared_memory_creation_uses_selected_owner_when_sharing_is_off",
         "clear": "tests/test_memory_ui_and_modes.py::test_ui_backend_broad_clear_requires_confirmation",
         "delete": "tests_real_ha/test_acceptance_seams.py::test_memory_edit_and_delete_survive_real_reload",
+        "explain": "tests_real_ha/test_memory_explanation.py::test_registered_websocket_explains_only_a_current_item",
         "list": "tests_real_ha/test_user_ownership_privacy.py::test_management_websocket_lists_only_the_authenticated_users_personal_data",
         "reassign_legacy": "tests/test_management_ui.py::test_conversation_memory_and_knowledge_dispatch",
         "search": "tests/test_management_browser.py::test_search_routes_trimmed_query_with_bounded_paging",

@@ -1,20 +1,25 @@
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
+import {frontendAsset, frontendDependency, shipped} from "./fixture-assets.mjs";
 
-const frontend = "/custom_components/extended_openai_conversation_responses/frontend/";
+const guidance = frontendAsset("management-configuration-feature.js");
+const guest = frontendAsset("management-guest-feature.js");
+const guidanceLoaded = page => page.evaluate(path => performance.getEntriesByType("resource")
+  .some(entry => new URL(entry.name).pathname === path), guidance);
 
 test("Home Assistant route paints its intro while configuration assets are still pending", async ({page}) => {
   const errors = trackPageErrors(page);
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   let requested = false;
-  await page.route("**/agent-config-editor.js", async route => {
+  await page.route(frontendAsset("agent-config-editor.js"), async route => {
     requested = true;
     await gate;
     await route.continue();
   });
 
-  await page.goto(fixtureUrl("capabilities/home-assistant"));
+  // Firefox can hold the load event until we release the deliberately stalled asset.
+  await page.goto(fixtureUrl("capabilities/home-assistant"), {waitUntil:"commit"});
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => requested).toBe(true);
   await expect(panel.getByRole("heading", {name:"Home Assistant & local handling", exact:true})).toBeVisible();
@@ -22,6 +27,7 @@ test("Home Assistant route paints its intro while configuration assets are still
   await expect(panel.getByRole("button", {name:"Configure exposed entity context"})).toHaveCount(0);
 
   release();
+  await page.waitForLoadState("load");
   await expect(panel.getByRole("button", {name:"Configure exposed entity context"})).toBeVisible();
   await expect(panel.locator("main .loading")).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => {
@@ -37,23 +43,21 @@ test("Assistant becomes usable while supplemental configuration guidance is pend
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   let requested = false;
-  await page.route("**/management-configuration-feature.js", async route => {
+  await page.route(guidance, async route => {
     requested = true;
     await gate;
     await route.continue();
   });
 
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/basics"), {waitUntil:"commit"});
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => requested).toBe(true);
   await expect(panel.locator('[data-config="__title"]')).toBeVisible();
   await expect(panel.locator("main .loading")).toHaveCount(0);
 
   release();
-  await expect.poll(() => page.evaluate(() =>
-    performance.getEntriesByType("resource")
-      .some(entry => entry.name.endsWith("/management-configuration-feature.js"))
-  )).toBe(true);
+  await page.waitForLoadState("load");
+  await expect.poll(() => guidanceLoaded(page)).toBe(true);
   await expectHarnessClean(page, errors);
 });
 
@@ -85,23 +89,21 @@ test("Memory Settings becomes usable while configuration guidance is pending", a
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   let requested = false;
-  await page.route("**/management-configuration-feature.js", async route => {
+  await page.route(guidance, async route => {
     requested = true;
     await gate;
     await route.continue();
   });
 
-  await page.goto(fixtureUrl("data-memory/memory-settings"));
+  await page.goto(fixtureUrl("data-memory/memory-settings"), {waitUntil:"commit"});
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => requested).toBe(true);
   await expect(panel.locator('[data-memory-config="memory_mode"]')).toBeVisible();
   await expect(panel.locator("main .loading")).toHaveCount(0);
 
   release();
-  await expect.poll(() => page.evaluate(() =>
-    performance.getEntriesByType("resource")
-      .some(entry => entry.name.endsWith("/management-configuration-feature.js"))
-  )).toBe(true);
+  await page.waitForLoadState("load");
+  await expect.poll(() => guidanceLoaded(page)).toBe(true);
   await expectHarnessClean(page, errors);
 });
 
@@ -148,15 +150,16 @@ const lazyJourneys = [
 
 for (const route of ["overview", "guide"]) {
   for (const bundled of [false, true]) {
-    test(`cold ${route} keeps features unloaded and first visits cache them (${bundled ? "bundle" : "source"})`, async ({page}) => {
+    test(`cold ${route} keeps features unloaded and first visits cache them (${bundled ? "bundle" : "source"})`, async ({page, browserName}) => {
       const errors = trackPageErrors(page);
       const assets = [];
       page.on("request", request => assets.push(new URL(request.url()).pathname.split("/").pop()));
-      await page.coverage.startJSCoverage();
+      // All engines expose requests. Only Chromium can also report script evaluation.
+      if (browserName === "chromium") await page.coverage.startJSCoverage();
       await page.goto(fixtureUrl(route, bundled ? "&bundle=1" : ""));
       const panel = page.locator("extended-openai-management-panel");
       await expect(panel.locator(route === "guide" ? ".guide-search" : ".dashboard-grid")).toBeVisible();
-      const coldCoverage = await page.coverage.stopJSCoverage();
+      const coldCoverage = browserName === "chromium" ? await page.coverage.stopJSCoverage() : null;
       const absent = [
         "agent-config-editor", "agent-config-tools", "agent-config-model-presentation", "management-configuration-feature",
         "management-configuration-guidance", "management-configuration-clarity", "management-guest-feature",
@@ -166,7 +169,7 @@ for (const route of ["overview", "guide"]) {
       for (const name of absent) {
         const matches = file => file === `${name}.js` || file.startsWith(`${name}-`);
         expect(assets.filter(matches), `${name} requested on ${route}`).toEqual([]);
-        expect(coldCoverage.filter(entry => matches(entry.url.split("/").pop())), `${name} evaluated on ${route}`).toEqual([]);
+        if (coldCoverage) expect(coldCoverage.filter(entry => matches(entry.url.split("/").pop())), `${name} evaluated on ${route}`).toEqual([]);
       }
       for (const [destination, section, asset, control] of lazyJourneys) {
         await panel.evaluate((host, [p, s]) => host._navigate(p, s), [destination, section]);
@@ -195,7 +198,7 @@ for (const [destination, section, asset, control, backend] of [
     let release;
     const gate = new Promise(resolve => { release = resolve; });
     let requested = false;
-    await page.route(`**/${asset}.js`, async route => { requested = true; await gate; await route.continue(); });
+    await page.route(frontendAsset(asset + ".js"), async route => { requested = true; await gate; await route.continue(); });
     await page.goto(fixtureUrl("guide"));
     const panel = page.locator("extended-openai-management-panel");
     await expect(panel.locator(".guide-search")).toBeVisible();
@@ -231,36 +234,78 @@ for (const bundled of [false, true]) {
   });
 }
 
+async function prepareReload(page, routeName) {
+  const section = "/extended-openai/" + routeName;
+  await page.route("**" + section, route => route.fulfill({
+    path:"tests_browser/fixture.html", contentType:"text/html",
+  }));
+  // HA routes omit the fixture's query parameters. Reload the SAME build,
+  // even when moving directly to the panel URL after a failed download.
+  if (shipped) await page.addInitScript(path => {
+    if (location.pathname === path) history.replaceState(null, "", path + "?bundle=1");
+  }, section);
+}
+
 test("a cold lazy import failure reaches the section error and a fresh load recovers", async ({page}) => {
-  await page.route("**/management-guest-feature.js", route => route.abort());
+  await page.route(guest, route => route.abort());
   await page.goto(fixtureUrl("capabilities/guest-mode"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator("main [role=alert]")).toContainText("Unable to load this frontend section");
   expect(await page.evaluate(() => browserHarness.rejections)).toEqual([]);
-  await page.unroute("**/management-guest-feature.js");
-  await page.route("**/extended-openai/capabilities/guest-mode", route => route.fulfill({
-    path:"tests_browser/fixture.html", contentType:"text/html",
-  }));
+  await page.unroute(guest);
+  await prepareReload(page,"capabilities/guest-mode");
   await panel.locator("#reload-frontend").click();
   await expect(panel.locator("#guest-now")).toBeVisible();
+  expect(await page.evaluate(path => performance.getEntriesByType("resource")
+    .some(entry => new URL(entry.name).pathname === path), guest)).toBe(true);
 });
 
-for (const [routeName, asset, control] of [
-  ["assistant/basics", "agent-config-editor", '[data-config="__title"]'],
-  ["capabilities/functions", "agent-config-tools", ".tools-surface"],
-  ["capabilities/request-rules", "request-rules-ui", "#rule-search"],
+test("canceling a panel reload after an asset failure preserves the assistant draft", async ({page}) => {
+  await page.setViewportSize({width:320,height:568});
+  await page.route(guest, route => route.abort());
+  await page.goto(fixtureUrl("assistant/basics"));
+  const panel = page.locator("extended-openai-management-panel");
+  const title = panel.locator('[data-config="__title"]');
+  await title.fill("Kept after failure");
+  await panel.evaluate(host => host._navigate("capabilities", "guest-mode"));
+  const reload = panel.getByRole("button",{name:"Reload panel"});
+  await expect(reload).toBeVisible();
+  await expect(panel.locator("main [role=alert]")).toContainText("unsaved changes");
+  await reload.press("Enter");
+  await expect(panel.locator("#confirm-dialog")).toContainText("Discard unsaved changes?");
+  await panel.locator("#confirm-cancel").press("Enter");
+  await expect(reload).toBeVisible();
+  await panel.evaluate(host => host._navigate("assistant", "basics"));
+  await expect(title).toHaveValue("Kept after failure");
+  expect(await page.evaluate(() => browserHarness.calls.filter(c=>c.action==="save"))).toEqual([]);
+});
+
+for (const [routeName, asset, control, dependency] of [
+  ["assistant/basics", "agent-config-editor", '[data-config="__title"]', "agent-config-editor-base"],
+  ["capabilities/functions", "agent-config-tools", ".tools-surface", "agent-config-tools-base"],
+  ["capabilities/request-rules", "request-rules-ui", "#rule-search", "request-rules-ui-core"],
 ]) {
-  test(`${asset}: failed feature load remains unavailable and a fresh page recovers`, async ({page}) => {
-    await page.route(`**/${asset}.js`, route => route.abort());
-    await page.goto(fixtureUrl(routeName));
-    const panel = page.locator("extended-openai-management-panel");
-    await expect(panel.locator("main [role=alert]")).toContainText("Unable to load this frontend section");
-    await expect(panel.locator(control)).toHaveCount(0);
-    expect(await page.evaluate(() => browserHarness.rejections)).toEqual([]);
-    await page.unroute(`**/${asset}.js`);
-    await page.goto(fixtureUrl(routeName));
-    await expect(panel.locator(control)).toBeVisible();
-  });
+  for (const child of [false, true]) {
+    const resource = child ? frontendDependency(asset + ".js", dependency) : frontendAsset(asset + ".js");
+    test((child ? dependency : asset) + ": failed feature load remains unavailable and a fresh page recovers", async ({page}) => {
+      await page.route(resource, route => child ? route.fulfill({status:503,body:"Unavailable"}) : route.abort());
+      await page.goto(fixtureUrl(routeName));
+      const panel = page.locator("extended-openai-management-panel");
+      await expect(panel.locator("main [role=alert]")).toContainText("Unable to load this frontend section");
+      await expect(panel.locator("main [role=alert]")).not.toContainText(resource);
+      await expect(panel.locator("main [role=alert]")).not.toContainText("Home Assistant selection controls");
+      await expect(panel.locator(control)).toHaveCount(0);
+      expect(await page.evaluate(() => browserHarness.rejections)).toEqual([]);
+      await page.unroute(resource);
+      await prepareReload(page,routeName);
+      await panel.getByRole("button",{name:"Reload panel"}).press("Enter");
+      await expect(panel.locator(control)).toBeVisible();
+      expect(await page.evaluate(path => performance.getEntriesByType("resource")
+        .some(entry => new URL(entry.name).pathname === path),resource)).toBe(true);
+      await expect(panel.locator("main [role=alert]")).toHaveCount(0);
+      expect(await page.evaluate(() => browserHarness.rejections)).toEqual([]);
+    });
+  }
 }
 
 test("agent changes and reconnects during a shared lazy import keep the newest data", async ({page}) => {
@@ -268,7 +313,7 @@ test("agent changes and reconnects during a shared lazy import keep the newest d
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   let requests = 0;
-  await page.route("**/management-guest-feature.js", async route => { requests++; await gate; await route.continue(); });
+  await page.route(guest, async route => { requests++; await gate; await route.continue(); });
   await page.goto(fixtureUrl("guide"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".guide-search")).toBeVisible();
@@ -406,26 +451,27 @@ test("Settings Search metadata loads only on first search interaction", async ({
   await expect(panel.locator(".dashboard-grid")).toBeVisible();
   await expect(panel.locator("#settings-search")).toBeVisible();
 
-  const matches = (name) => assets.filter(file => file === `${name}.js` || file.startsWith(`${name}-`));
-  expect(matches("management-navigation-search")).toEqual([]);
-  expect(matches("management-setting-metadata")).toEqual([]);
-  expect(matches("management-settings-index")).toEqual([]);
-
+  // Vite includes the index in the navigation search module. The standalone
+  // index must remain deferred in source, and its content must work in both.
+  const chunks = ["management-navigation-search", "management-setting-metadata"];
+  if (!shipped) chunks.push("management-settings-index");
+  const requests = () => assets.filter(file => chunks.some(name => file === name + ".js" || file.startsWith(name + "-")));
+  expect(requests()).toEqual([]);
   await panel.locator("#settings-search").focus();
-  await expect.poll(() => matches("management-navigation-search").length).toBeGreaterThan(0);
-  await expect.poll(() => matches("management-setting-metadata").length).toBeGreaterThan(0);
-  await expect.poll(() => matches("management-settings-index").length).toBeGreaterThan(0);
-  const firstSearchAssets = [...matches("management-navigation-search"), ...matches("management-setting-metadata"), ...matches("management-settings-index")];
-
+  for (const name of chunks) {
+    await expect.poll(() => requests().filter(file => file === name + ".js" || file.startsWith(name + "-")).length).toBe(1);
+  }
+  const firstSearchAssets = requests();
   await panel.locator("#settings-search").fill("assistant name");
-  await expect(panel.locator(".settings-result").first()).toBeVisible();
+  await expect(panel.locator(".settings-result").first()).toContainText("Assistant name");
+  const indexed = await page.evaluate(async path => {
+    const {SETTINGS_SEARCH_PROJECTION} = await import(path);
+    return SETTINGS_SEARCH_PROJECTION.map(row => row.item.configKey);
+  }, frontendAsset("management-navigation-search.js"));
+  expect(indexed).toContain("__title");
   await panel.evaluate(host => host._navigate("guide"));
   await panel.locator("#settings-search").focus();
-  expect([
-    ...matches("management-navigation-search"),
-    ...matches("management-setting-metadata"),
-    ...matches("management-settings-index"),
-  ]).toEqual(firstSearchAssets);
+  expect(requests()).toEqual(firstSearchAssets);
   await expectHarnessClean(page, errors);
 });
 
@@ -457,7 +503,7 @@ test("search into a cold configuration route retains focus until its assets arri
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   let requested = false;
-  await page.route("**/management-configuration-feature.js", async route => { requested = true; await gate; await route.continue(); });
+  await page.route(guidance, async route => { requested = true; await gate; await route.continue(); });
   await page.goto(fixtureUrl("guide"));
   const panel = page.locator("extended-openai-management-panel");
   await panel.locator("#settings-search").pressSequentially("assistant name");
@@ -481,7 +527,7 @@ test("visiting lazy routes keeps the panel prototype fixed and feature imports l
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".guide-search")).toBeVisible();
   for (const name of ["quiet-hours-ui.js", "management-function-repair.js", "agent-config-tools.js", "usage-chart.js", "debug-panel.js", "management-provider-credentials.js"]) {
-    expect(assets.some((url) => url.endsWith(`/${name}`)), name).toBe(false);
+    expect(assets.some((url) => new URL(url).pathname === frontendAsset(name)), name).toBe(false);
   }
   const unchanged = await page.evaluate(async () => {
     const {panel} = window.browserHarness;
@@ -555,8 +601,7 @@ test("Usage request details bind once after repeated explicit binding", async ({
   await page.goto(fixtureUrl("usage-maintenance/usage"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator("#usage-window")).toBeVisible();
-  await page.evaluate(async (base) => {
-    const {getRouteFeature} = await import(`${base}management-route.js`);
+  await page.evaluate(async (usagePath) => {
     const {panel,hass} = window.browserHarness;
     const original = hass.callWS.bind(hass);
     window.lazyUsageCalls = [];
@@ -566,9 +611,12 @@ test("Usage request details bind once after repeated explicit binding", async ({
       {run_id:"run-two",successful:true,request_count:1},
     ]}};
     panel._render(); panel._render();
-    const usage = getRouteFeature("usage-maintenance/usage");
+    const usage = usagePath
+      ? await import(usagePath)
+      : (await import("/custom_components/extended_openai_conversation_responses/frontend/management-route.js"))
+        .getRouteFeature("usage-maintenance/usage");
     usage.bindUsageDiagnostics(panel); usage.bindUsageDiagnostics(panel);
-  }, frontend);
+  }, shipped ? frontendAsset("usage-chart.js") : null);
   await expect(panel.locator('[data-usage-run-id="run-one"]')).toHaveCount(1);
   await expect(panel.locator('[data-usage-recent-run-id="run-one"]')).toHaveCount(1);
   await panel.locator(".usage-run-details").click();
@@ -636,13 +684,15 @@ test("configuration conflicts refresh the baseline and require review before a s
   });
   const save = panel.locator("#save-config");
   await save.click();
-  await expect(panel.locator("#toast")).toContainText("load the latest settings for review");
+  await expect(panel.locator("#toast")).toContainText("Refresh settings to review the latest values");
+  await expect(save).toHaveAccessibleName("Refresh settings");
   await expect(title).toHaveValue("My title");
   expect(await page.evaluate(() => conflictReads.writes.length)).toBe(1);
   await save.click();
   await expect(panel.locator("#toast")).toContainText("Configuration refreshed");
   await expect(title).toHaveValue("My title");
   expect(await page.evaluate(() => conflictReads.writes.length)).toBe(1);
+  await expect(save).toHaveAccessibleName("Save changes");
   await save.click();
   await expect(panel.getByRole("heading", {name:"Save over newer settings?"})).toBeVisible();
   await panel.getByRole("button", {name:"Save my changes"}).click();
@@ -689,6 +739,7 @@ test("authoritative catalogue retirement hides protected settings and preserves 
   await expect(panel.getByRole("textbox", {name:/Unsaved values for/})).toHaveValue(/Unsaved original assistant/);
   await expect(panel.locator("#save-config")).toHaveCount(0);
   await panel.locator("#agent").selectOption("other-available-agent");
+  await expect(panel.getByRole("button", {name:"Choose assistant"})).not.toHaveClass(/danger/);
   await panel.getByRole("button", {name:"Choose assistant"}).click();
   await expect(title).not.toHaveValue("Unsaved original assistant");
   expect(await page.evaluate(() => membership.dispatches)).toBe(0);

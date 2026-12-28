@@ -1,0 +1,52 @@
+spec:
+  name: next_daily_forecast
+  description: >-
+    Get the first daily forecast from the configured weather provider.
+    Quote the returned date and unit. A preview contains no forecast.
+  parameters:
+    type: object
+    additionalProperties: false
+    properties: {}
+function:
+  type: script
+  sequence:
+    - variables:
+        preview_only: true
+        selected: weather.home
+    - variables:
+        _function_result:
+          status: preview
+          action: weather.get_forecasts
+          target: "{{ selected }}"
+          forecast_type: daily
+          unverified: Access, daily forecast support, temperature and unit
+    - if: "{{ preview_only is sameas false }}"
+      then:
+        - action: weather.get_forecasts
+          target:
+            entity_id: "{{ selected }}"
+          data:
+            type: daily
+          response_variable: reply
+        - variables:
+            _function_result: >-
+              {% set unit = state_attr(selected, 'temperature_unit') %}
+              {% set rows = reply[selected].get('forecast') if reply is mapping
+                 and reply.get(selected) is mapping else none %}
+              {% set row = rows[0] if rows is sequence and rows is not string
+                 and rows is not mapping and rows | count and rows[0] is mapping else {} %}
+              {% set time = row.get('datetime') %}
+              {% set when = as_datetime(time, none) if time is string else none %}
+              {% set high = row.get('temperature') %}
+              {% set low = row.get('templow') %}
+              {% if when is none or (time != when.date().isoformat()
+                   and ('T' not in time or when.tzinfo is none))
+                   or high is not number or high is boolean or not is_number(high) %}
+                {{ {'status': 'unavailable'} }}
+              {% elif unit not in ['°C', '°F', 'K'] %}
+                {{ {'status': 'missing_unit'} }}
+              {% elif low is number and low is not boolean and is_number(low) and low <= high %}
+                {{ {'status': 'ok', 'datetime': time, 'high': high, 'low': low, 'unit': unit | trim} }}
+              {% else %}
+                {{ {'status': 'partial', 'datetime': time, 'temperature': high, 'unit': unit | trim} }}
+              {% endif %}

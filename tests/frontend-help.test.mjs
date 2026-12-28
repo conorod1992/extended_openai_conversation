@@ -67,5 +67,12 @@ const editorBaseSource = await readFile(
 );
 assert.doesNotMatch(editorBaseSource, /helpSearchTerms/);
 
-const viteSource = await readFile(new URL("../frontend/vite.config.ts", import.meta.url), "utf8");
-assert.match(viteSource, /"agent-config-help\.js"/);
+const root = "../custom_components/extended_openai_conversation_responses/frontend/";
+const manifest = JSON.parse(await readFile(new URL(root + "dist/manifest.json", import.meta.url), "utf8"));
+const helpContent = root + "agent-config-help-content.js";
+assert.equal(manifest[helpContent].isDynamicEntry, true);
+const startup = new Set([root + "management-panel.js"]);
+for (const key of startup) {
+  for (const dep of manifest[key].imports || []) startup.add(dep);
+}
+assert.ok(!startup.has(helpContent), "Help text must load only on demand");

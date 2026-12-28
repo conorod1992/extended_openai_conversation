@@ -14,25 +14,32 @@ import sqlite3
 import pytest
 
 from tests_real_ha.process_harness import run_python_child
+from tests_real_ha.recorder_queries import (
+    GARAGE as _GARAGE,
+    commit_recorder as _commit,
+    read_history as _read,
+)
 
 _DOMAIN = "extended_openai_conversation_responses"
 _PHASE = "EOAI_RECORDER_PAUSE_RESTART_PHASE"
 _REPORT = "recorder-pause-restart.json"
+_PHASE_TIMEOUT = 90
 
 
+# Keep each real HA process bounded by its own timeout. An earlier pytest
+# interruption bypasses the child harness's timeout and diagnostic collection.
+@pytest.mark.timeout(2 * _PHASE_TIMEOUT + 10)
 def test_recorder_pause_and_rejected_attempts_across_process_restart(tmp_path):
     source = Path(__file__).resolve().parents[1] / "custom_components" / _DOMAIN
     shutil.copytree(source, tmp_path / "custom_components" / _DOMAIN)
     for phase in ("record", "restart"):
         result = run_python_child(
-            __file__, cwd=tmp_path, extra_env={_PHASE: phase}, timeout=90
+            __file__, cwd=tmp_path, extra_env={_PHASE: phase}, timeout=_PHASE_TIMEOUT
         )
         assert result.returncode == 0, f"{phase}\n{result.stdout}\n{result.stderr}"
 
 
 async def _read_windows(hass, windows):
-    from tests_real_ha.test_targeted_history_and_prompt import _read
-
     results = {}
     for key, values in windows.items():
         start, end = map(datetime.fromisoformat, values)
@@ -89,7 +96,6 @@ async def _record(hass, instance):
     from homeassistant.core import Context
     from homeassistant.exceptions import Unauthorized
     from homeassistant.util import dt as dt_util
-    from tests_real_ha.test_targeted_history_and_prompt import _GARAGE, _commit
 
     hass.states.async_set(_GARAGE, "off")
     await _commit(hass, instance)
@@ -154,7 +160,6 @@ async def _child_main():
         async_expose_entity,
     )
     from homeassistant.core import HomeAssistant
-    from tests_real_ha.test_targeted_history_and_prompt import _GARAGE, _commit
 
     config_dir = Path.cwd()
     report_file = config_dir / _REPORT

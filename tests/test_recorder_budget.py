@@ -9,14 +9,17 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, event, insert, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from custom_components.extended_openai_conversation_responses import (
     recorder_budget as budget,
+    statistics_report as report,
 )
 from custom_components.extended_openai_conversation_responses.functions.native import (
     NativeFunction,
 )
+from homeassistant.components import recorder
 from homeassistant.components.recorder import history, statistics
 from homeassistant.components.recorder.db_schema import (
     StateAttributes,
@@ -439,8 +442,10 @@ async def test_native_year_statistics_keeps_ha_aggregation(
 def test_coarse_statistics_preserve_weighted_units_and_calendar_boundaries(
     database, period
 ):
-    from sqlalchemy import update
     from zoneinfo import ZoneInfo
+
+    from sqlalchemy import update
+
     from homeassistant.util import dt as dt_util
 
     engine, hass = database
@@ -563,3 +568,204 @@ def test_sqlite_binary_values_share_the_byte_limit_across_connection_and_session
         assert list(connection.execute(query).scalars()) == [b"\x00ab", "€"]
         with pytest.raises(HomeAssistantError, match="byte safety budget"):
             guarded.execute(select(literal(b"\xff"))).first()
+
+
+@pytest.mark.parametrize(
+    ("period", "table", "minutes"),
+    [("5minute", StatisticsShortTerm, 5), ("hour", Statistics, 60)],
+)
+def test_subday_measurement_range_selects_by_bucket_start(
+    database, monkeypatch, period, table, minutes
+):
+    """The end is exclusive even at a microsecond boundary, with no calendar rounding."""
+    engine, hass = database
+    monkeypatch.setattr(recorder, "get_instance", statistics.get_instance)
+    step = timedelta(minutes=minutes)
+    micro = timedelta(microseconds=1)
+    with engine.begin() as connection:
+        connection.execute(
+            insert(table),
+            [
+                dict(
+                    id=i + 1,
+                    metadata_id=1,
+                    start_ts=(START + i * step).timestamp(),
+                    mean=i,
+                    min=i,
+                    max=i,
+                    mean_weight=minutes * 60,
+                )
+                for i in range(4)
+            ],
+        )
+
+    def read(start, end):
+        request = report.statistics_request(
+            dict(start_time=start, end_time=end, period=period, types=["mean"]),
+            measurements=True,
+        )
+        assert request.recorder_end == end
+        result = report.bounded_measurements(hass, {ENTITY}, request)
+        return (
+            datetime.fromisoformat(result["window"]["start"]),
+            datetime.fromisoformat(result["window"]["end_exclusive"]),
+            [row["mean"] for row in result["series"][ENTITY]["rows"]],
+        )
+
+    assert read(START, START + step) == (START, START + step, [0])
+    assert read(START, START + step + micro) == (START, START + 2 * step, [0, 1])
+    assert read(START + micro, START + 2 * step) == (
+        START + step,
+        START + 2 * step,
+        [1],
+    )
+    assert read(START + micro, START + step - micro) == (START + step, START + step, [])
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"units": {"temperature": "furlongs"}}, "unit classes"),
+        ({"units": {"temperature": None}}, "unit classes"),
+        ({"units": {"unknown": "°F"}}, "unit classes"),
+        ({"units": {"energy": ["Wh"]}}, "unit classes"),
+        ({"units": {1: "Wh"}}, "unit classes"),
+        ({"units": ["°F"]}, "unit classes"),
+        ({"types": ["mean", "bogus"]}, "statistics types"),
+        ({"types": ["mean", []]}, "statistics types"),
+        ({"types": "mean"}, "statistics types"),
+        ({"types": []}, "statistics types"),
+        ({"period": []}, "statistics period"),
+        ({"period": ""}, "statistics period"),
+        ({"end_mode": []}, "end_mode"),
+        ({"end_mode": "inclusive"}, "end_mode"),
+        ({"end_mode": "include_period", "period": "hour"}, "end_mode"),
+        ({"end_mode": "include_period", "period": "5minute"}, "end_mode"),
+    ],
+)
+async def test_invalid_statistics_options_never_schedule_recorder_work(
+    monkeypatch, options, message
+):
+    def unexpected(*args):
+        pytest.fail("No Recorder worker should be scheduled for invalid options")
+
+    monkeypatch.setattr(recorder, "get_instance", unexpected)
+    arguments = {
+        "statistic_ids": [ENTITY],
+        "start_time": START.isoformat(),
+        "end_time": (START + timedelta(hours=1)).isoformat(),
+        **options,
+    }
+    for config in ({}, {"statistics_format": "measurements"}):
+        with pytest.raises(HomeAssistantError, match=message):
+            await NativeFunction().get_statistics(
+                SimpleNamespace(), config, arguments, None, [{"entity_id": ENTITY}]
+            )
+
+
+def test_local_statistics_window_overflow_is_actionable():
+    query = report.statistics_request(
+        dict(
+            start_time=datetime(9999, 12, 31, 21, tzinfo=UTC),
+            end_time=datetime(9999, 12, 31, 23, 59, tzinfo=UTC),
+            period="hour",
+        ),
+        measurements=True,
+    )
+    with pytest.raises(HomeAssistantError, match="supported local dates"):
+        report.bounded_measurements(None, {ENTITY}, query)
+
+
+@pytest.mark.parametrize("operation", ["history", "rows", "measurements"])
+@pytest.mark.parametrize("source", ["no_recorder", "worker", "database", "connection"])
+async def test_recorder_read_failures_are_distinct_from_no_data(
+    monkeypatch, operation, source
+):
+    """Report one failed read without disclosing driver diagnostics or retrying."""
+    calls = []
+
+    async def fail(*args):
+        calls.append(args)
+        error = {
+            "database": SQLAlchemyError,
+            "worker": RuntimeError,
+            "connection": ConnectionError,
+        }[source]
+        raise error("driver diagnostics")
+
+    def get_instance(_):
+        if source == "no_recorder":
+            raise KeyError("driver diagnostics")
+        return SimpleNamespace(async_add_executor_job=fail)
+
+    monkeypatch.setattr(recorder, "get_instance", get_instance)
+    allowed = [{"entity_id": ENTITY}]
+    if operation == "history":
+        job = NativeFunction().get_history(
+            SimpleNamespace(states={ENTITY: SimpleNamespace(state="0")}),
+            {},
+            {"entity_ids": [ENTITY]},
+            None,
+            allowed,
+        )
+        message = "History is temporarily unavailable"
+    else:
+        job = NativeFunction().get_statistics(
+            SimpleNamespace(),
+            {"statistics_format": operation},
+            {
+                "statistic_ids": [ENTITY],
+                "start_time": START.isoformat(),
+                "end_time": (START + timedelta(days=1)).isoformat(),
+            },
+            None,
+            allowed,
+        )
+        message = "Statistics are temporarily unavailable"
+    with pytest.raises(
+        HomeAssistantError,
+        match="Recorder is unavailable" if source == "no_recorder" else message,
+    ) as exc:
+        await job
+    assert "driver diagnostics" not in str(exc.value)
+    assert len(calls) == (0 if source == "no_recorder" else 1)
+
+
+async def test_history_visibility_rechecked_after_worker_and_marked_for_later_turns(
+    monkeypatch,
+):
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        EntityNotExposed,
+    )
+    from custom_components.extended_openai_conversation_responses.native_read_scope import (
+        collect_history_reads,
+        native_read_scope,
+    )
+
+    hass = SimpleNamespace(data={}, states={ENTITY: SimpleNamespace(state="0")})
+    scope = [{"entity_id": ENTITY}]
+    admitted = list(scope)
+
+    async def read(*args):
+        if revoke:
+            scope.clear()
+        return [[{"entity_id": ENTITY, "state": "0"}]]
+
+    monkeypatch.setattr(
+        recorder, "get_instance", lambda _: SimpleNamespace(async_add_executor_job=read)
+    )
+
+    async def query():
+        return await NativeFunction().get_history(
+            hass, {}, {"entity_ids": [ENTITY]}, None, admitted
+        )
+
+    with native_read_scope(lambda: list(scope)):
+        revoke = False
+        with collect_history_reads() as reads:
+            assert (await query())[0][0]["state"] == "0"
+            assert reads == {ENTITY}
+        revoke = True
+        with collect_history_reads() as reads, pytest.raises(EntityNotExposed):
+            await query()
+        assert not reads

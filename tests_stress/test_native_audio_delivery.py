@@ -30,6 +30,7 @@ from homeassistant.components.assist_satellite.entity import (
     AssistSatelliteEntityFeature,
     AssistSatelliteState,
 )
+from homeassistant.components.tts import const as tts_const
 from homeassistant.components.tts.entity import TextToSpeechEntity
 from homeassistant.config_entries import ConfigFlow
 from homeassistant.core import Context
@@ -105,6 +106,11 @@ class _SoftwareSatellite(AssistSatelliteEntity):
     _attr_name = "Audio acceptance satellite"
     _attr_unique_id = "eoai-audio-satellite"
     _attr_tts_options: ClassVar[dict] = {"preferred_format": "wav"}
+    # These recipients verify every fixture byte. When available, explicitly
+    # request no gain conversion instead of Core's satellite default (+6 dB).
+    # Re-encoding changes both the streamed WAV header and the PCM samples.
+    if hasattr(getattr(tts_const, "TextToSpeechCommonOption", None), "PREFERRED_GAIN"):
+        _attr_tts_options["preferred_gain"] = None
     _attr_device_info = DeviceInfo(
         identifiers={(_AUDIO_DOMAIN, "satellite")}, name="Software audio output"
     )

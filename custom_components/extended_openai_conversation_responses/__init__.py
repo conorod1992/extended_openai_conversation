@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import suppress
 import logging
 from types import MappingProxyType
@@ -63,6 +62,7 @@ from .const import (
     CONF_SKIP_AUTHENTICATION,
     CONF_SPEECH_PROCESSING_ENABLED,
     CONF_SPEECH_REGEX_REPLACEMENTS,
+    CONF_SPEECH_SKIP_STRUCK,
     CONF_SPEECH_STRIP_MARKDOWN,
     CONF_SPEECH_STRIP_URLS,
     CONF_USAGE_REQUEST_RETENTION_DAYS,
@@ -88,6 +88,7 @@ from .const import (
     DEFAULT_SKIP_AUTHENTICATION,
     DEFAULT_SPEECH_PROCESSING_ENABLED,
     DEFAULT_SPEECH_REGEX_REPLACEMENTS,
+    DEFAULT_SPEECH_SKIP_STRUCK,
     DEFAULT_SPEECH_STRIP_MARKDOWN,
     DEFAULT_SPEECH_STRIP_URLS,
     DEFAULT_USAGE_REQUEST_RETENTION_DAYS,
@@ -109,6 +110,7 @@ from .helpers import (
     ProviderEndpointError,
     api_provider_from_data,
     configured_api_provider,
+    connection_options,
     entry_api_provider,
     get_authenticated_client,
     get_model_config,
@@ -126,7 +128,7 @@ from .model_catalog_manager import (
     async_start_model_catalog_refresh,
     async_stop_model_catalog_refresh,
 )
-from .model_lifecycle import sync_entry_model_lifecycle
+from .model_lifecycle import async_validate_inherited_model, sync_entry_model_lifecycle
 from .native_function_schema_migration import (
     migrate_legacy_stock_native_function_tools_yaml,
 )
@@ -363,6 +365,7 @@ async def async_setup_entry(
             ),
             api_provider=configured_api_provider(entry.data),
             allow_transient_probe_failure=True,
+            **connection_options(entry.data),
         )
     except ProviderEndpointError as err:
         setup_error = ConfigEntryError(str(err))
@@ -850,7 +853,7 @@ async def _async_migrate_saved_assistant(
         )
         return changed, model
 
-    changed, model = await asyncio.to_thread(migrate)
+    changed, model = await async_validate_inherited_model(hass, migrate)
     if model is not None and kind == "conversation":
         from .request_rules import (
             async_read_committed_request_rules,
@@ -860,7 +863,8 @@ async def _async_migrate_saved_assistant(
         rules = await async_read_committed_request_rules(
             hass, entry.entry_id, subentry.subentry_id
         )
-        rule = await asyncio.to_thread(
+        rule = await async_validate_inherited_model(
+            hass,
             incompatible_inherited_model_rule,
             rules,
             data,
@@ -934,6 +938,7 @@ def _migrate_legacy_conversation_fields(data: dict[str, Any]) -> None:
         CONF_SPEECH_PROCESSING_ENABLED,
         DEFAULT_SPEECH_PROCESSING_ENABLED,
     )
+    data.setdefault(CONF_SPEECH_SKIP_STRUCK, DEFAULT_SPEECH_SKIP_STRUCK)
     data.setdefault(CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN)
     data.setdefault(CONF_SPEECH_STRIP_URLS, DEFAULT_SPEECH_STRIP_URLS)
     data.setdefault(

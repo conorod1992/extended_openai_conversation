@@ -79,6 +79,12 @@ def test_shared_group_changes_force_full_selection():
     assert all(select(["ci/pr_dependency_groups.json"], "develop").values())
 
 
+def test_native_fixture_guard_selects_all_development_core_consumers():
+    plan = select(["ci/check_ha_dev_environment.py"], "develop")
+    for lane in ["ci", "ci-image-dev", "real-ha", BROWSER, "openai-sdk-compatibility"]:
+        assert plan[lane], lane
+
+
 def test_direct_workflow_helpers_select_their_consumers():
     root = POLICY.parent.parent
     expected = json.loads(POLICY.read_text(encoding="utf-8"))

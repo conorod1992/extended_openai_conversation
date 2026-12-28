@@ -200,4 +200,30 @@ for (const {route, key, parent, settings, options, disable, disabledValue} of [
     expect(await saves()).toMatchObject([{config:{[parent]:disabledValue, [key]:47}}]);
     await expectHarnessClean(page, errors);
   });
+
+  test(`A partial ${key} survives navigation until corrected or disabled`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    const {panel, toggle, timeout} = await openTimeout(page);
+    const saves = () => page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save"));
+    await timeout.fill("47");
+    await timeout.fill("10,1");
+    await panel.getByRole("button", {name:"Usage & Maintenance", exact:true}).click();
+    await expect(timeout).toHaveCount(0);
+    await panel.locator("#save-config").press("Enter");
+    const summary = panel.getByRole("region", {name:"Configuration errors"});
+    await expect(summary).toBeFocused();
+    expect(await saves()).toEqual([]);
+    await summary.locator(`[data-config-error="${key}"]`).press("Enter");
+    await expect(timeout).toBeFocused();
+    await expect(timeout).toHaveValue("10,1");
+    await expect(timeout).toHaveAccessibleDescription(/1 to 1440/);
+    await disable(toggle);
+    await expect(timeout).toBeDisabled();
+    await expect(timeout).toHaveValue("47");
+    await expect(summary).toHaveCount(0);
+    await expect(timeout).not.toHaveAttribute("aria-invalid", "true");
+    await panel.locator("#save-config").click();
+    await expect.poll(saves).toMatchObject([{config:{[parent]:disabledValue, [key]:47}}]);
+    await expectHarnessClean(page, errors);
+  });
 }

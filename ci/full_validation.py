@@ -26,6 +26,7 @@ try:
         FULL_PROCESS_RECOVERY,
         FULL_UPCOMING_HA,
         HA_DEV_WORKFLOWS,
+        OPTIONAL_RELEASE_CHECKS,
         TEST_WORKFLOWS,
         release_workflow_names,
     )
@@ -40,6 +41,7 @@ except ImportError:
         FULL_PROCESS_RECOVERY,
         FULL_UPCOMING_HA,
         HA_DEV_WORKFLOWS,
+        OPTIONAL_RELEASE_CHECKS,
         TEST_WORKFLOWS,
         release_workflow_names,
     )
@@ -458,22 +460,33 @@ def main() -> int:
     ]
     failures.extend((workflow, error, "") for workflow, error in launch_errors)
 
+    def names(values):
+        return ", ".join(f"`{value}`" for value in values) or "none"
+
     lines = [
         "## Full validation",
         "",
         f"Overall result: **{'FAILED' if failures else 'PASSED'}**",
         "",
-        f"Mode: **{MODE}**",
-        f"Commit: `{TARGET_SHA}`",
-        f"Home Assistant dev source: `{ha_dev_sha}`",
-        f"Enhanced stress seed: `{STRESS_SEED}` (heavy)",
-        f"Test workflows: {len(workflows)}",
+        f"- Mode: **{MODE}**",
+        f"- Commit: `{TARGET_SHA}`",
+        f"- Home Assistant dev source: `{ha_dev_sha}`",
+        f"- Enhanced stress seed: `{STRESS_SEED}` (heavy release profile)",
+        f"- Test workflows: {len(workflows)}",
+        f"- Upgrade lanes from {names(upgrade_lanes)} (latest at `{upgrade_source}`)",
+        "- SDK coverage includes the minimum and maximum versions"
+        + (" and intermediate versions" if sdk_history else " only"),
+        f"- Conditional checks selected — {names(sorted(checks))}",
+        f"- Conditional checks outside this run — {names(sorted(OPTIONAL_RELEASE_CHECKS - set(checks)))}",
+        "",
         (
             "Quick mode runs the checks as a preflight and skips programme certification."
             if MODE == "quick"
             else "Nightly programme certification runs after all test workflows succeed."
         ),
-        "Live OpenAI acceptance is intentionally separate because it calls paid external APIs.",
+        "",
+        "Long-lifetime soaks, large installations, generator proofs, iOS, latency "
+        "and mutation testing run separately. Live OpenAI acceptance uses paid external APIs.",
         "",
         "| Workflow | Result | Run |",
         "|---|---|---|",

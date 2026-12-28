@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
-import asyncio
-import importlib
 import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 from types import MappingProxyType
 from typing import Any
-from unittest.mock import AsyncMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
+from tests_real_ha.process_harness import isolated_ha_configuration, run_python_child
+from tests_real_ha.side_by_side_child import (
+    _ORIGINAL_DOMAIN,
+    _assert_fork_default_prompt_turn,
+    _speech,
+)
+from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry, _subentry
+from tests_real_ha.test_ai_task_runtime import FakeClient
+from tests_real_ha.test_cross_feature_acceptance import _rule
+from tests_real_ha.test_management_backend_acceptance import _admin_client
+from tests_real_ha.test_provider_wire_e2e import (
+    _chat_sse_text,
+    _install_wire,
+    _responses_sse_text,
+)
 
 from custom_components.extended_openai_conversation_responses import (
     template as eoai_template,
@@ -38,10 +48,8 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_SKIP_AUTHENTICATION,
     CONFIG_ENTRY_VERSION,
     DEFAULT_AI_TASK_OPTIONS,
-    DEFAULT_WORKING_DIRECTORY,
     DOMAIN,
     MEMORY_MODE_MANUAL,
-    SERVICE_PROCESS,
 )
 from custom_components.extended_openai_conversation_responses.guest_mode import (
     GuestCapabilityPolicy,
@@ -59,27 +67,17 @@ from custom_components.extended_openai_conversation_responses.request_rules impo
 )
 from homeassistant.components import ai_task, conversation
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
-from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
-from homeassistant.const import CONF_API_KEY, CONF_NAME
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.const import CONF_API_KEY
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.template import Template, async_load_custom_templates
-from tests_real_ha.process_harness import ensure_staged_custom_components_package
-from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry, _subentry
-from tests_real_ha.test_ai_task_runtime import FakeClient
-from tests_real_ha.test_cross_feature_acceptance import _rule
-from tests_real_ha.test_management_backend_acceptance import _admin_client
-from tests_real_ha.test_provider_wire_e2e import (
-    _chat_sse_text,
-    _install_wire,
-    _responses_sse_text,
-)
 
-_ORIGINAL_DOMAIN = "extended_openai_conversation"
-_ORIGINAL_RELEASE = "2.0.2"
-_ORIGINAL_SHA = "ceb3dc224c1d59e526a565818b618daafeae3855"
-_SIDE_BY_SIDE_CHILD = "EOAI_SIDE_BY_SIDE_CHILD"
-_SIDE_BY_SIDE_CONFIG = "EOAI_SIDE_BY_SIDE_CONFIG"
+_ORIGINAL_RELEASE = os.environ.get("ORIGINAL_RELEASE", "2.0.2")
+_ORIGINAL_COMMITS = {
+    "2.0.2": "ceb3dc224c1d59e526a565818b618daafeae3855",
+    "2.0.3": "9a93bfd5ceb64f04fe9d6112bbf2148ba4fa35fd",
+}
 _SHARED_CONVERSATION_TITLE = "Shared Assistant"
 _SHARED_TASK_TITLE = "Shared AI Task"
 _OWNER = "identity-isolation-owner"
@@ -121,36 +119,6 @@ def _row(hass: HomeAssistant, entry: MockConfigEntry, domain: str):
         for item in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
         if item.domain == domain
     )
-
-
-def _speech(result: Any) -> str:
-    return result.response.as_dict()["speech"]["plain"]["speech"]
-
-
-async def _assert_fork_default_prompt_turn(hass, agent, agent_id):
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        wire = _install_wire(monkeypatch, agent, [_chat_sse_text("Fork prompt ready")])
-        result = await conversation.async_converse(
-            hass=hass,
-            text="Check the assistant prompt",
-            conversation_id=None,
-            context=Context(),
-            language="en",
-            agent_id=agent_id,
-        )
-    assert result.response.error_code is None
-    assert _speech(result) == "Fork prompt ready"
-    assert len(wire.requests) == 1
-    messages = wire.requests[0]["body"]["messages"]
-    workspace = Path(hass.config.config_dir) / DEFAULT_WORKING_DIRECTORY
-    workspace_lines = [
-        line
-        for message in messages
-        if message["role"] in {"system", "developer"}
-        for line in message["content"].splitlines()
-        if line.startswith("- Workspace:")
-    ]
-    assert workspace_lines == [f"- Workspace: {workspace}"]
 
 
 @pytest.mark.parametrize("original_first", [False, True])
@@ -681,237 +649,28 @@ async def test_deleted_parent_recreated_with_same_names_gets_fresh_generation(
     assert len(seen) == 1
 
 
-def _assert_component_path(domain: str, config_dir: Path) -> None:
-    module = importlib.import_module(f"custom_components.{domain}")
-    path = Path(module.__file__).resolve()
-    expected = (config_dir / "custom_components" / domain).resolve()
-    assert expected in path.parents, f"{domain} loaded from unexpected path: {path}"
-
-
-async def _create_real_flow_entry(hass: Any, domain: str, title: str) -> Any:
-    """Create an entry using that installed integration's real config flow."""
-    from homeassistant.config_entries import SOURCE_USER
-    from homeassistant.data_entry_flow import FlowResultType
-
-    flow_module = importlib.import_module(f"custom_components.{domain}.config_flow")
-    const = importlib.import_module(f"custom_components.{domain}.const")
-    with patch.object(
-        flow_module,
-        "get_authenticated_client",
-        AsyncMock(return_value=object()),
-    ):
-        result = await hass.config_entries.flow.async_init(
-            domain, context={"source": SOURCE_USER}
+@pytest.mark.usefixtures(
+    "socket_enabled"
+)  # Allocate a loopback port for this HA instance.
+@pytest.mark.parametrize(
+    ("release", "order", "removed"),
+    [
+        pytest.param(
+            _ORIGINAL_RELEASE,
+            order,
+            removed,
+            id=f"{_ORIGINAL_RELEASE}-{order}-first-remove-{removed}",
         )
-        assert result["type"] is FlowResultType.FORM
-        payload = {
-            CONF_NAME: title,
-            CONF_API_KEY: f"sk-{domain}-side-by-side",
-            const.CONF_SKIP_AUTHENTICATION: True,
-            const.CONF_API_PROVIDER: "openai",
-        }
-        if hasattr(const, "CONF_BASE_URL") and hasattr(const, "DEFAULT_CONF_BASE_URL"):
-            payload[const.CONF_BASE_URL] = const.DEFAULT_CONF_BASE_URL
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], payload
-        )
-        await hass.async_block_till_done()
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    entry = result["result"]
-    assert entry.state is ConfigEntryState.LOADED
-    return entry
-
-
-async def _side_by_side_child(config_dir: Path) -> None:
-    """Boot both delivered integrations in one genuine Home Assistant process."""
-    from homeassistant import bootstrap, runner
-    from homeassistant.components.frontend import DATA_PANELS
-    from homeassistant.exceptions import HomeAssistantError
-
-    sys.path.insert(0, str(config_dir))
-    hass = await bootstrap.async_setup_hass(
-        runner.RuntimeConfig(config_dir=str(config_dir), skip_pip=False)
-    )
-    assert hass is not None
-    await hass.async_start()
-    try:
-        original = await _create_real_flow_entry(
-            hass, _ORIGINAL_DOMAIN, "Side by side Original"
-        )
-        fork = await _create_real_flow_entry(hass, DOMAIN, "Side by side Fork")
-
-        _assert_component_path(_ORIGINAL_DOMAIN, config_dir)
-        _assert_component_path(DOMAIN, config_dir)
-        assert original.domain == _ORIGINAL_DOMAIN
-        assert fork.domain == DOMAIN
-        assert original.entry_id != fork.entry_id
-
-        registry = er.async_get(hass)
-        original_rows = er.async_entries_for_config_entry(registry, original.entry_id)
-        fork_rows = er.async_entries_for_config_entry(registry, fork.entry_id)
-        assert any(row.domain == conversation.DOMAIN for row in original_rows)
-        assert any(row.domain == conversation.DOMAIN for row in fork_rows)
-        assert any(row.domain == ai_task.DOMAIN for row in fork_rows)
-        assert {row.entity_id for row in original_rows}.isdisjoint(
-            {row.entity_id for row in fork_rows}
-        )
-        assert all(row.config_entry_id == original.entry_id for row in original_rows)
-        assert all(row.config_entry_id == fork.entry_id for row in fork_rows)
-
-        assert hass.services.has_service(_ORIGINAL_DOMAIN, "query_image")
-        assert hass.services.has_service(_ORIGINAL_DOMAIN, "change_config")
-        assert hass.services.has_service(DOMAIN, "query_image")
-        assert hass.services.has_service(DOMAIN, SERVICE_PROCESS)
-
-        fork_subentry = next(
-            item for item in fork.subentries.values()
-            if item.subentry_type == "conversation"
-        )
-        assert hass.config_entries.async_update_subentry(
-            fork,
-            fork_subentry,
-            data={
-                **fork_subentry.data,
-                CONF_API_MODE: API_MODE_CHAT_COMPLETIONS,
-                CONF_CHAT_MODEL: "gpt-5.6",
-                CONF_REASONING_EFFORT: "none",
-                CONF_FUNCTION_TOOLS: [],
-            },
-        )
-        await hass.async_block_till_done()
-        from custom_components.extended_openai_conversation_responses.memory import (
-            async_get_memory,
-        )
-        fork_memory = await async_get_memory(
-            hass, fork.entry_id, fork_subentry.subentry_id
-        )
-        await fork_memory.async_add(
-            "side-by-side-owner",
-            "FORK_SIDE_BY_SIDE_STORAGE_MARKER",
-            "identity",
-            "explicit",
-        )
-        storage_files = list((config_dir / ".storage").glob(f"{DOMAIN}.memory.*"))
-        assert storage_files
-        assert any(
-            "FORK_SIDE_BY_SIDE_STORAGE_MARKER" in path.read_text(encoding="utf-8")
-            for path in storage_files
-        )
-        assert not list(
-            (config_dir / ".storage").glob(
-                f"{_ORIGINAL_DOMAIN}.memory.{fork.entry_id}.*"
-            )
-        )
-
-        fork_conversation_id = next(
-            row.entity_id for row in fork_rows if row.domain == conversation.DOMAIN
-        )
-        original_conversation_id = next(
-            row.entity_id for row in original_rows if row.domain == conversation.DOMAIN
-        )
-        fork_agent = conversation.async_get_agent(hass, fork_conversation_id)
-        assert fork_agent is not None
-
-        async def fork_service_answer(log: Any, **kwargs: Any) -> None:
-            del kwargs
-            log.async_add_assistant_content_without_tools(
-                conversation.AssistantContent(
-                    agent_id=fork_agent.entity_id,
-                    content="FORK_SERVICE_ROUTE_MARKER",
-                )
-            )
-
-        with patch.object(fork_agent, "_async_handle_chat_log", fork_service_answer):
-            response = await hass.services.async_call(
-                DOMAIN,
-                SERVICE_PROCESS,
-                {"text": "route through the fork", "agent_id": fork_conversation_id},
-                blocking=True,
-                return_response=True,
-            )
-        assert response["response"] == "FORK_SERVICE_ROUTE_MARKER"
-        with pytest.raises(HomeAssistantError):
-            await hass.services.async_call(
-                DOMAIN,
-                SERVICE_PROCESS,
-                {"text": "must not cross domains", "agent_id": original_conversation_id},
-                blocking=True,
-                return_response=True,
-            )
-
-        original_workspace = config_dir / _ORIGINAL_DOMAIN
-        fork_workspace = config_dir / DOMAIN
-        original_workspace.mkdir(exist_ok=True)
-        fork_workspace.mkdir(exist_ok=True)
-        (original_workspace / "ownership-marker.txt").write_text(
-            "ORIGINAL_WORKSPACE_MARKER", encoding="utf-8"
-        )
-        (fork_workspace / "ownership-marker.txt").write_text(
-            "FORK_WORKSPACE_MARKER", encoding="utf-8"
-        )
-        assert original_workspace != fork_workspace
-        assert (
-            original_workspace / "ownership-marker.txt"
-        ).read_text(encoding="utf-8") == "ORIGINAL_WORKSPACE_MARKER"
-        assert (
-            fork_workspace / "ownership-marker.txt"
-        ).read_text(encoding="utf-8") == "FORK_WORKSPACE_MARKER"
-
-        assert "extended-openai" in hass.data[DATA_PANELS]
-        fork_panel = hass.data[DATA_PANELS]["extended-openai"]
-
-        assert await hass.config_entries.async_unload(original.entry_id)
-        await hass.async_block_till_done()
-        assert original.state is ConfigEntryState.NOT_LOADED
-        assert fork.state is ConfigEntryState.LOADED
-        assert conversation.async_get_agent(hass, fork_conversation_id) is fork_agent
-        await _assert_fork_default_prompt_turn(hass, fork_agent, fork_conversation_id)
-        assert hass.data[DATA_PANELS]["extended-openai"] == fork_panel
-        assert (
-            fork_workspace / "ownership-marker.txt"
-        ).read_text(encoding="utf-8") == "FORK_WORKSPACE_MARKER"
-        assert [
-            item.content
-            for item in await fork_memory.async_search(
-                "side-by-side-owner", "FORK_SIDE_BY_SIDE_STORAGE_MARKER"
-            )
-        ] == ["FORK_SIDE_BY_SIDE_STORAGE_MARKER"]
-
-        assert await hass.config_entries.async_setup(original.entry_id)
-        await hass.async_block_till_done()
-        assert original.state is ConfigEntryState.LOADED
-        assert fork.state is ConfigEntryState.LOADED
-
-        original_agent = conversation.async_get_agent(hass, original_conversation_id)
-        assert original_agent is not None
-        assert await hass.config_entries.async_unload(fork.entry_id)
-        await hass.async_block_till_done()
-        assert fork.state is ConfigEntryState.NOT_LOADED
-        assert original.state is ConfigEntryState.LOADED
-        assert conversation.async_get_agent(hass, original_conversation_id) is original_agent
-        assert (
-            original_workspace / "ownership-marker.txt"
-        ).read_text(encoding="utf-8") == "ORIGINAL_WORKSPACE_MARKER"
-
-        assert await hass.config_entries.async_setup(fork.entry_id)
-        await hass.async_block_till_done()
-        assert fork.state is ConfigEntryState.LOADED
-        reloaded_memory = await async_get_memory(
-            hass, fork.entry_id, fork_subentry.subentry_id
-        )
-        assert [
-            item.content
-            for item in await reloaded_memory.async_search(
-                "side-by-side-owner", "FORK_SIDE_BY_SIDE_STORAGE_MARKER"
-            )
-        ] == ["FORK_SIDE_BY_SIDE_STORAGE_MARKER"]
-        assert hass.data[DATA_PANELS]["extended-openai"] == fork_panel
-    finally:
-        await hass.async_stop()
-
-
+        for order in ("upstream", "fork")
+        for removed in ("upstream", "fork")
+    ],
+)
 def test_original_and_fork_run_side_by_side_without_cross_domain_ownership(
     tmp_path: Path,
+    unused_tcp_port: int,
+    release: str,
+    order: str,
+    removed: str,
 ) -> None:
     """Stage the real original release and the fork together in one HA config."""
     original_source = os.environ.get("ORIGINAL_COMPONENT_DIR")
@@ -923,7 +682,10 @@ def test_original_and_fork_run_side_by_side_without_cross_domain_ownership(
         (original_source_path / "manifest.json").read_text(encoding="utf-8")
     )
     assert original_manifest["domain"] == _ORIGINAL_DOMAIN
-    assert original_manifest["version"] == _ORIGINAL_RELEASE
+    assert original_manifest["version"] == release
+    assert release in _ORIGINAL_COMMITS
+    if "ORIGINAL_SHA" in os.environ:
+        assert os.environ["ORIGINAL_SHA"] == _ORIGINAL_COMMITS[release]
 
     repo_root = Path(__file__).resolve().parents[1]
     fork_source = repo_root / "custom_components" / DOMAIN
@@ -936,35 +698,22 @@ def test_original_and_fork_run_side_by_side_without_cross_domain_ownership(
         custom_components / DOMAIN,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
-    ensure_staged_custom_components_package(config_dir)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Side by Side Identity Isolation\nrecorder:\n",
+        isolated_ha_configuration("Side by Side Identity Isolation", unused_tcp_port, recorder=True),
         encoding="utf-8",
     )
 
-    env = os.environ.copy()
-    env[_SIDE_BY_SIDE_CHILD] = "1"
-    env[_SIDE_BY_SIDE_CONFIG] = str(config_dir)
-    existing_pythonpath = env.get("PYTHONPATH")
-    roots = [str(config_dir.resolve()), str(repo_root.resolve())]
-    if existing_pythonpath:
-        roots.extend(existing_pythonpath.split(os.pathsep))
-    env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(roots))
-
-    result = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve())],
+    result = run_python_child(
+        Path(__file__).with_name("side_by_side_child.py"),
         cwd=config_dir,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=180,
-        check=False,
+        extra_env={
+            "ORIGINAL_RELEASE": release,
+            "EOAI_FIRST": order,
+            "EOAI_REMOVE": removed,
+        },
+        timeout=120,
     )
     assert result.returncode == 0, (
         "side-by-side Home Assistant child failed\n"
         f"stdout:\n{result.stdout}\n\nstderr:\n{result.stderr}"
     )
-
-
-if __name__ == "__main__" and os.environ.get(_SIDE_BY_SIDE_CHILD):
-    asyncio.run(_side_by_side_child(Path(os.environ[_SIDE_BY_SIDE_CONFIG]).resolve()))

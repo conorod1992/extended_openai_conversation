@@ -10,6 +10,7 @@ import pytest
 from custom_components.extended_openai_conversation_responses.exceptions import (
     EffectReplayBlocked,
     FunctionResponseParseError,
+    FunctionValidationInfrastructureError,
 )
 from custom_components.extended_openai_conversation_responses.functions import web
 from custom_components.extended_openai_conversation_responses.provider_errors import (
@@ -17,7 +18,10 @@ from custom_components.extended_openai_conversation_responses.provider_errors im
     provider_user_message,
 )
 from custom_components.extended_openai_conversation_responses.public_errors import (
+    RecorderProblem,
+    RecorderReadError,
     SanitizedRequestError,
+    safe_operational_explanation,
     sanitize_backend_error,
 )
 from homeassistant.exceptions import HomeAssistantError
@@ -35,6 +39,38 @@ def test_provider_echo_and_opaque_metadata_are_not_public():
         str(sanitize_backend_error(HomeAssistantError(secret)))
         == "Function execution failed. Check the tool configuration and permissions."
     )
+
+
+def test_local_validation_outage_is_distinct_without_worker_details():
+    private = "private schema diagnostics 427"
+    error = FunctionValidationInfrastructureError(private)
+    error.__cause__ = RuntimeError(private)
+    clean = sanitize_backend_error(error)
+    assert type(clean) is FunctionValidationInfrastructureError
+    assert clean.__cause__ is None and private not in str(clean)
+    assert "system load" in str(clean) == safe_operational_explanation(error)
+
+
+@pytest.mark.parametrize("problem", list(RecorderProblem))
+def test_recorder_errors_only_expose_the_fixed_reason(problem):
+    private = "private driver diagnostics 926"
+    error = RecorderReadError(problem)
+    error.args = (private,)
+    error.__cause__ = RuntimeError(private)
+    assert safe_operational_explanation(error) == problem.value
+    clean = sanitize_backend_error(error)
+    assert type(clean) is RecorderReadError and clean is not error
+    assert str(clean) == problem.value and clean.__cause__ is None
+
+    class OtherFailure(RecorderReadError):
+        pass
+
+    altered = OtherFailure(problem)
+    error.problem = private
+    for untrusted in (error, altered):
+        untrusted.args = (private,)
+        assert safe_operational_explanation(untrusted) is None
+        assert private not in str(sanitize_backend_error(untrusted))
 
 
 def test_only_bounded_http_status_survives_public_error_boundary():

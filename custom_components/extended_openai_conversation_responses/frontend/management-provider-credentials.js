@@ -40,21 +40,6 @@ export async function updateProviderApiKey(panel, agent, apiKey) {
   }));
 }
 
-function ensureStyles(panel) {
-  const root = panel.shadowRoot;
-  if (!root || root.querySelector("style[data-eoc-provider-credentials]")) return;
-  const style = document.createElement("style");
-  style.dataset.eocProviderCredentials = "";
-  style.textContent = `
-    .eoc-provider-credential-row{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-top:14px;padding:13px 0;border-top:1px solid var(--divider-color)}
-    .eoc-provider-credential-row span{display:grid;gap:3px;min-width:0}.eoc-provider-credential-row small,.eoc-provider-scope{color:var(--eoc-muted-text);line-height:1.45}
-    .eoc-provider-scope{margin:12px 0 0}.eoc-auth-recovery{margin-top:14px}.eoc-auth-recovery .section-actions{margin-top:10px}
-    .eoc-api-key-input{width:100%;box-sizing:border-box}.eoc-api-key-dialog-copy{margin-top:0}.eoc-api-key-error:empty{display:none}
-    @media (max-width:600px){.eoc-provider-credential-row{align-items:flex-start;flex-direction:column}.eoc-provider-credential-row button{width:100%}}
-  `;
-  root.append(style);
-}
-
 function dialogBusy(dialog) {
   return dialog?.dataset.eocBusy === "true";
 }
@@ -252,7 +237,6 @@ export function enhanceDiagnostics(panel) {
   ) return;
   const agent = panel._selectedAgent?.();
   if (!agent?.entry_id || !panel.shadowRoot) return;
-  ensureStyles(panel);
   ensureApiKeyDialog(panel, agent);
   bindDiagnosticsResult(panel);
   const test = panel.shadowRoot.querySelector("#test-agent");
@@ -264,7 +248,6 @@ export function enhanceDiagnostics(panel) {
 export function enhanceProviderSettings(panel) {
   const agent = panel._selectedAgent?.();
   if (!agent?.entry_id || panel._data?.is_admin !== true) return;
-  ensureStyles(panel);
   ensureApiKeyDialog(panel, agent);
   ensureProviderCard(panel, agent);
 }

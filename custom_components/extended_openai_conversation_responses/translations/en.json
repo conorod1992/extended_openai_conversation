@@ -20,7 +20,17 @@
             "insufficient_quota": "The provider reported a quota or billing limit. Check the account balance and project spending limit.",
             "provider_unavailable": "Provider is temporarily unavailable. Try again later.",
             "provider_error": "Provider rejected the request. Check the provider settings and Home Assistant logs.",
-            "config_changed": "The connection changed or became unavailable during validation. Close this dialog and check the current entry before trying again."
+            "config_changed": "The connection changed or became unavailable during validation. Close this dialog and check the current entry before trying again.",
+            "setup_base_url": "Enter the full HTTP or HTTPS base URL for a compatible server. Remove URL credentials, fragments and resource names. For OpenAI or Azure, choose that provider instead.",
+            "setup_list_failed": "Could not load a usable model list. Check the address, key and connection, or turn off listing and enter the model ID yourself.",
+            "setup_model_id": "Use 1–256 printable characters without backticks or spaces at the ends.",
+            "setup_unsupported": "This model and API format cannot be used together. Check the ID and choose a supported format.",
+            "setup_reply_failed": "The server did not return OK. Check the ID and API format. Select the check again to retry, or leave it off to continue unverified.",
+            "setup_tool_failed": "The model did not return one valid sample call. Check the API format, or leave the tool check off to continue with text only.",
+            "setup_result_failed": "A sample call arrived, but the model did not return the correct result. Check the format or continue with text only.",
+            "setup_timed_out": "The check timed out and may still be billed. Select it again to retry, or continue unverified.",
+            "setup_azure_environment": "A dated Azure endpoint could use AZURE_OPENAI_AD_TOKEN instead of this key. Check that setting or use the v1 endpoint if your deployment supports it.",
+            "setup_pending": "A setup check is already running. Wait for its result. No second check was sent."
         },
         "step": {
             "reconfigure": {
@@ -46,22 +56,24 @@
                 "data": {
                     "api_key": "API key for this destination",
                     "confirm": "Check the key with this provider and apply the connection",
-                    "confirm_without_probe": "Apply this connection without testing the key"
+                    "confirm_without_probe": "Apply this connection without testing the key",
+                    "compatible_replies": "Use complete replies"
                 },
                 "data_description": {
-                    "api_key": "Enter the key for the destination above. The previous key will not be copied."
+                    "api_key": "Enter the key for the destination above. The previous key will not be copied.",
+                    "compatible_replies": "Wait for a full reply and include empty text with Chat tool calls. Turn off to allow streaming on supported models."
                 }
             },
             "user": {
                 "title": "Connect a provider",
-                "description": "Choose where Extended OpenAI should send AI requests. **OpenAI** is the right choice for most people. Choose **Azure OpenAI** only if you already use an Azure OpenAI resource.",
+                "description": "Choose where this connection will send requests. Use **OpenAI-compatible or local** for another provider, a gateway or your own server.",
                 "data": {
                     "name": "Name",
                     "api_provider": "API provider"
                 },
                 "data_description": {
-                    "name": "A friendly name for this provider connection.",
-                    "api_provider": "OpenAI is recommended for normal personal setups. Azure OpenAI uses your own Azure resource."
+                    "name": "Optional. Choose a name you will recognize when selecting an assistant.",
+                    "api_provider": "Use Azure OpenAI for an Azure resource and deployment."
                 }
             },
             "reauth_confirm": {
@@ -89,28 +101,102 @@
                 "data": {
                     "base_url": "Base URL",
                     "organization": "Organization",
-                    "skip_authentication": "Skip authentication"
+                    "skip_authentication": "Skip the model list check",
+                    "api_key": "Replacement key"
                 },
                 "data_description": {
-          "base_url": "Leave blank to use the SDK default, including OPENAI_BASE_URL if set. Enter {openai_base_url} to select OpenAI explicitly, or enter a compatible gateway URL.",
+                    "base_url": "Leave blank to use the SDK default, including OPENAI_BASE_URL if set. Enter {openai_base_url} to select OpenAI explicitly, or enter a compatible gateway URL.",
                     "organization": "Optional. Most users should leave this blank.",
-                    "skip_authentication": "Leave this off for OpenAI. Use it only for a compatible endpoint that does not require authentication."
+                    "skip_authentication": "Skip only if the server does not support listing. Requests still use the key.",
+                    "api_key": "Leave blank to keep your OpenAI key for OpenAI. A new destination will ask for its own key."
                 }
             },
             "azure_credentials": {
                 "title": "Connect Azure OpenAI",
-                "description": "Enter the endpoint and API key for your Azure OpenAI resource.",
+                "description": "Enter the endpoint and key for this Azure resource. This connection ignores automatic OpenAI account headers from the environment.",
                 "data": {
                     "api_key": "Azure OpenAI API key",
                     "base_url": "Azure OpenAI endpoint",
                     "api_version": "API version",
-                    "skip_authentication": "Skip authentication"
+                    "skip_authentication": "Skip the model list check"
                 },
                 "data_description": {
                     "api_key": "The API key for your Azure OpenAI resource.",
                     "base_url": "Your Azure OpenAI resource endpoint, as shown in your Azure resource.",
                     "api_version": "For legacy Azure endpoints, enter a dated version or omit this field if OPENAI_API_VERSION is configured. Leave blank for an endpoint ending in /openai/v1/.",
                     "skip_authentication": "Skip the model-list check for a gateway that only exposes deployments. Requests still use the supplied API key."
+                }
+            },
+            "compatible_endpoint": {
+                "title": "Connect a compatible server",
+                "description": "Enter the address Home Assistant can reach. No request is sent on this step.",
+                "data": {
+                    "base_url": "Server base URL"
+                },
+                "data_description": {
+                    "base_url": "Include the API path, for example `{example_url}`. Leave off `/chat/completions`, `/responses` and `/models`. Keep keys out of the URL."
+                }
+            },
+            "compatible_credentials": {
+                "title": "Check the destination",
+                "description": "Check `{origin}` before entering a key. HTTP sends data without encryption. This connection ignores OpenAI account headers from the environment.",
+                "data": {
+                    "api_key": "Key for this server",
+                    "list_models": "List available models",
+                    "compatible_replies": "Use complete replies"
+                },
+                "data_description": {
+                    "api_key": "Leave blank for a server without a key. The client will send `local-no-key` as a placeholder.",
+                    "list_models": "Checks the key by requesting `/models` now and when the integration loads. Turn off to type an ID if the server does not support listing.",
+                    "compatible_replies": "Wait for a full reply and include empty text with Chat tool calls. Turn off to allow streaming on supported models."
+                }
+            },
+            "setup_model": {
+                "title": "Choose a text model",
+                "description": "Both agents will use `{origin}`. Home control starts off.\n\n**Optional checks may cost money.** They use fictional data and up to 128 output tokens per request. No home data or real tools are used.",
+                "data": {
+                    "chat_model": "Model ID",
+                    "deployment": "Deployment name",
+                    "azure_model": "Underlying Azure model",
+                    "api_mode": "API format",
+                    "test_reply": "Test a short reply",
+                    "test_tools": "Test a simulated tool exchange"
+                },
+                "data_description": {
+                    "chat_model": "Type the exact ID or select a suggestion. The list can include non-chat models.",
+                    "deployment": "Enter your Azure deployment name, which can differ from the model ID.",
+                    "azure_model": "If known, enter the model ID behind this deployment so its supported settings can be checked.",
+                    "api_mode": "Start with Chat Completions if unsure. The API will not change automatically.",
+                    "test_reply": "One request asking for OK.",
+                    "test_tools": "Up to two requests to look up a fictional lamp colour and return it."
+                }
+            },
+            "setup_review": {
+                "title": "Review the text-only setup",
+                "description": "Save `{model}` using **{mode}** at `{origin}` for Conversation and AI Task.\n\n- Short reply — not tested\n- Simulated tool exchange — not tested\n\nDevice lists and tools start off. Streaming, structured AI Task output and home control remain unverified.",
+                "data": {
+                    "decision": "Next step"
+                }
+            },
+            "setup_review_tools": {
+                "title": "Review the text-only setup",
+                "description": "Save `{model}` using **{mode}** at `{origin}` for Conversation and AI Task.\n\n- Short reply — not tested\n- Simulated tool exchange — passed\n\nDevice lists and tools start off. Streaming, structured AI Task output and home control remain unverified.",
+                "data": {
+                    "decision": "Next step"
+                }
+            },
+            "setup_review_reply": {
+                "title": "Review the text-only setup",
+                "description": "Save `{model}` using **{mode}** at `{origin}` for Conversation and AI Task.\n\n- Short reply — passed\n- Simulated tool exchange — not tested\n\nDevice lists and tools start off. Streaming, structured AI Task output and home control remain unverified.",
+                "data": {
+                    "decision": "Next step"
+                }
+            },
+            "setup_review_reply_tools": {
+                "title": "Review the text-only setup",
+                "description": "Save `{model}` using **{mode}** at `{origin}` for Conversation and AI Task.\n\n- Short reply — passed\n- Simulated tool exchange — passed\n\nDevice lists and tools start off. Streaming, structured AI Task output and home control remain unverified.",
+                "data": {
+                    "decision": "Next step"
                 }
             }
         }
@@ -126,7 +212,7 @@
                 "init": {
                     "data": {
                         "name": "Agent name",
-                        "management_panel": "Configuration location",
+                        "management_panel": "Open these settings from the sidebar",
                         "max_tokens": "Maximum tokens to return in response",
                         "model": "Completion Model",
                         "api_mode": "API mode",
@@ -194,7 +280,7 @@
             "abort": {
                 "entry_not_loaded": "The integration entry is not loaded. Enable or repair the provider connection and try again.",
                 "reconfigure_successful": "Conversation agent reconfigured successfully.",
-                "agent_configuration_managed_in_panel": "Conversation-agent behaviour is managed from Extended OpenAI > Configuration in the sidebar."
+                "agent_configuration_managed_in_panel": "Open Extended OpenAI from the sidebar and choose an assistant to change its settings."
             },
             "error": {
                 "invalid_name": "Enter an agent name of at most 255 characters."
@@ -202,6 +288,7 @@
         },
         "ai_task_data": {
             "error": {
+                "task_changed": "This AI Task or its provider changed or is unavailable. Nothing was saved. Note your edits, close this form and reopen the task to check its settings.",
                 "invalid_request": "These AI Task settings cannot produce a valid provider request: {reason}"
             },
             "entry_type": "AI Task agent",
@@ -214,16 +301,18 @@
                     "data": {
                         "name": "Agent name",
                         "chat_model": "Model",
-            "azure_model": "Azure underlying model",
-            "clear_azure_model": "Clear saved Azure underlying model",
+                        "azure_model": "Azure underlying model",
+                        "clear_azure_model": "Clear saved Azure underlying model",
                         "api_mode": "API mode",
                         "max_tokens": "Maximum tokens to return in response",
+                        "provider_timeout": "Task reply limit",
                         "web_search": "Web search",
                         "advanced_options": "Advanced options"
                     },
                     "data_description": {
-            "azure_model": "For custom Azure deployment names, enter the underlying model ID, such as gpt-4.1. For an existing agent, use the clear control to remove a saved binding.",
-            "clear_azure_model": "Use the deployment name for capabilities instead. When checked, this overrides the underlying model text field.",
+                        "provider_timeout": "Allow 5 to 3600 seconds across model replies and tools. Home Assistant can stop waiting sooner. Commands already running can finish.",
+                        "azure_model": "For custom Azure deployment names, enter the underlying model ID, such as gpt-4.1. For an existing agent, use the clear control to remove a saved binding.",
+                        "clear_azure_model": "Use the deployment name for capabilities instead. When checked, this overrides the underlying model text field.",
                         "web_search": "Allow this AI Task agent to use OpenAI's native Web Search tool for current or external information. Requires the direct OpenAI Responses API."
                     }
                 },
@@ -231,23 +320,22 @@
                     "title": "Advanced options",
                     "data": {
                         "temperature": "Temperature",
-            "top_p": "Top P",
-            "clear_temperature": "Remove temperature override",
-            "clear_top_p": "Remove Top P override",
-            "reasoning_effort": "Reasoning effort",
-            "service_tier": "Service tier",
+                        "top_p": "Top P",
+                        "clear_temperature": "Remove temperature override",
+                        "clear_top_p": "Remove Top P override",
+                        "reasoning_effort": "Reasoning effort",
+                        "service_tier": "Service tier",
                         "shorten_tool_call_id": "Shorten tool call IDs"
                     },
                     "data_description": {
-            "clear_temperature": "Use provider defaults instead of the saved temperature. When checked, this overrides the number field.",
-            "clear_top_p": "Use provider defaults instead of the saved Top P. When checked, this overrides the number field.",
-            "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
+                        "clear_temperature": "Use provider defaults instead of the saved temperature. When checked, this overrides the number field.",
+                        "clear_top_p": "Use provider defaults instead of the saved Top P. When checked, this overrides the number field.",
+                        "shorten_tool_call_id": "Required for Mistral AI cloud API compatibility. Enable only if your provider requires short (9-character) tool call IDs. Keep disabled for OpenAI and most other providers."
                     }
                 }
             },
             "abort": {
                 "entry_not_loaded": "The integration entry is not loaded. Enable or repair the provider connection and try again.",
-                "ai_task_changed": "This AI Task changed or was removed while the form was open. Your changes were not saved. Reopen the task to review its current settings.",
                 "reconfigure_successful": "AI Task agent reconfigured successfully."
             }
         }
@@ -261,7 +349,7 @@
                     "manage_knowledge": "Manage knowledge"
                 },
                 "menu_option_descriptions": {
-                    "test_agent": "Run safe local checks and one minimal model request.",
+                    "test_agent": "Run local checks and send up to one short model request. The provider may charge for it.",
                     "manage_memory": "Open the user-scoped memory management panel.",
                     "manage_knowledge": "Open the per-agent Knowledge Library management panel."
                 }
@@ -269,7 +357,8 @@
             "test_agent": {
                 "data": {
                     "agent_id": "Conversation agent"
-                }
+                },
+                "description": "Run local checks and send up to one short model request. The provider may charge for it."
             },
             "test_result": {
                 "data": {
@@ -334,6 +423,20 @@
                 "explicit": "Explicit only",
                 "automatic": "Automatic"
             }
+        },
+        "setup_provider": {
+            "options": {
+                "openai": "OpenAI",
+                "compatible": "OpenAI-compatible or local",
+                "azure": "Azure OpenAI"
+            }
+        },
+        "setup_decision": {
+            "options": {
+                "save": "Save two text-only agents",
+                "edit": "Change the model or checks",
+                "connection": "Start again with a different connection"
+            }
         }
     },
     "entity": {
@@ -356,188 +459,188 @@
         }
     },
     "services": {
-    "call_function": {
-      "name": "Call configured function",
-      "description": "Call an enabled Extended OpenAI configured function from a Request Rule action sequence. A response variable contains the return value under result.",
-      "fields": {
-        "function": {
-          "name": "Function tool"
+        "call_function": {
+            "name": "Call configured function",
+            "description": "Call an enabled Extended OpenAI configured function from a Request Rule action sequence. A response variable contains the return value under result.",
+            "fields": {
+                "function": {
+                    "name": "Function tool"
+                },
+                "arguments": {
+                    "name": "Arguments"
+                }
+            }
         },
-        "arguments": {
-          "name": "Arguments"
-        }
-      }
-    },
-    "memory_list": {
-      "name": "List memories",
-      "description": "List or search persistent memories for the calling Home Assistant user.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection"
+        "memory_list": {
+            "name": "List memories",
+            "description": "List or search persistent memories for the calling Home Assistant user.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection"
+                },
+                "agent_id": {
+                    "name": "Conversation agent"
+                },
+                "query": {
+                    "name": "Search query"
+                },
+                "category": {
+                    "name": "Category"
+                },
+                "limit": {
+                    "name": "Result limit"
+                },
+                "offset": {
+                    "name": "Result offset"
+                }
+            }
         },
-        "agent_id": {
-          "name": "Conversation agent"
+        "memory_delete": {
+            "name": "Delete memories",
+            "description": "Permanently delete selected persistent memories for the calling Home Assistant user.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection"
+                },
+                "agent_id": {
+                    "name": "Conversation agent"
+                },
+                "memory_ids": {
+                    "name": "Memory IDs"
+                }
+            }
         },
-        "query": {
-          "name": "Search query"
+        "rebuild_memory_embeddings": {
+            "name": "Rebuild memory embeddings",
+            "description": "Clear the agent's derived Hybrid Memory vectors. Searches regenerate vectors for readable memories as needed. The memories themselves are retained.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection",
+                    "description": "Connection that owns the conversation agent."
+                },
+                "agent_id": {
+                    "name": "Conversation agent",
+                    "description": "Agent whose derived memory vectors should be cleared."
+                }
+            }
         },
-        "category": {
-          "name": "Category"
+        "memory_clear": {
+            "name": "Clear memories",
+            "description": "Permanently clear all memories, or one category, for the calling Home Assistant user.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection"
+                },
+                "agent_id": {
+                    "name": "Conversation agent"
+                },
+                "category": {
+                    "name": "Category"
+                },
+                "confirm": {
+                    "name": "Confirm deletion"
+                }
+            }
         },
-        "limit": {
-          "name": "Result limit"
+        "enable_function_tools": {
+            "name": "Enable Function Tools",
+            "description": "Enable one or more configured Function Tools for a conversation agent. This administrator action is not exposed to the model automatically.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection"
+                },
+                "agent_id": {
+                    "name": "Conversation agent"
+                },
+                "functions": {
+                    "name": "Function tools"
+                }
+            }
         },
-        "offset": {
-          "name": "Result offset"
-        }
-      }
-    },
-    "memory_delete": {
-      "name": "Delete memories",
-      "description": "Permanently delete selected persistent memories for the calling Home Assistant user.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection"
+        "disable_function_tools": {
+            "name": "Disable Function Tools",
+            "description": "Disable one or more configured Function Tools so their schemas are withheld and calls are rejected. This administrator action is not exposed to the model automatically.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection"
+                },
+                "agent_id": {
+                    "name": "Conversation agent"
+                },
+                "functions": {
+                    "name": "Function tools"
+                }
+            }
         },
-        "agent_id": {
-          "name": "Conversation agent"
+        "enable_function_groups": {
+            "name": "Enable Function Groups",
+            "description": "Enable one or more configured Function Groups without changing the individual enabled state of any member Function Tool.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection"
+                },
+                "agent_id": {
+                    "name": "Conversation agent"
+                },
+                "function_groups": {
+                    "name": "Function groups"
+                }
+            }
         },
-        "memory_ids": {
-          "name": "Memory IDs"
-        }
-      }
-    },
-    "rebuild_memory_embeddings": {
-      "name": "Rebuild memory embeddings",
-      "description": "Clear the agent's derived Hybrid Memory vectors. Searches regenerate vectors for readable memories as needed. The memories themselves are retained.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection",
-          "description": "Connection that owns the conversation agent."
+        "disable_function_groups": {
+            "name": "Disable Function Groups",
+            "description": "Make one or more Function Groups and their members unavailable while retaining each member Function Tool's own enabled state.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection"
+                },
+                "agent_id": {
+                    "name": "Conversation agent"
+                },
+                "function_groups": {
+                    "name": "Function groups"
+                }
+            }
         },
-        "agent_id": {
-          "name": "Conversation agent",
-          "description": "Agent whose derived memory vectors should be cleared."
-        }
-      }
-    },
-    "memory_clear": {
-      "name": "Clear memories",
-      "description": "Permanently clear all memories, or one category, for the calling Home Assistant user.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection"
+        "guest_mode_update": {
+            "name": "Update Guest Mode",
+            "description": "Replace the Guest Mode interval. Omitting the start means now; omitting the end means no expiry and removes any existing expiry. This trusted administrator action may shorten or move the interval.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection"
+                },
+                "agent_id": {
+                    "name": "Conversation agent"
+                },
+                "active_from": {
+                    "name": "Start time",
+                    "description": "ISO 8601 start time. Omit to start now."
+                },
+                "active_until": {
+                    "name": "End time",
+                    "description": "ISO 8601 end time. Omit for no expiry, even when indefinite is false. Ignored when indefinite is true."
+                },
+                "indefinite": {
+                    "name": "Indefinite",
+                    "description": "When true, overrides any supplied end. When false, supply an end for a finite interval."
+                }
+            }
         },
-        "agent_id": {
-          "name": "Conversation agent"
+        "guest_mode_disable": {
+            "name": "End Guest Mode",
+            "description": "Immediately end active Guest Mode or cancel a future schedule for a conversation agent.",
+            "fields": {
+                "config_entry": {
+                    "name": "Provider connection"
+                },
+                "agent_id": {
+                    "name": "Conversation agent"
+                }
+            }
         },
-        "category": {
-          "name": "Category"
-        },
-        "confirm": {
-          "name": "Confirm deletion"
-        }
-      }
-    },
-    "enable_function_tools": {
-      "name": "Enable Function Tools",
-      "description": "Enable one or more configured Function Tools for a conversation agent. This administrator action is not exposed to the model automatically.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection"
-        },
-        "agent_id": {
-          "name": "Conversation agent"
-        },
-        "functions": {
-          "name": "Function tools"
-        }
-      }
-    },
-    "disable_function_tools": {
-      "name": "Disable Function Tools",
-      "description": "Disable one or more configured Function Tools so their schemas are withheld and calls are rejected. This administrator action is not exposed to the model automatically.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection"
-        },
-        "agent_id": {
-          "name": "Conversation agent"
-        },
-        "functions": {
-          "name": "Function tools"
-        }
-      }
-    },
-    "enable_function_groups": {
-      "name": "Enable Function Groups",
-      "description": "Enable one or more configured Function Groups without changing the individual enabled state of any member Function Tool.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection"
-        },
-        "agent_id": {
-          "name": "Conversation agent"
-        },
-        "function_groups": {
-          "name": "Function groups"
-        }
-      }
-    },
-    "disable_function_groups": {
-      "name": "Disable Function Groups",
-      "description": "Make one or more Function Groups and their members unavailable while retaining each member Function Tool's own enabled state.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection"
-        },
-        "agent_id": {
-          "name": "Conversation agent"
-        },
-        "function_groups": {
-          "name": "Function groups"
-        }
-      }
-    },
-    "guest_mode_update": {
-      "name": "Update Guest Mode",
-      "description": "Replace the Guest Mode interval. Omitting the start means now; omitting the end means no expiry and removes any existing expiry. This trusted administrator action may shorten or move the interval.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection"
-        },
-        "agent_id": {
-          "name": "Conversation agent"
-        },
-        "active_from": {
-          "name": "Start time",
-          "description": "ISO 8601 start time. Omit to start now."
-        },
-        "active_until": {
-          "name": "End time",
-          "description": "ISO 8601 end time. Omit for no expiry, even when indefinite is false. Ignored when indefinite is true."
-        },
-        "indefinite": {
-          "name": "Indefinite",
-          "description": "When true, overrides any supplied end. When false, supply an end for a finite interval."
-        }
-      }
-    },
-    "guest_mode_disable": {
-      "name": "End Guest Mode",
-      "description": "Immediately end active Guest Mode or cancel a future schedule for a conversation agent.",
-      "fields": {
-        "config_entry": {
-          "name": "Provider connection"
-        },
-        "agent_id": {
-          "name": "Conversation agent"
-        }
-      }
-    },
         "query_image": {
             "name": "Query image",
-            "description": "Take in images and answer questions about them",
+            "description": "Send images to the selected provider and ask a question.",
             "fields": {
                 "azure_model": {
                     "name": "Azure underlying model",
@@ -558,12 +661,12 @@
                 },
                 "prompt": {
                     "name": "Prompt",
-                    "description": "The text to ask about image",
+                    "description": "Question to ask about the images.",
                     "example": "What’s in this image?"
                 },
                 "images": {
                     "name": "Images",
-                    "description": "A list of images that would be asked"
+                    "description": "Images to send to the provider."
                 },
                 "max_tokens": {
                     "name": "Max Tokens",
@@ -604,7 +707,7 @@
         },
         "change_config": {
             "name": "Change configuration",
-            "description": "Changes the configuration of the integration.",
+            "description": "Updates this shared provider connection. A new endpoint can receive the saved key if you omit it. Use Reconfigure to review the destination first.",
             "fields": {
                 "config_entry": {
                     "name": "Config Entry",
@@ -627,8 +730,8 @@
                     "description": "The organization."
                 },
                 "skip_authentication": {
-                    "name": "Skip Authentication",
-                    "description": "Skip authentication."
+                    "name": "Skip model-list validation",
+                    "description": "Skip the model-list check. Requests still use the key."
                 },
                 "api_provider": {
                     "name": "API Provider",
@@ -640,59 +743,59 @@
             "name": "Reload skills",
             "description": "Reload skills from the skills directory."
         },
-    "broadcast": {
-      "name": "Broadcast spoken message",
-      "description": "Send a TTS announcement to selected Assist satellites without interrupting busy voice sessions. Broadcast must be enabled from Extended OpenAI first.",
-      "fields": {
-        "message": {
-          "name": "Message",
-          "description": "Text to announce."
+        "broadcast": {
+            "name": "Broadcast spoken message",
+            "description": "Send a TTS announcement to selected Assist satellites without interrupting busy voice sessions. Broadcast must be enabled from Extended OpenAI first.",
+            "fields": {
+                "message": {
+                    "name": "Message",
+                    "description": "Text to announce."
+                },
+                "whole_home": {
+                    "name": "Whole home",
+                    "description": "Send to every announcement-capable Assist satellite except the origin."
+                },
+                "entity_id": {
+                    "name": "Assist satellites",
+                    "description": "One or more Assist satellite entities."
+                },
+                "device_id": {
+                    "name": "Devices",
+                    "description": "Devices whose Assist satellites should receive the announcement."
+                },
+                "area_id": {
+                    "name": "Areas",
+                    "description": "Areas whose Assist satellites should receive the announcement."
+                },
+                "floor_id": {
+                    "name": "Floors",
+                    "description": "Floors whose Assist satellites should receive the announcement."
+                },
+                "label_id": {
+                    "name": "Labels",
+                    "description": "Labels whose Assist satellites should receive the announcement."
+                },
+                "ttl_seconds": {
+                    "name": "Queue expiry",
+                    "description": "Maximum number of seconds a busy satellite may wait for delivery."
+                }
+            }
         },
-        "whole_home": {
-          "name": "Whole home",
-          "description": "Send to every announcement-capable Assist satellite except the origin."
+        "enable_quiet_hours": {
+            "name": "Enable Quiet Hours schedule",
+            "description": "Turn on the saved Quiet Hours schedule. If Quiet Hours is due now, it starts immediately."
         },
-        "entity_id": {
-          "name": "Assist satellites",
-          "description": "One or more Assist satellite entities."
-        },
-        "device_id": {
-          "name": "Devices",
-          "description": "Devices whose Assist satellites should receive the announcement."
-        },
-        "area_id": {
-          "name": "Areas",
-          "description": "Areas whose Assist satellites should receive the announcement."
-        },
-        "floor_id": {
-          "name": "Floors",
-          "description": "Floors whose Assist satellites should receive the announcement."
-        },
-        "label_id": {
-          "name": "Labels",
-          "description": "Labels whose Assist satellites should receive the announcement."
-        },
-        "ttl_seconds": {
-          "name": "Queue expiry",
-          "description": "Maximum number of seconds a busy satellite may wait for delivery."
+        "disable_quiet_hours": {
+            "name": "Disable Quiet Hours schedule",
+            "description": "Turn off the saved Quiet Hours schedule. Speaker and wake-word settings changed by Quiet Hours are restored when they have not been changed since."
         }
-      }
     },
-    "enable_quiet_hours": {
-      "name": "Enable Quiet Hours schedule",
-      "description": "Turn on the saved Quiet Hours schedule. If Quiet Hours is due now, it starts immediately."
-    },
-    "disable_quiet_hours": {
-      "name": "Disable Quiet Hours schedule",
-      "description": "Turn off the saved Quiet Hours schedule. Speaker and wake-word settings changed by Quiet Hours are restored when they have not been changed since."
-    }
-  },
     "issues": {
         "assistant_storage_repair": {
-      "title": "Extended OpenAI assistant storage needs attention",
-      "description": "**{store}** for **{assistant}** needs recovery. Preserve the existing files and backups. If a restore is pending, restart Home Assistant to resume it. Otherwise review Backup & Restore and recover into a clean assistant when needed."
-    },
-    "retired_model": {
+            "title": "Extended OpenAI assistant storage needs attention",
+            "description": "**{store}** for **{assistant}** needs recovery. Preserve the existing files and backups. If a restore is pending, restart Home Assistant to resume it. Otherwise review Backup & Restore and recover into a clean assistant when needed."
+        },
+        "retired_model": {
             "title": "Retired model choices for an Extended OpenAI assistant",
             "description": "OpenAI rejected **{model}** for **{assistant}** after the scheduled shutdown date (**{shutdown_at}**). For a conversation assistant, check Assistant → Model & provider and model overrides in Request Rules. For an AI Task agent, choose Reconfigure on that agent in Home Assistant."
         }

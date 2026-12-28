@@ -192,7 +192,8 @@ export function refreshMountedParameters(panel) {
     const field = control.closest("[data-setting]");
     const state = modelFieldPresentation(panel, key, panel._draft?.[key]);
     const unavailable = !supported || state.visible === false || Boolean(state.disabled);
-    const repairable = key === "reasoning_effort" ? state.repairable : control.type === "text";
+    const repairable = key === "reasoning_effort" ? state.repairable
+      : ["string", "boolean"].includes(typeof panel._draft?.[key]);
     const disabled = unavailable && !repairable;
     // A cold lookup can enable a selector still showing fallback choices.
     // Leave authored selections and invalid saved-value placeholders alone.

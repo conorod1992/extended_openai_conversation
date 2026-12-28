@@ -1103,7 +1103,21 @@ class QuietHoursManager:
             elif entity_id in pending:
                 status = "pending_application"
             elif entity_id in observed:
-                status = "unowned"
+                unchanged = self._unchanged_observation(entity_id)
+                target = selected[entity_id]
+                if unchanged is None or not self._control_values_equal(
+                    target.kind, current, unchanged[1]
+                ):
+                    status = "unowned"
+                elif (
+                    current > target.value + _VOLUME_TOLERANCE
+                    if volume
+                    else current != target.value
+                ):
+                    # The policy can be durable before its first device write.
+                    status = "pending_application"
+                else:
+                    status = "already_quiet"
             else:
                 continue
             result.append(
@@ -1265,63 +1279,18 @@ class QuietHoursManager:
                         period_started_at=new_period.start.isoformat(),
                         period_ends_at=new_period.end.isoformat(),
                     )
-                    # Saving a policy must not erase observations that released
-                    # ownership or protect an unapplied intent's baseline. Only
-                    # a changed target can reconsider unowned controls of that
-                    # kind; schedule/other-control edits do not reclaim them.
-                    changed_domains = set()
-                    if candidate.max_volume != previous.max_volume:
-                        changed_domains.add("media_player")
-                    if candidate.wake_sound != previous.wake_sound:
-                        changed_domains.add("switch")
-
-                    def needs_recheck(entity_id: str) -> bool:
-                        domain = entity_id.partition(".")[0]
-                        if domain not in changed_domains:
-                            return False
-                        if domain == "media_player":
-                            current = _current_volume(self.hass, entity_id)
-                            return (
-                                current is None
-                                or current > candidate.max_volume + _VOLUME_TOLERANCE
-                            )
-                        return candidate.wake_sound != "unchanged" and _current_switch(
-                            self.hass, entity_id
-                        ) is not (candidate.wake_sound == "on")
-
-                    controls = self._active.get("controls", {})
-                    pending = self._active.get("pending_controls", {})
-                    protected = controls.keys() | pending.keys()
-                    observed = list(
+                    # A policy save is not permission to reclaim a released
+                    # device. Keep observations, including detached ones, until
+                    # reconciliation can verify any untouched baseline.
+                    self._active["observed_controls"] = list(
                         dict.fromkeys(
                             [
                                 *self._active.get("observed_controls", []),
-                                *controls,
-                                *pending,
+                                *self._active.get("controls", {}),
+                                *self._active.get("pending_controls", {}),
                             ]
                         )
                     )
-                    self._active["observed_controls"] = observed = [
-                        entity_id
-                        for entity_id in observed
-                        if entity_id in protected or not needs_recheck(entity_id)
-                    ]
-                    if "observed_identities" in self._active:
-                        self._active["observed_identities"] = {
-                            key: identity
-                            for key, identity in self._active[
-                                "observed_identities"
-                            ].items()
-                            if key in observed
-                        }
-                    if detached_observations := self._active.get(
-                        "detached_observations"
-                    ):
-                        self._active["detached_observations"] = {
-                            key: identity
-                            for key, identity in detached_observations.items()
-                            if identity[0] not in changed_domains
-                        }
                 persistence_started = True
                 await self._async_save_locked()
             except BaseException as err:
@@ -1710,6 +1679,7 @@ class QuietHoursManager:
                         )
                     self._active["observed_controls"] = sorted(controls)
                     self._active.pop("detached_observations", None)
+                    self._active.pop("unchanged_values", None)
                     self._active["pending_controls"] = {}
                     self._active["observed_identities"] = {
                         key: identity
@@ -2753,6 +2723,21 @@ class QuietHoursManager:
             attributed or not context_id or not getattr(context, "user_id", None)
         )
 
+    def _unchanged_observation(self, entity_id: str) -> tuple[str, float | bool] | None:
+        """Only an untouched, identified device can follow a changed target.
+
+        A released control and legacy observations without a known starting
+        value stay protected. Key by the same physical identity as a detached
+        observation so renames do not transfer the exception to another device.
+        """
+        active = self._active or {}
+        identity = active.get("observed_identities", {}).get(entity_id)
+        if not identity:
+            return None
+        key = _detached_control_key(identity)
+        value = active.get("unchanged_values", {}).get(key)
+        return (key, value) if value is not None else None
+
     def _control_application_suppressed(
         self, entity_id: str, controls: Mapping[str, Any]
     ) -> bool:
@@ -2771,6 +2756,7 @@ class QuietHoursManager:
             entity_id in observed
             and entity_id not in pending
             and entity_id not in controls
+            and self._unchanged_observation(entity_id) is None
         )
 
     async def _async_apply_volume_locked(
@@ -3019,7 +3005,22 @@ class QuietHoursManager:
                 await self._async_save_control_state_locked()
             return cast(dict[str, Any], existing)
         if entity_id in observed and entity_id not in pending:
-            return None
+            observation = self._unchanged_observation(entity_id)
+            if observation is None:
+                return None
+            key, baseline = observation
+            identity = self._entity_registry_identity(entity_id)
+            if identity is None or _detached_control_key(identity) != key:
+                return None
+            if not self._control_values_equal(kind, original, baseline):
+                # This initially quiet device also changed independently.
+                # Remember that even if it later returns to its first value.
+                self._active["unchanged_values"].pop(key)
+                await self._async_save_control_state_locked()
+                return None
+            if not needs_action:
+                return None
+            self._active["unchanged_values"].pop(key)
         intent = pending.get(entity_id)
         if intent is not None:
             same_baseline = (
@@ -3070,11 +3071,16 @@ class QuietHoursManager:
                 "baseline_context_id": self._control_context_id(entity_id),
                 **({"registry_identity": identity} if identity else {}),
             }
-            observed.append(entity_id)
+            if entity_id not in observed:
+                observed.append(entity_id)
         if identity := intent.get("registry_identity"):
             self._active.setdefault("observed_identities", {})[entity_id] = list(
                 identity
             )
+            if not needs_action:
+                self._active.setdefault("unchanged_values", {})[
+                    _detached_control_key(identity)
+                ] = original
         if needs_action:
             pending[entity_id] = {**intent, "quiet_value": desired}
         else:
@@ -3412,6 +3418,7 @@ class QuietHoursManager:
                     control["restore_before_apply"] = True
             if not preserve_released:
                 self._active.pop("detached_observations", None)
+                self._active.pop("unchanged_values", None)
             if (
                 retained_observations
                 or detached
@@ -3696,6 +3703,32 @@ class QuietHoursManager:
                 identities[entity_id] = list(identity)
         if identities:
             normalized["observed_identities"] = identities
+        unchanged = value.get("unchanged_values", {})
+        if not isinstance(unchanged, Mapping):
+            raise ValueError("Quiet Hours saved starting values are invalid")
+        if unchanged:
+            eligible = {
+                _detached_control_key(identity): identity[0]
+                for entity_id, identity in identities.items()
+                if entity_id not in pending and entity_id not in normalized["controls"]
+            }
+            eligible.update(
+                (key, identity[0])
+                for key, identity in normalized.get("detached_observations", {}).items()
+                if key not in normalized.get("detached_controls", {})
+            )
+            for key, baseline in unchanged.items():
+                control_domain = eligible.get(key)
+                if not (
+                    (control_domain == "switch" and isinstance(baseline, bool))
+                    or (
+                        control_domain == "media_player"
+                        and type(baseline) in (float, int)
+                        and 0 <= baseline <= 1
+                    )
+                ):
+                    raise ValueError("Quiet Hours saved starting value is invalid")
+            normalized["unchanged_values"] = dict(unchanged)
         return normalized
 
     def _normalize_owned_control_context(

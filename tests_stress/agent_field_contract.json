@@ -650,6 +650,26 @@
         "reason": "Payload shape and limits: maximal_agent_fixture.py and focused real-HA acceptance tests."
       }
     },
+    "CONF_PROVIDER_TIMEOUT": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "standard",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "Tested by test_provider_reply_limits.py and maximal_agent_fixture.py."
+      }
+    },
+    "CONF_READ_ONLY": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "standard",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "The maximal fixture enables the restriction. test_read_only_assistant.py verifies queue, rule, transfer and provider behavior in Home Assistant."
+      }
+    },
     "CONF_REASONING_EFFORT": {
       "save_reload": "config_subentry",
       "persistence": "ha_config_entries",
@@ -678,6 +698,16 @@
       "coverage": {
         "kind": "covered_separately",
         "reason": "test_assistant_response_preferences.py checks configuration round trips and the provider request for supported models."
+      }
+    },
+    "CONF_SATELLITE_PROVIDER_TIMEOUT": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "standard",
+      "coverage": {
+        "kind": "covered_separately",
+        "reason": "Tested by test_provider_reply_limits.py and maximal_agent_fixture.py."
       }
     },
     "CONF_SERVICE_TIER": {
@@ -781,6 +811,16 @@
       }
     },
     "CONF_SPEECH_REGEX_REPLACEMENTS": {
+      "save_reload": "config_subentry",
+      "persistence": "ha_config_entries",
+      "backup": "full_and_setup",
+      "migration": "special",
+      "coverage": {
+        "kind": "combinatorial_dimension",
+        "dimension": "speech_behavior"
+      }
+    },
+    "CONF_SPEECH_SKIP_STRUCK": {
       "save_reload": "config_subentry",
       "persistence": "ha_config_entries",
       "backup": "full_and_setup",

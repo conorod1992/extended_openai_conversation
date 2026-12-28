@@ -516,6 +516,7 @@ async def test_provider_result_records_usage_archive_and_successful_continuity(
             "claim-token",
             chat_log.content,
             extra_system_prompt=None,
+            memory_use=None,
         )
     else:
         entity._continuity.async_record_success.assert_not_awaited()

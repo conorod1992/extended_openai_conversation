@@ -7,6 +7,7 @@ function, event listener, or shared session is modified.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 import json
 from typing import Any, Literal, cast
@@ -21,6 +22,8 @@ from homeassistant.components.recorder.util import session_scope
 from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 
+from .public_errors import RecorderProblem, RecorderReadError
+
 MAX_RECORDER_ROWS = 1000
 # Coarse periods consume hourly inputs before HA reduces them. Permit at least
 # two full leap years of inputs, while keeping a separate finite SQL work cap.
@@ -31,18 +34,11 @@ MAX_RECORDER_RESULT_BYTES = 24_000
 
 
 def _limit_error() -> HomeAssistantError:
-    return HomeAssistantError(
-        "Recorder result exceeds the row or byte safety budget; request fewer IDs, "
-        "a shorter time range, or a coarser statistics period. No partial result was returned."
-    )
+    return RecorderReadError(RecorderProblem.LIMIT)
 
 
 def _statistics_work_limit_error() -> HomeAssistantError:
-    return HomeAssistantError(
-        "Recorder statistics aggregation exceeds the row or byte safety budget; "
-        "request fewer IDs or fewer calendar periods. Day, week, month and year "
-        "queries expand to whole calendar periods. No partial result was returned."
-    )
+    return RecorderReadError(RecorderProblem.WORK_LIMIT)
 
 
 class _ReadBudget:
@@ -201,32 +197,65 @@ def bounded_history(hass: Any, *args: Any) -> list[list[dict[str, Any]]]:
         return _checked_result(rows)
 
 
-def bounded_statistics(
-    hass: Any,
-    start_time: datetime,
-    end_time: datetime | None,
-    statistic_ids: set[str] | None,
-    period: Literal["5minute", "hour", "day", "week", "month", "year"],
-    units: dict[str, str] | None,
-    types: set[Any],
-) -> dict[str, Any]:
-    """Bound aggregate input work separately from the final returned series."""
+type StatisticPeriod = Literal["5minute", "hour", "day", "week", "month", "year"]
+
+
+@contextmanager
+def statistics_session(hass: Any, period: StatisticPeriod) -> Iterator[Session]:
+    """Share one SQL budget across all series, metadata and conversion groups."""
     aggregation = period in {"day", "week", "month", "year"}
     budget = _ReadBudget(
         MAX_STATISTICS_AGGREGATION_ROWS if aggregation else MAX_RECORDER_ROWS,
         aggregation=aggregation,
     )
     with session_scope(hass=hass, read_only=True) as session:
-        result = statistics._statistics_during_period_with_session(
-            hass,
-            cast(Session, _BoundedSession(session, budget)),
-            start_time,
-            end_time,
-            statistic_ids,
-            period,
-            units,
-            types,
+        yield cast(Session, _BoundedSession(session, budget))
+
+
+def statistics_rows(
+    hass: Any,
+    session: Session,
+    start_time: datetime,
+    end_time: datetime | None,
+    statistic_ids: set[str] | None,
+    period: StatisticPeriod,
+    units: dict[str, str] | None,
+    types: set[Any],
+) -> dict[str, Any]:
+    """Keep the private HA aggregation call in one compatibility boundary."""
+    return statistics._statistics_during_period_with_session(
+        hass,
+        session,
+        start_time,
+        end_time,
+        statistic_ids,
+        period,
+        units,
+        types,
+    )
+
+
+def checked_statistics_result(result: dict[str, Any], row_count: int) -> dict[str, Any]:
+    """Count all returned rows and include measurement metadata in the byte limit."""
+    if row_count > MAX_RECORDER_ROWS:
+        raise _limit_error()
+    return _checked_result(result)
+
+
+def bounded_statistics(
+    hass: Any,
+    start_time: datetime,
+    end_time: datetime | None,
+    statistic_ids: set[str] | None,
+    period: StatisticPeriod,
+    units: dict[str, str] | None,
+    types: set[Any],
+) -> dict[str, Any]:
+    """Preserve the row-only contract for existing templates and composites."""
+    with statistics_session(hass, period) as session:
+        result = statistics_rows(
+            hass, session, start_time, end_time, statistic_ids, period, units, types
         )
-        if sum(len(rows) for rows in result.values()) > MAX_RECORDER_ROWS:
-            raise _limit_error()
-        return _checked_result(result)
+        return checked_statistics_result(
+            result, sum(len(rows) for rows in result.values())
+        )

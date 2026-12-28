@@ -1,11 +1,12 @@
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
+import {frontendAsset} from "./fixture-assets.mjs";
 
 for (const bundled of [false, true]) {
   test(`Prompt controls remain editable while attribute code loads (${bundled ? "bundle" : "source"})`, async ({page}) => {
     const errors = trackPageErrors(page);
     let release;
-    await page.route(/\/exposed-attributes-ui(?:-[^/]+)?\.js$/, async (route) => {
+    await page.route(frontendAsset("exposed-attributes-ui.js", bundled), async (route) => {
       await new Promise((resolve) => { release = resolve; });
       await route.continue();
     });
@@ -29,7 +30,7 @@ for (const bundled of [false, true]) {
 test("saved device assignments hydrate after the Voice policy core and survive route changes", async ({page}) => {
   const errors = trackPageErrors(page);
   let release;
-  await page.route(/\/voice-identity-ui\.js$/, async (route) => {
+  await page.route(frontendAsset("voice-identity-ui.js"), async (route) => {
     await new Promise((resolve) => { release = resolve; });
     await route.continue();
   });
@@ -59,7 +60,7 @@ test("saved device assignments hydrate after the Voice policy core and survive r
 
 test("a delayed mapping module cannot decorate a later route", async ({page}) => {
   let release;
-  await page.route(/\/voice-identity-ui\.js$/, async (route) => {
+  await page.route(frontendAsset("voice-identity-ui.js"), async (route) => {
     await new Promise((resolve) => { release = resolve; });
     await route.continue();
   });

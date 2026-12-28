@@ -180,6 +180,7 @@ def overview_agent_projection(
             "effective_function_count",
             "function_group_count",
             "archive_enabled",
+            "read_only",
             "tokens_today",
         ),
     )

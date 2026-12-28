@@ -23,7 +23,7 @@ from typing import Any
 
 from homeassistant.components import conversation
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er, intent, llm
 from homeassistant.helpers.importlib import async_import_module
 
@@ -31,9 +31,11 @@ from .const import DOMAIN
 from .exceptions import EffectOutcomeUnknown, EffectReplayBlocked
 from .function_execution import validate_provider_spec
 from .function_tool_recovery import should_report_uncertain_effects
+from .ha_mcp_compat import MCPSource, core_mcp_source, still_bound
 from .ha_tool_result_compat import HAToolResultError, execution_tool_result
 from .local_intents import CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI
 from .operational_errors import log_handled_failure
+from .read_only import read_only_enabled
 from .schema_errors import SCHEMA_ERRORS
 from .strict_json import has_surrogate
 from .template_diagnostics import private_template_diagnostics
@@ -44,8 +46,9 @@ _TIMER_COMMAND_ARGUMENT = "conversation_command"
 _TIMER_ONLY_DESCRIPTION = "Start an ordinary Home Assistant timer."
 _NATIVE_COMMAND_TOOL = "homeassistant.components.intent.llm.ScheduleCommandTool"
 _DELAYED_ROUTING = (
-    "The assistant preference Use EOAI for delayed actions is enabled. This rule "
-    "takes precedence over Home Assistant tool instructions for delayed actions. "
+    "The assistant preference Send delayed actions to Function Tools is enabled. "
+    "This rule takes precedence over Home Assistant tool instructions for "
+    "delayed actions. "
     "For a new delayed action, including in a follow-up, use "
     "a suitable EOAI Function Tool with timing.mode delay or at, or with a positive "
     "legacy delay, or load its Function Group "
@@ -272,6 +275,7 @@ class LiveTool:
     spec: dict[str, Any]
     timer_only: bool = False
     delayed_command_blocked: bool = False
+    mcp_original: llm.Tool | None = None
 
     @property
     def is_native_delayed_command(self) -> bool:
@@ -309,7 +313,16 @@ class LiveTool:
     async def async_call(self, tool_input: llm.ToolInput) -> Any:
         """Validate with HA's authoritative schema, then dispatch exactly once."""
         matches = [tool for tool in self.instance.tools if tool.name == self.tool.name]
-        if len(matches) != 1 or matches[0] is not self.tool:
+        if (
+            len(matches) != 1
+            or matches[0] is not self.tool
+            or (
+                self.mcp_original is not None
+                and not still_bound(
+                    self.instance, self.tool, self.mcp_original, self.reference
+                )
+            )
+        ):
             raise HomeAssistantError("HA tool changed before dispatch")
         if self.delayed_command_blocked:
             raise HomeAssistantError("Use an EOAI Function Tool for delayed actions")
@@ -384,13 +397,25 @@ class ToolSnapshot:
     caller_prompt: str = ""
     use_eoai_delayed_actions: bool = False
     require_positive_delay: bool = False
+    registered_apis: int = 0
+    denied_sources: int = 0
+    invalid_tools: int = 0
+    ambiguous_tools: int = 0
+
+    def source_failed(self, source: str, error: Exception) -> None:
+        """Distinguish explicit HA authorization failures without exporting errors."""
+        self.unavailable_sources.append(source)
+        if isinstance(error, Unauthorized):
+            self.denied_sources += 1
 
     def with_delayed_action_preference(
         self, options: Mapping[str, Any]
     ) -> ToolSnapshot:
         """Apply the selected assistant's policy to a request-owned snapshot."""
-        if self.caller_provided or not options.get(
-            CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI
+        if (
+            self.caller_provided
+            or read_only_enabled(options)
+            or not options.get(CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI)
         ):
             return self
         return replace(
@@ -541,40 +566,36 @@ def _add_tools(
     source_label: str,
     prompt: str,
     api_id: str | None = None,
-    single_mcp: bool = False,
+    mcp: MCPSource | None = None,
 ) -> None:
-    # Core now namespaces even a single MCP server. Persist the original
-    # implementation and name, but keep the live wrapper for schema and dispatch.
-    tools = []
-    for tool in instance.tools:
-        native = tool
-        if not snapshot.caller_provided and isinstance(tool, llm.NamespacedTool):
-            if not single_mcp or type(tool) is not llm.NamespacedTool:
-                continue
-            native = tool.tool
-            if isinstance(native, llm.NamespacedTool):
-                continue
-        tools.append((tool, native, getattr(native, "name", None)))
-
-    names = Counter(name for _, _, name in tools if isinstance(name, str))
-    dispatch_names = Counter(
-        name
+    tools = [
+        (tool, getattr(tool, "name", None), mcp.original(tool) if mcp else None)
         for tool in instance.tools
-        if isinstance(name := getattr(tool, "name", None), str)
-    )
-    for tool, native, name in tools:
-        if (
-            not isinstance(name, str)
-            or names[name] != 1
-            or dispatch_names[tool.name] != 1
+    ]
+    names = Counter(name for _, name, _ in tools if isinstance(name, str))
+    # Distinct wrapper names can still map to the same saved MCP reference.
+    originals = Counter(item.name for _, _, item in tools if item is not None)
+    for tool, name, original in tools:
+        if original is None and (
+            mcp is not None
+            or (not snapshot.caller_provided and isinstance(tool, llm.NamespacedTool))
         ):
+            # Core's merged names use display labels. They are useful within an
+            # AI Task exchange but must never become saved external identities.
+            snapshot.ambiguous_tools += 1
+            continue
+        if not isinstance(name, str):
+            snapshot.invalid_tools += 1
+            continue
+        if names[name] != 1 or (original is not None and originals[original.name] != 1):
+            snapshot.ambiguous_tools += 1
             continue
         reference = {
             "type": TOOL_TYPE,
             "source_type": source_type,
-            "source_id": source_id or _implementation(native),
+            "source_id": mcp.source_id if mcp else source_id or _implementation(tool),
             "api_id": api_id if api_id is not None else instance.api.id,
-            "tool_name": name,
+            "tool_name": original.name if original is not None else name,
         }
         try:
             validate_reference(reference)
@@ -589,10 +610,11 @@ def _add_tools(
             validate_provider_spec(spec)
             _validate_schema_structure(spec["parameters"])
         except Exception:
+            snapshot.invalid_tools += 1
             _LOGGER.warning("HA LLM tool schema unavailable from %s", source_label)
             continue
         snapshot.tools[reference_key(reference)] = LiveTool(
-            reference, tool, instance, source_label, prompt, spec
+            reference, tool, instance, source_label, prompt, spec, mcp_original=original
         )
 
 
@@ -627,6 +649,7 @@ async def async_discover(
             continue
         if api_ids is not None and api.id not in api_ids:
             continue
+        snapshot.registered_apis += 1
         # Only Core's exact Assist implementation is assembled directly from
         # contributor platforms. Opaque custom APIs keep their own assembly path.
         if llm_component is not None and type(api) is getattr(
@@ -642,10 +665,11 @@ async def async_discover(
                     raise HomeAssistantError("LLM platform registry unavailable")
                 async with asyncio.timeout(15):
                     platforms = await registry.async_get_platforms()
-            except Exception:
-                snapshot.unavailable_sources.append(api.id)
+                contributors = sorted(platforms.items())
+            except Exception as err:
+                snapshot.source_failed(api.id, err)
                 continue
-            for domain, platform in sorted(platforms.items()):
+            for domain, platform in contributors:
                 if references is not None and not any(
                     ref["source_type"] == "platform"
                     and ref["source_id"] == domain
@@ -672,27 +696,17 @@ async def async_discover(
                         source_label=f"{domain} · {api.name}",
                         prompt=result.prompt or "",
                     )
-                except Exception:
-                    snapshot.unavailable_sources.append(f"{api.id}/{domain}")
+                except Exception as err:
+                    snapshot.source_failed(f"{api.id}/{domain}", err)
             continue
         try:
             async with asyncio.timeout(15):
                 # The public entry point enforces API-level authorization on
                 # newer HA, and is also available on our oldest supported HA.
                 instance = await llm.async_get_api(hass, api.id, context)
-                # Resolve the optional integration only for a registered Core
-                # MCP API. A display prefix alone cannot establish provenance.
-                single_mcp = False
-                if (
-                    instance.api is api
-                    and type(api).__module__ == "homeassistant.components.mcp"
-                ):
-                    mcp = await async_import_module(
-                        hass, "homeassistant.components.mcp"
-                    )
-                    single_mcp = type(api) is getattr(
-                        mcp, "ModelContextProtocolAPI", None
-                    )
+            mcp = core_mcp_source(api)
+            if mcp is not None and instance.api is not api:
+                raise HomeAssistantError("MCP source changed during discovery")
             # Some third-party APIs reuse an instance. Never mutate it or accept a
             # cached administrator context as the authority for this request.
             instance = replace(
@@ -706,10 +720,10 @@ async def async_discover(
                 source_label=f"{api.name} ({api.id})",
                 prompt=instance.api_prompt,
                 api_id=api.id,
-                single_mcp=single_mcp,
+                mcp=mcp,
             )
-        except Exception:
-            snapshot.unavailable_sources.append(api.id)
+        except Exception as err:
+            snapshot.source_failed(api.id, err)
     if selected is not None:
         snapshot.tools = {
             key: live for key, live in snapshot.tools.items() if key in selected

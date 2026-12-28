@@ -2,6 +2,8 @@
 
 Request Rules examine text received by Extended OpenAI Conversation before its normal provider request. They match requests locally and can run actions or route a request to AI.
 
+On a [read-only assistant](read-only-assistant.md), rules can still shape AI input. Local action rules stop without executing their actions, including when a later step would have continued to AI. The conversation cannot create new shortcuts.
+
 Before enabling a rule, review who can trigger it, how captured text is used and what its actions can do. A rule can start a script that affects other devices. [Permission checks](home-assistant-access.md#limits-of-permission-checks) cannot guarantee that every effect is safe.
 
 Open **Extended OpenAI > Capabilities > Request Rules**. Rules, groups, matching defaults, and equivalent phrases are stored locally per conversation agent and included in that agent's backup.
@@ -20,7 +22,9 @@ Open **Capabilities → Home Assistant & local handling → Request Rule creatio
 
 Under **Who can create Request Rules?**, choose **Administrators only**, **Selected signed-in users**, or **Anyone using this assistant**. Anyone includes people speaking through shared satellites without signing in. Guest Mode blocks creation unless you allow it here. Guest Mode tool and device restrictions still apply. Disabling creation keeps your audience settings for next time.
 
-If the panel says **Save unconfirmed**, select **Save changes** again to refresh the current settings without resending the edit. Your draft may still show the proposed audience. If EOAI could not verify the save or its rollback, Home Assistant may load different permissions on restart. Check the audience and Guest Mode setting again after Home Assistant restarts.
+If the panel says **Save unconfirmed**, choose **Refresh settings**. This checks the current settings without sending the edit again. If you still see **Unsaved changes**, the audience on screen may be your draft. Review it before saving. **Discard changes** clears this assistant’s unsaved settings across sections. It cannot undo a change already saved.
+
+If EOAI could not verify the save or its rollback, Home Assistant may load different permissions on restart. Check the audience and Guest Mode setting again after Home Assistant restarts.
 
 Try “When I say movie night, turn off the hall light and set the lounge light to 20 percent.” The built-in creation tool saves an enabled Request Rule with an exact trigger phrase. The tool does not run the actions. Check the rule under **Capabilities → Request Rules**. If the assistant cannot confirm the save, check there before asking again. **Preview match** tests the trigger without running it.
 
@@ -75,6 +79,16 @@ Turn on **Continue to AI** when the local sequence should run first and the prov
 
 A condition inside `if`, `choose`, `repeat`, or another nested sequence halts only the scope Home Assistant halts. A fatal wait timeout (`continue_on_timeout: false`) follows the failure path; `continue_on_timeout: true` can complete normally. Earlier successful side effects are not rolled back if a later step fails. Use native `variables` and service `response_variable` values in later script actions, including **Set conversation response** for templated replies. The separate success and failure responses are static text with optional sentence-pattern captures such as `{device}`.
 
+### A quick reply for one command
+
+For a frequent command such as “Turn off the hall lamp”, use **Equals**, choose **Run actions locally**, select **Light: Turn off** (`light.turn_off`) and pick the lamp. Leave **Continue to AI** off. Use a short **Success response** such as “Home Assistant accepted the request.” For **Failure response**, use “Check the lamp before asking again.” Confirm the phrase with **Preview match** before trying it on a safe test light. A successful service call alone cannot verify the physical result.
+
+**If you want an AI reply after the action**, consider what the model should receive. Sending the original command can lead to repeated actions. For an answer only, choose **Skip** under **Function Tools** in **Context and tools for this request only**. Local actions still run. To ask a separate question, send just the captured question or a custom request.
+
+EOAI stops a narrow repeat when an **Equals** rule forwards the original request after one direct `turn_on`, `turn_off` or `toggle` command. It checks the current caller, one resolved entity and the prepared service data. A plain command through `homeassistant` can match its equivalent on the entity’s domain. This check applies to matching service calls EOAI dispatches during the same handoff. It cannot catch every route to a device, actions inside external tools or scripts, overlapping target groups, or a separately spoken request.
+
+When AI fails to reply, check what the local rule already did before repeating anything. A rule can finish even if some steps were skipped or allowed to fail.
+
 ### Example: fast local script
 
 - Phrase: `good night`
@@ -124,7 +138,7 @@ For “Is the washing machine still running?”, leave exposed device states, Fu
 
 These settings do not change assistant permissions or remove information already shared in this conversation. For example, if the assistant mentioned your address earlier, it may still see that message even when you skip saved memories. Skipping a source does not delete its records. Start a fresh conversation to avoid carrying over earlier messages.
 
-If the model asks to run a function it used earlier, **Skip Function Tools** still blocks execution for this request. This includes configured and built-in functions, Function Groups, imported Home Assistant tools, memory and knowledge tools, and camera inspection. Automatic context can still be included unless you skip it separately.
+If the model asks to run a function it used earlier, choosing **Skip** for **Function Tools** still blocks execution for this request. This includes configured and built-in functions, Function Groups, imported Home Assistant tools, memory and knowledge tools, and camera inspection. Automatic context can still be included unless you skip it separately.
 
 These controls do not disable provider Web Search or limit custom templates, rule conditions or local actions. A rule can run local actions before sending text to AI. The next request uses the usual settings unless it matches a rule with its own skips.
 

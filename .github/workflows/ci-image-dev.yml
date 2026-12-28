@@ -161,7 +161,7 @@ jobs:
         run: |
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then docker pull "${IMAGE_NAME}:ha-dev"; fi
           docker run --rm "${IMAGE_NAME}:ha-dev" /opt/venv/bin/python \
-            -c 'from importlib.metadata import version; print("homeassistant=" + version("homeassistant")); print("pytest-homeassistant-custom-component=" + version("pytest-homeassistant-custom-component"))'
+            -c 'from importlib.metadata import version; print("homeassistant=" + version("homeassistant"))'
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
             -e EXPECTED_HA_CORE_SHA="${{ steps.ha.outputs.sha }}" \

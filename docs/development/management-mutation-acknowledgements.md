@@ -52,6 +52,15 @@ existing error-code field: `eoai_mutation_rejected`,
 `eoai_mutation_uncertain`, or `eoai_mutation_committed`, optionally suffixed
 with `_recovery_pending`. Successful response payloads are unchanged.
 
+EOAI's `AcknowledgedWriteStore` serializes direct saves per store and tracks
+the submitted object through HA's writer. An empty pending slot alone cannot
+confirm a save. An earlier delayed callback can take the explicit payload
+and fail its write. On failure EOAI retires only its own unconsumed generation.
+Reconciliation waits for the writer, rejects pending or overlapping views and
+invalidates the HA cache before reading. This check covers immediate writes
+through this store. HA config entries and scheduled telemetry have their own
+save semantics.
+
 Failed transactional saves remain uncertain even when reconciliation loads a
 usable generation: readback alone does not certify the write's durability.
 Restore reports rejection after a completed rollback, uncertainty when its

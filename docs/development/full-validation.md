@@ -1,21 +1,64 @@
 # Full validation
 
-Manual validation defaults to **quick**. It runs the ordinary workflows and
-heavy Enhanced campaigns, excluding long-lifetime soaks, generator proofs
-and release certification. Use this mode while iterating. A successful quick
-run cannot certify a release.
-
-Select **full** explicitly for a settled release candidate. It runs both
-long-lifetime partitions and the full generator proofs.
-After all 27 test workflows pass, programme certification checks both official
-Container architectures and the complete candidate-bound execution evidence.
-The stable HA version comes from this cohort's Enhanced certification artifact.
-HA dev is resolved once and passed to every dev consumer as an immutable SHA.
+Use **quick** for a preflight. Use **full** when you need programme
+certification. Both modes select the same tests for the same changes. A
+quick run can take almost as long as a full run. Only full mode dispatches
+`nightly-programme.yml` after the selected tests succeed.
 
 ```sh
-gh workflow run full-validation.yml -f mode=quick
-gh workflow run full-validation.yml -f mode=full -f seed=42 -f ha_dev_sha=FULL_SHA
+gh workflow run full-validation.yml --ref BRANCH -f mode=quick
+gh workflow run full-validation.yml --ref BRANCH -f mode=full -f seed=42 -f ha_dev_sha=FULL_SHA
 ```
+
+Replace `BRANCH` with the branch to test. For a release, select `develop`.
+Omit `ha_dev_sha` to resolve Home Assistant Core dev once for the run, or
+supply its full commit ID to reproduce a result. The seed controls the
+Enhanced stress inputs. The stable HA version used for certification comes
+from the Enhanced certification artifact for this run.
+
+## What runs
+
+The parent selects **15 to 23 test workflows**. The result summary shows
+the chosen upgrade and SDK coverage, conditional checks inside and outside
+this run, and links to the children. Selection compares the candidate
+with the latest published release. A PR has its own comparison and
+[selection policy](actions-policy.md).
+
+- `ci/validation_inventory.py` lists the test workflows. Eight depend on
+  the changed paths. The scheduled mutation workflow runs separately.
+- `ci/release_scope.py` selects those eight workflows and controls external
+  Recorder databases, cross-engine handoff, the breadth of process recovery
+  and upcoming HA coverage, and intermediate SDK versions.
+- `ci/upgrade_policy.py` selects the latest release alone or adds the
+  historical migration versions. If the file comparison reaches GitHub's
+  300-file limit, the parent includes all conditional checks, historical
+  upgrades and intermediate SDKs.
+- Enhanced uses the heavy `release` selection in `ci/actions_schedule.py`.
+  It includes the live-transition and core parts of feature-crossroads.
+  The two planner proofs, large installations and long-lifetime processes
+  have separate coverage.
+
+## Running additional checks
+
+To check both the reload and uninterrupted processes through the real
+upload deadline, use the weekly timing profile. To stress a populated
+system, run the large-installation campaign on the same commit.
+
+```sh
+gh workflow run enhanced-stress.yml --ref BRANCH -f campaign=long-lifetime -f intensity=heavy -f lifetime_profile=weekly -f seed=42
+gh workflow run enhanced-stress.yml --ref BRANCH -f campaign=large-installation -f intensity=heavy -f seed=42
+```
+
+The shorter `full-validation` **timing profile** belongs to the manual
+Enhanced workflow. It advances the upload scheduler clock for one cleanup
+check. Neither Full Validation mode dispatches the lifetime tests. See
+[Enhanced acceptance](enhanced-stress.md) for timings and assertions.
+
+Generator proofs, latency diagnostics, race amplification, mutation and
+iOS Companion acceptance run independently. Live OpenAI acceptance calls
+paid external providers and requires its own separate run. See
+[Release certification](release-certification.md) for the other release
+requirements.
 
 ## Overall result
 
@@ -25,8 +68,7 @@ for their terminal results. The parent remains running while tests run. It
 turns green only when every selected workflow succeeds, including programme
 certification in full mode. Failed launches, failed tests, cancellations and
 unavailable child status fail the parent. Its summary links every child and
-lists intentional quick-mode exclusions. The parent has a six-hour deadline;
-a timeout cannot be mistaken for a passing validation.
+shows the selected scope. The parent fails if it exceeds six hours.
 
 The parent uploads the completed `full-validation-cohort` proof used by release
 certification. Temporary refs are removed after completed cohorts. The hourly
@@ -34,30 +76,6 @@ cleanup workflow also removes refs from cancelled attempts once the cancellation
 is at least an hour old and every workflow on the branch has finished. It verifies
 the ref still points to the cancelled attempt's commit. Quick runs never authorize
 a release.
-
-Full mode dispatches Enhanced first, then gives both heavy lifetime
-partitions up to ten minutes to start before dispatching the shorter workflows.
-Enhanced likewise uses a separate lifetime matrix and a start observer before
-releasing its remaining jobs. The observer waits for starts, not successful
-completion. The 10–12 minute reload and uninterrupted soaks run concurrently
-with the rest of validation. Quick, daily, and browser-only selections retain
-their existing inventories and do not wait for unselected lifetime work.
-
-This head start is a scheduling hint only. An unavailable status API or bounded
-wait expiry releases all remaining tests. Reads use the recorded attempt and
-candidate SHA. Completed failures also release the fan-out, while the existing
-job-result, execution-inventory, environment, duration, and final certification
-checks continue to reject missing or failed lifetime coverage. The legacy
-asynchronous dispatcher leaves this scheduling hint to Enhanced itself.
-
-Both lifetime variants retain nine resource windows, at least 41 workload rounds,
-and the reload, cancellation, recovery, maintenance, and health checks. The
-`full-validation` profile requires at least 630 elapsed seconds and 500 idle
-seconds per process. A controlled clock advances the transfer scheduler to the
-production 15-minute upload deadline in the penultimate window. The scheduled
-callback must reclaim the upload before a fresh transfer and the final healthy
-window. Certification records the profile and checks measurements from both
-processes. The weekly Enhanced run still crosses the deadline in real time.
 
 Fixture metadata is read in batches of eight while newest-compatible selection
 and metadata-error handling remain ordered. Programme certification collects up
@@ -69,9 +87,9 @@ extra API traffic while long test workflows, including cold native builds, run.
 `full-validation-collect.yml` remains available to recover older asynchronous
 cohorts. It identifies the parent by its workflow path, since a generated run
 title is not the workflow name. Recovery publishes the **Full validation
-results** check, a result table and a terminal artifact; unsuccessful validation
+results** check, a result table and a terminal artifact. Unsuccessful validation
 also fails the collector job. The listener must be on the default branch for
-automatic completion callbacks. Missed callbacks can be recovered manually:
+automatic completion callbacks. Use the dispatch run ID to recover a missing result.
 
 ```sh
 gh workflow run full-validation-collect.yml -f parent_run_id=DISPATCH_RUN_ID
@@ -85,14 +103,14 @@ silently replacing a recorded attempt.
 Weekly Enhanced coverage retains generated configurations exercised through real
 HA and the SDK, plus the cheap field/enum classification smoke test. The full
 fixed-seed generator completeness/reproducibility proofs run weekly, on PRs
-that change their inputs, on explicit dispatch, and in full candidate validation.
+that change their inputs, and on explicit dispatch.
 They run once, independently of the normal/heavy campaign multiplier.
 
 `ci/campaign_owners.json` assigns overlapping files to one same-environment
 campaign. The reviewed execution contract assigns their semantic counters to
-that owner too. Standalone campaigns run their owned cases; consult this map
-when selecting specialists (for example, restore recovery belongs to
-`persistence`, process-kill restart tests to `process-chaos`).
+that owner too. Consult the map before running a specialist. For example, restore
+recovery belongs to `persistence` and process-kill restart tests belong to
+`process-chaos`.
 
 The programme coverage guard preserves the pre-consolidation union of mandatory
 cases and all semantic minimums. Different HA versions, browser engines, and
@@ -106,6 +124,3 @@ warming remains available there with `warm_only=true`. **iOS Fast Avrea** is
 a separate manual workflow using `avrea-macos-27-8-vcpu` and Avrea's exact
 native bundle cache. Both workflows run the same iOS journey independently of
 Full Validation and release certification.
-
-Live OpenAI workflows remain separate because they call paid external providers.
-See [Actions execution policy](actions-policy.md) for PR selection and cadence.

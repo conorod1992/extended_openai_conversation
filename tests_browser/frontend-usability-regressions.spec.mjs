@@ -372,12 +372,16 @@ test("Usage unavailable dependencies do not become zero totals or reassuring emp
   await expect(panel.locator(".metric-grid").first()).toContainText("9,999");
   await expect(panel.locator("[data-eoc-usage-diagnostics]")).not.toContainText("No failed runs were found");
   await expect(panel.locator("[data-eoc-usage-runs]")).toContainText("Loading recent runs");
+  await page.locator("html").evaluate(html => { html.dir = "rtl"; });
   await page.evaluate(() => window.releaseUsageRuns());
   await expect(panel.locator("[data-eoc-usage-runs]")).toContainText("Recent runs unavailable");
+  await expect(panel.locator("[data-eoc-usage-runs] td[colspan]")).toHaveCSS("direction", "ltr");
   await expect(panel.locator("[data-eoc-usage-runs]")).not.toContainText("No saved recent runs");
   await page.evaluate(() => { window.usageFails = false; });
   await panel.getByRole("button", {name:"Retry usage loading", exact:true}).first().click();
   await expect(panel.locator("[data-eoc-usage-runs]")).toContainText("No saved recent runs");
+  await expect(panel.locator("[data-eoc-usage-runs] td[colspan]")).toHaveCSS("direction", "ltr");
+  await expect(panel.locator("[data-eoc-usage-diagnostics] p").first()).toHaveCSS("direction", "ltr");
   await expect(panel.locator("[data-eoc-usage-diagnostics]")).toContainText("No failed runs were found");
   await expect(panel.locator(".metric-grid").first()).not.toContainText("unavailable");
   await expect(panel.locator("[data-eoc-usage-warnings]")).toContainText("Usage totals need storage repair.");

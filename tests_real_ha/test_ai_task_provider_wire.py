@@ -1205,3 +1205,60 @@ async def test_ai_task_combines_final_response_messages_and_omits_commentary(
         {"answer": "hello"} if structured else "First answer\n\nSecond answer"
     )
     _assert_paths(wire, API_MODE_RESPONSES, 1)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("limit", [37, 600, None, "legacy"])
+async def test_nested_task_owns_its_provider_deadline(hass, monkeypatch, mode, limit):
+    """AI Task keeps its own deadline inside a voice request and outside it."""
+    from custom_components.extended_openai_conversation_responses.request_origin import (
+        bind_request_satellite,
+    )
+    from tests_real_ha import test_ai_task_runtime
+
+    if limit == "legacy":
+        previous = dict(test_ai_task_runtime.DEFAULT_AI_TASK_OPTIONS)
+        previous.pop("provider_timeout")
+        monkeypatch.setattr(test_ai_task_runtime, "DEFAULT_AI_TASK_OPTIONS", previous)
+    options = (
+        {"provider_timeout": limit, "satellite_provider_timeout": 9}
+        if isinstance(limit, int)
+        else {}
+    )
+    entry, entity_id = await _task_entity(hass, mode, **options)
+    if limit == "legacy":
+        (task,) = entry.subentries.values()
+        assert "provider_timeout" not in task.data
+    raw = _raw_client(SimpleNamespace(_client=entry.runtime_data))
+    wire = _wire(monkeypatch, entry, [_text_reply(mode, "Ready.")] * 2)
+    phases = []
+
+    async def send(request, *args, **kwargs):
+        phases.append(request.extensions["timeout"])
+        return await wire.send(request, *args, **kwargs)
+
+    monkeypatch.setattr(raw._client, "send", send)
+    expected = options.get("provider_timeout", 600)
+    clock = asyncio.get_running_loop().time
+    for origin in ("assist_satellite.room", None):
+        with bind_request_satellite(hass, origin):
+            started = clock()
+            result = await ai_task.async_generate_data(
+                hass,
+                task_name="Independent budget",
+                entity_id=entity_id,
+                instructions="Ready?",
+            )
+            elapsed = clock() - started
+        assert result.data == "Ready."
+        phase = phases[-1]
+        assert phase["connect"] == 5
+        assert phase["pool"] == phase["write"] == phase["read"]
+        assert expected - elapsed - 0.001 <= phase["read"] <= expected
+        assert not wire.requests[-1]["body"].keys() & {
+            "timeout",
+            "provider_timeout",
+            "satellite_provider_timeout",
+        }
+    assert len(phases) == len(wire.requests) == 2
+    assert raw.max_retries == 0

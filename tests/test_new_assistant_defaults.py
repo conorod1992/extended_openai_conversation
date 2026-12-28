@@ -1,5 +1,6 @@
 """Creation defaults cannot migrate legacy or explicit model selections."""
 
+import asyncio
 from datetime import date
 from types import SimpleNamespace
 
@@ -153,7 +154,18 @@ async def test_migration_only_replaces_an_omitted_direct_model(
     hass, monkeypatch, kind, provider_data, options, replacement
 ):
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    from custom_components.extended_openai_conversation_responses import request_rules
+    from custom_components.extended_openai_conversation_responses import (
+        model_lifecycle,
+        request_rules,
+    )
+    from homeassistant.helpers import config_validation as cv
+
+    # Match the running Core path. Home Assistant installs its own template
+    # context in the executor while validating the proposed replacement.
+    monkeypatch.setattr(
+        model_lifecycle, "async_get_hass_or_none", cv.async_get_hass_or_none
+    )
+    hass.async_add_executor_job.side_effect = asyncio.to_thread
 
     async def read_rules(_hass, _entry_id, _subentry_id):
         return []
@@ -164,6 +176,7 @@ async def test_migration_only_replaces_an_omitted_direct_model(
     hass.config_entries.async_entries.return_value = [entry]
 
     assert await _async_migrate_saved_assistant(hass, entry, subentry, legacy=False)
+    hass.async_add_executor_job.assert_awaited()
 
     if replacement is None:
         expected = options
@@ -183,6 +196,7 @@ async def test_migration_only_replaces_an_omitted_direct_model(
         assert notice is None
 
 
+@pytest.mark.usefixtures("hass")
 def test_omitted_model_with_chat_and_no_conversation_tools_can_keep_terra():
     options = {
         "api_mode": "chat_completions",

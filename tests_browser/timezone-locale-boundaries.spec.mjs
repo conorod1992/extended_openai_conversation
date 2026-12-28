@@ -40,15 +40,14 @@ test.describe("browser de-DE numeric configuration", () => {
     await page.goto(fixtureUrl("assistant/basics"));
     const panel = page.locator("extended-openai-management-panel");
     const tokens = panel.locator('[data-config="max_tokens"]');
-    await expect(tokens).toHaveAttribute("type", "number");
-    // Native number inputs sanitize localized commas to an empty value. That
-    // is an explicit rejection; a decimal must never be truncated to 7.
-    await tokens.evaluate(element => {
-      element.value = "0,7";
-      element.dispatchEvent(new Event("input", {bubbles: true}));
-      element.dispatchEvent(new Event("change", {bubbles: true}));
-    });
-    expect(await tokens.inputValue()).not.toBe("7");
+    await expect(tokens).toHaveAttribute("inputmode", "numeric");
+    // A programmatic assignment hides the browser's real keystroke filtering.
+    await tokens.selectText();
+    await page.keyboard.type("0,7");
+    await panel.locator("#save-config").click();
+    await expect(tokens).toHaveValue("0,7");
+    await expect(tokens).toBeFocused();
+    await expect(tokens).toHaveAccessibleDescription(/whole number/);
     expect(await page.evaluate(() => window.browserHarness.calls
       .filter(call => call.section === "configuration" && call.action === "save").length)).toBe(0);
     await expectHarnessClean(page, errors);

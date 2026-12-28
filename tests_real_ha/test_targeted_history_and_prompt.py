@@ -1,5 +1,6 @@
 """Targeted native history and device context on Home Assistant itself."""
 
+import asyncio
 import csv
 from datetime import timedelta
 from io import StringIO
@@ -10,6 +11,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 from sqlalchemy import select
 
+from ci.ha_surface import translation_resources
 from custom_components.extended_openai_conversation_responses import (
     prompt,
     recorder_state_history as history,
@@ -65,15 +67,17 @@ from homeassistant.helpers import (
 from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
+from tests_real_ha.recorder_queries import (
+    ENTITY_LIST as _ENTITY_LIST,
+    GARAGE as _GARAGE,
+    commit_recorder as _commit,
+    read_history as _read,
+)
 
-_GARAGE = "binary_sensor.garage"
-_ENTITY_LIST = [{"entity_id": _GARAGE}]
-
-
-async def _commit(hass, instance):
-    future = hass.loop.create_future()
-    instance.queue_task(SynchronizeTask(future))
-    await future
+@pytest.fixture
+def hass_config_dir(hass_config_dir, disable_translations_once):
+    """Disable the shared translation cache before the HA fixture constructs it."""
+    return hass_config_dir
 
 
 async def _start_recorder(hass, config=None):
@@ -86,21 +90,6 @@ async def _start_recorder(hass, config=None):
     await _commit(hass, instance)
     async_expose_entity(hass, conversation.DOMAIN, _GARAGE, True)
     return instance
-
-
-async def _read(hass, name, start, end, state="on"):
-    return await NativeFunction().execute(
-        hass,
-        {"type": "native", "name": name},
-        {
-            "entity_id": _GARAGE,
-            "state": state,
-            "start_time": start.isoformat(),
-            "end_time": end.isoformat(),
-        },
-        None,
-        _ENTITY_LIST,
-    )
 
 
 @pytest.mark.parametrize("withdraw", ["projection", "next_turn"])
@@ -633,6 +622,14 @@ async def test_device_prompt_renders_live_floors_only_for_visible_areas(hass):
 async def test_device_prompt_uses_real_cold_ha_translation_and_units(
     hass, language, detected
 ):
+    resources = (await asyncio.to_thread(translation_resources))[language]
+    missing = [component for component, present in resources.items() if not present]
+    assert not missing, (
+        f"Missing HA fixture prerequisite: compiled {language} translations for "
+        f"{', '.join(missing)}. Use a Core build with compiled translations. "
+        "Run test_missing_translations_preserve_raw_state_and_units separately "
+        "to check the raw-state fallback."
+    )
     hass.config.language = language
     components = {"binary_sensor", "sensor", "lock"}
     for component in components:
@@ -725,6 +722,56 @@ async def test_device_prompt_uses_real_cold_ha_translation_and_units(
         section.key == "exposed_entities_context"
         for section in _render_prompt(hass, options, exposed).sections
     )
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+async def test_missing_translations_preserve_raw_state_and_units(
+    hass, monkeypatch, language
+):
+    """Exercise a real missing-resource build or simulate a failed cold load."""
+    resources = await asyncio.to_thread(translation_resources)
+    hass.config.language = language
+    components = {"binary_sensor", "sensor", "lock"}
+    for domain in components:
+        hass.config.components.add(domain)
+    for entity_id, value, attrs in (
+        ("binary_sensor.motion", "on", {"device_class": "motion"}),
+        ("lock.front_door", "locked", {}),
+        ("sensor.temp", "22.50", {"unit_of_measurement": "°C"}),
+        ("sensor.dead", "unavailable", {"unit_of_measurement": "°C"}),
+    ):
+        hass.states.async_set(entity_id, value, attrs)
+        async_expose_entity(hass, conversation.DOMAIN, entity_id, True)
+    # HA may fall back to English if only the selected locale is missing.
+    use_real_loader = not any(
+        resources[locale]["binary_sensor"] for locale in {"en", language}
+    )
+    load = translation.async_load_integrations
+    calls = []
+
+    async def cold_load(app, requested):
+        calls.append(set(requested))
+        if use_real_loader:
+            return await load(app, requested)
+        raise FileNotFoundError("missing translation fixture")
+
+    monkeypatch.setattr(translation, "async_load_integrations", cold_load)
+    options = {
+        CONF_EXPOSED_ENTITIES_ENABLED: True,
+        CONF_CURRENT_DATETIME_ENABLED: False,
+    }
+    exposed = get_exposed_entities(hass)
+    assert not translation.async_translations_loaded(hass, components)
+    await prompt.async_prepare_exposed_entity_context(hass, options, exposed)
+    assert calls == [components]
+    rendered = _render_prompt(hass, options, exposed).text
+    assert "binary_sensor.motion,,on," in rendered
+    assert "lock.front_door,,locked," in rendered
+    assert "sensor.temp,,22.50 °C," in rendered
+    assert "sensor.dead,,unavailable," in rendered
+    guest = GuestCapabilityPolicy(True, readable_entity_ids=frozenset({"sensor.temp"}))
+    limited = _render_prompt(hass, options, exposed, guest_policy=guest).text
+    assert "22.50 °C" in limited and "binary_sensor.motion" not in limited
 
 
 async def test_prompt_does_not_mix_old_readings_with_new_units(hass):

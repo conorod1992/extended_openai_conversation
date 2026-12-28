@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 globalThis.HTMLElement = class { attachShadow() { this.shadowRoot = {}; } hasAttribute() { return false; } };
 globalThis.customElements = {get() {return true;}};
@@ -153,6 +154,9 @@ test("Debug distinguishes capture loss, presentation limits, and unavailable dia
   trace.management_projection.diagnostics_incomplete = true;
   await host._viewRun("run-id");
   assert.equal(status.textContent, "No provider requests · Management view truncated · Some diagnostics unavailable");
+  const guide = readFileSync(new URL("../docs/features/request-debugging.md", import.meta.url), "utf8");
+  assert.ok(guide.includes("**Management view truncated**"));
+  assert.ok(guide.includes("**Capture incomplete**"));
 });
 
 test("A camera preview requires current debug access and export opt-in resets per run", async () => {
@@ -182,7 +186,11 @@ test("A camera preview requires current debug access and export opt-in resets pe
   globalThis.location = {origin: "https://home.example"};
   const downloads = [];
   const path = "/api/extended_openai_conversation_responses/request_debug/entry/assistant/allowed";
-  globalThis.document = {createElement: () => ({click() { downloads.push(this.href); }})};
+  globalThis.document = {createElement: () => ({click() {
+    assert.equal(this.download, "");
+    assert.equal(this.referrerPolicy, "no-referrer");
+    downloads.push(this.href);
+  }})};
   host._call = async (action, options) => {
     calls.push({action, ...options});
     return {path: path + (action === "camera_preview" ? "/camera_preview" : options.include_camera_frame ? "/with_camera_frame" : "")};

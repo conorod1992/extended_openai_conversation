@@ -1247,7 +1247,7 @@ async def test_cold_runtime_and_migration_yaml_are_off_loop(hass, monkeypatch):
         return original(value, **kwargs)
 
     monkeypatch.setattr(yaml_serialization, "_load_yaml_or_json", decode)
-    agent_config._cached_configured_tools.cache_clear()
+    agent_config._configured_tools_cache().cache_clear()
     agent_config._decoded_function_tools.cache_clear()
     agent = await _agent(hass, functions=raw, max_function_calls_per_conversation=0)
     await _agent(hass, title="Runtime sibling")
@@ -1571,3 +1571,33 @@ async def test_registered_import_replaces_quarantine_after_preview(
         client, entry=agent.entry, section="configuration", action="get"
     )
     assert not subsequent.get("function_repair")
+
+
+@pytest.mark.parametrize(
+    "language", ["de", "el", "en", "fr", "hu", "it", "ko", "nl", "pl", "pt", "pt-BR"]
+)
+async def test_packaged_ui_languages_reach_home_assistant(hass, language):
+    """Check what HA supplies, including subentries and admin action warnings."""
+    from homeassistant.helpers.translation import async_get_translations
+    from scripts.check_translations import COMPONENT, entries
+
+    expected = entries(COMPONENT / "translations" / f"{language}.json")
+    for section in (
+        "config",
+        "config_subentries",
+        "options",
+        "selector",
+        "services",
+        "issues",
+        "entity",
+    ):
+        actual = await async_get_translations(
+            hass, language, section, integrations=[DOMAIN]
+        )
+        keys = {
+            f"component.{DOMAIN}.{key}": text
+            for key, text in expected.items()
+            if key.startswith(section + ".")
+        }
+        assert keys
+        assert {k: actual.get(k) for k in keys} == keys

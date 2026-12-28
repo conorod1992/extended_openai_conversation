@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
@@ -14,7 +14,7 @@ from typing import Any, cast
 
 import yaml
 
-from homeassistant.core import HomeAssistant, valid_entity_id
+from homeassistant.core import HomeAssistant, async_get_hass_or_none, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import template
 
@@ -82,9 +82,12 @@ from .const import (
     CONF_MEMORY_MODE,
     CONF_MEMORY_RETRIEVAL_MODE,
     CONF_PROMPT,
+    CONF_PROVIDER_TIMEOUT,
+    CONF_READ_ONLY,
     CONF_REASONING_EFFORT,
     CONF_REPEAT_LAST_RESPONSE,
     CONF_RESPONSE_VERBOSITY,
+    CONF_SATELLITE_PROVIDER_TIMEOUT,
     CONF_SERVICE_TIER,
     CONF_SHARED_ARCHIVE_ENABLED,
     CONF_SHARED_MEMORY_MODE,
@@ -96,6 +99,7 @@ from .const import (
     CONF_SKILLS,
     CONF_SPEECH_PROCESSING_ENABLED,
     CONF_SPEECH_REGEX_REPLACEMENTS,
+    CONF_SPEECH_SKIP_STRUCK,
     CONF_SPEECH_STRIP_MARKDOWN,
     CONF_SPEECH_STRIP_URLS,
     CONF_TEMPERATURE,
@@ -146,13 +150,16 @@ from .const import (
     DEFAULT_MEMORY_RETRIEVAL_MODE,
     DEFAULT_PERSISTED_GUEST_MODE_ENABLED,
     DEFAULT_PROMPT,
+    DEFAULT_PROVIDER_TIMEOUT,
     DEFAULT_REASONING_EFFORT,
+    DEFAULT_SATELLITE_PROVIDER_TIMEOUT,
     DEFAULT_SERVICE_TIER,
     DEFAULT_SHARED_ARCHIVE_ENABLED,
     DEFAULT_SHARED_MEMORY_MODE,
     DEFAULT_SHORTEN_TOOL_CALL_ID,
     DEFAULT_SPEECH_PROCESSING_ENABLED,
     DEFAULT_SPEECH_REGEX_REPLACEMENTS,
+    DEFAULT_SPEECH_SKIP_STRUCK,
     DEFAULT_SPEECH_STRIP_MARKDOWN,
     DEFAULT_SPEECH_STRIP_URLS,
     DEFAULT_TEMPERATURE,
@@ -164,6 +171,7 @@ from .const import (
     DEFAULT_VOICE_UNMAPPED_POLICY,
     DEFAULT_WEB_SEARCH,
     DEFAULT_WEB_SEARCH_CONTEXT,
+    DOMAIN,
     FUNCTION_GROUP_LOADER_TOOL_NAME,
     FUNCTION_GROUP_LOADING_MODES,
     FUNCTION_GROUP_LOADING_ON_DEMAND,
@@ -172,11 +180,13 @@ from .const import (
     GUEST_SHARED_MEMORY_POLICIES,
     LEGACY_DEFAULT_PROMPTS,
     MAX_MEMORY_AUTO_RETRIEVE_LIMIT,
+    MAX_PROVIDER_TIMEOUT,
     MAX_SPEECH_REGEX_PATTERN_LENGTH,
     MAX_SPEECH_REGEX_REPLACEMENT_LENGTH,
     MAX_SPEECH_REGEX_RULES,
     MEMORY_MODES,
     MEMORY_RETRIEVAL_MODES,
+    MIN_PROVIDER_TIMEOUT,
     REASONING_EFFORT_OPTIONS,
     RESPONSE_VERBOSITY_OPTIONS,
     SERVICE_TIER_OPTIONS,
@@ -290,6 +300,8 @@ AGENT_CONFIG_DEFAULTS = MappingProxyType(
         "azure_model": "",
         CONF_API_MODE: DEFAULT_API_MODE,
         CONF_MAX_TOKENS: DEFAULT_MAX_TOKENS,
+        CONF_PROVIDER_TIMEOUT: DEFAULT_PROVIDER_TIMEOUT,
+        CONF_SATELLITE_PROVIDER_TIMEOUT: DEFAULT_SATELLITE_PROVIDER_TIMEOUT,
         CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION,
         CONF_TOP_P: DEFAULT_TOP_P,
         CONF_TEMPERATURE: DEFAULT_TEMPERATURE,
@@ -303,6 +315,7 @@ AGENT_CONFIG_DEFAULTS = MappingProxyType(
         CONF_CONTEXT_TRUNCATE_STRATEGY: DEFAULT_CONTEXT_TRUNCATE_STRATEGY,
         CONF_CONTINUE_CONVERSATION: DEFAULT_CONTINUE_CONVERSATION,
         CONF_CAMERA_INSPECTION: False,
+        CONF_READ_ONLY: False,
         CONF_REPEAT_LAST_RESPONSE: True,
         CONF_SHORTCUT_CREATION_MODE: "disabled",
         CONF_SHORTCUT_CREATION: "off",
@@ -368,6 +381,7 @@ AGENT_CONFIG_DEFAULTS = MappingProxyType(
         CONF_ADVANCED_OPTIONS: DEFAULT_ADVANCED_OPTIONS,
         CONF_SKILLS: [],
         CONF_SPEECH_PROCESSING_ENABLED: DEFAULT_SPEECH_PROCESSING_ENABLED,
+        CONF_SPEECH_SKIP_STRUCK: DEFAULT_SPEECH_SKIP_STRUCK,
         CONF_SPEECH_STRIP_MARKDOWN: DEFAULT_SPEECH_STRIP_MARKDOWN,
         CONF_SPEECH_STRIP_URLS: DEFAULT_SPEECH_STRIP_URLS,
         CONF_SPEECH_REGEX_REPLACEMENTS: DEFAULT_SPEECH_REGEX_REPLACEMENTS,
@@ -1197,6 +1211,8 @@ def _coerce_legacy_numbers(config: dict[str, Any]) -> None:
     integer_keys = (
         CONF_CONVERSATION_TIMEOUT_MINUTES,
         CONF_MAX_TOKENS,
+        CONF_PROVIDER_TIMEOUT,
+        CONF_SATELLITE_PROVIDER_TIMEOUT,
         CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
         CONF_CONTEXT_THRESHOLD,
         CONF_ARCHIVE_SESSION_TIMEOUT_MINUTES,
@@ -1252,6 +1268,23 @@ def normalized_agent_integer(data: Mapping[str, Any], key: str, default: int) ->
     normalize_agent_numeric_values(scalar)
     _validate_exact_config_integers(scalar, (key,))
     return cast(int, scalar[key])
+
+
+def normalized_provider_timeout(data: Mapping[str, Any], key: str, default: int) -> int:
+    """Use one range for persisted, edited and live provider time limits."""
+    seconds = normalized_agent_integer(data, key, default)
+    if not MIN_PROVIDER_TIMEOUT <= seconds <= MAX_PROVIDER_TIMEOUT:
+        raise AgentConfigError(
+            key, f"must be {MIN_PROVIDER_TIMEOUT} to {MAX_PROVIDER_TIMEOUT} seconds"
+        )
+    return seconds
+
+
+def validate_provider_timeouts(data: Mapping[str, Any]) -> None:
+    """Validate only supplied limits so AI Task can keep its own default."""
+    for key in (CONF_PROVIDER_TIMEOUT, CONF_SATELLITE_PROVIDER_TIMEOUT):
+        if key in data:
+            normalized_provider_timeout(data, key, MIN_PROVIDER_TIMEOUT)
 
 
 def normalized_context_threshold(data: Mapping[str, Any]) -> int:
@@ -1574,10 +1607,12 @@ def normalize_agent_config(
             *_LEGACY_GUEST_BOOLEAN_FIELDS,
             CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS,
             CONF_SPEECH_PROCESSING_ENABLED,
+            CONF_SPEECH_SKIP_STRUCK,
             CONF_SPEECH_STRIP_MARKDOWN,
             CONF_SPEECH_STRIP_URLS,
             CONF_LOCAL_INTENTS_ENABLED,
             CONF_CAMERA_INSPECTION,
+            CONF_READ_ONLY,
             CONF_REPEAT_LAST_RESPONSE,
             CONF_SHORTCUT_CREATION_IN_GUEST_MODE,
             CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
@@ -1623,6 +1658,7 @@ def normalize_agent_config(
             CONF_GUEST_POLICY_VERSION,
         ),
     )
+    validate_provider_timeouts(result)
     validate_agent_sampling_values(result)
 
     choices: dict[str, list[Any]] = {
@@ -1963,6 +1999,8 @@ _RECOVERABLE_MODEL_SETTINGS = frozenset(
     {
         CONF_CHAT_MODEL,
         CONF_MAX_TOKENS,
+        CONF_PROVIDER_TIMEOUT,
+        CONF_SATELLITE_PROVIDER_TIMEOUT,
         CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
         CONF_TEMPERATURE,
         CONF_TOP_P,
@@ -2005,6 +2043,12 @@ def agent_config_model_repair_snapshot(
         return replace_surrogates(str(value)) if isinstance(value, (int, float)) else ""
 
     damaged: dict[str, Any] = {}
+    for key in (CONF_PROVIDER_TIMEOUT, CONF_SATELLITE_PROVIDER_TIMEOUT):
+        if key in data:
+            try:
+                normalized_provider_timeout(data, key, MIN_PROVIDER_TIMEOUT)
+            except AgentConfigError:
+                damaged[key] = editable_number(data[key])
     for key, minimum in (
         (CONF_MAX_TOKENS, 1),
         (CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION, 0),
@@ -2117,8 +2161,30 @@ def _configured_tools_yaml(data: Mapping[str, Any]) -> str | None:
     return dump_authored_function_configuration(configured)
 
 
-@lru_cache(maxsize=64)
-def _cached_configured_tools(raw_yaml: str | None) -> tuple[dict[str, Any], ...]:
+def tool_validation_state() -> dict[str, Any] | None:
+    """Keep templates and derived validation results with their owning Core."""
+    hass = async_get_hass_or_none()
+    if hass is None:
+        # A worker may have a private validation context or none at all. Never
+        # let either its templates or its failures determine live tool health.
+        return None
+    return cast(dict[str, Any], hass.data.setdefault(f"{DOMAIN}.tool_validation", {}))
+
+
+def tool_validation_cache[**P, T](
+    validate: Callable[P, T], maxsize: int
+) -> Callable[P, T]:
+    """Reuse a bounded validator only on its owner's event loop."""
+    state = tool_validation_state()
+    if state is None:
+        return validate
+    key = f"{validate.__module__}.{validate.__qualname__}.{maxsize}"
+    if key not in state:
+        state[key] = lru_cache(maxsize=maxsize)(validate)
+    return cast(Callable[P, T], state[key])
+
+
+def _validate_configured_tools(raw_yaml: str | None) -> tuple[dict[str, Any], ...]:
     """Parse and validate one distinct persisted Function Tool revision once."""
     data: dict[str, Any] = {}
     if raw_yaml is not None:
@@ -2126,16 +2192,17 @@ def _cached_configured_tools(raw_yaml: str | None) -> tuple[dict[str, Any], ...]
     return tuple(_configured_function_tools_from_data(data))
 
 
-_last_large_configured_tools = lru_cache(maxsize=1)(
-    _cached_configured_tools.__wrapped__
-)
+def _configured_tools_cache(
+    *,
+    large: bool = False,
+) -> Callable[[str | None], tuple[dict[str, Any], ...]]:
+    return tool_validation_cache(_validate_configured_tools, 1 if large else 64)
 
 
 def _validated_tools_for_data(data: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
     raw = _configured_tools_yaml(data)
-    if cacheable_authored_config(raw):
-        return _cached_configured_tools(raw)
-    return _last_large_configured_tools(raw)
+    cache = _configured_tools_cache(large=not cacheable_authored_config(raw))
+    return cache(raw)
 
 
 def configured_function_tool_metadata_from_data(

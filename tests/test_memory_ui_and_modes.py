@@ -48,6 +48,7 @@ def test_legacy_memory_settings_map_to_modes() -> None:
     )
 
 
+@pytest.mark.usefixtures("hass")
 def test_mode_normalization_preserves_legacy_runtime_fields() -> None:
     normalized = normalize_agent_config(
         {

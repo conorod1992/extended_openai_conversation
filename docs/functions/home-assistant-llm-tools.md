@@ -6,12 +6,24 @@ you own. An HA LLM Tool is a reference to a capability owned elsewhere: its curr
 description, input schema and implementation come from Home Assistant at runtime.
 There is no editable YAML or duplicate-definition action for these cards.
 
-In **Functions**, choose **+ Add**, then **Home Assistant tool**. Search by name, description or source,
-select individual tools, or filter sources and choose **Select all shown**. You can
-assign the selected tools to an existing Function Group in the same dialog.
-Already-added tools are marked and cannot be added twice.
-Choose an Assist satellite under **Preview device** to discover tools that
-Home Assistant exposes only for that device, such as satellite timers.
+## Use a Home Assistant tool
+
+1. Select the conversation assistant and open **Capabilities → Function Tools**. Choose **+ Add**, then **Use a Home Assistant tool**.
+2. Select **Preview device** if you need a specific satellite’s capabilities, such as timers. Previewing a device gives you a list for review. Each conversation uses its own device and permissions.
+3. Search by name, description or source. You can select multiple **Sources** or leave them unselected to see all. Choose individual tools or **Select all shown**. Already-added tools are marked.
+4. Review the selected count. Search and source filters can hide selections. **Clear filters** shows them again. **Clear selection** starts over.
+5. Choose a Function Group or **No group**. Review the source and selected count before choosing the **Add** button. Guest Mode and [Read-only assistant](../features/read-only-assistant.md) keep these tools inactive.
+
+## If something is missing
+
+- **No results**. Clear filters, check the selected satellite and verify that the integration provides tools through a [Home Assistant LLM API](https://contributors.home-assistant.io/core/internals/llm-api/). An ordinary action may need a [Function Tool](index.md) instead.
+- **Unavailable source**. Check the integration and its server. For MCP, review [MCP Client](https://www.home-assistant.io/integrations/mcp/) under **Settings → Devices & services**. Enable it only if you intend to use it. If Home Assistant denied access, check the account’s permissions.
+- **Unavailable selection**. Choose an available device and group. Switch back to the original device or use **Remove unavailable selections** before adding the rest.
+- **Invalid or ambiguous tool**. Check the original integration for updates or duplicate names. If **Send delayed actions to Function Tools** hides Home Assistant’s scheduling tool, review [delayed command routing](../features/local-handling.md#send-delayed-actions-to-function-tools).
+
+Choose **Refresh tools** after correcting the source. A source may be unavailable without giving EOAI a specific reason. Check that the selected tools still match your intent before saving.
+
+## What is saved
 
 Bulk addition saves **only those individual tools selected at that time**. Tools
 introduced by future updates are never automatically exposed. A source is not
@@ -93,8 +105,16 @@ a third-party source reuses its own identifiers for different behavior.
 An upgrade that moves an older Assist API tool into a new contribution source can
 therefore require removing the unavailable old reference and explicitly adding the
 new one. This deliberately avoids granting access to a replacement automatically.
-Core's display-based merged API wrappers are not offered as persistent references;
-select the tools through their original registered sources instead.
+For a merged API whose tool names depend on display labels, choose each tool
+through its original registered source. EOAI cannot use those labels to identify
+a saved tool reliably.
+
+Home Assistant’s own single-server MCP API can supply a namespaced or shortened
+name. When EOAI can verify the active configuration entry and identify a unique
+original tool, it keeps the original name and calls the live Home Assistant tool.
+A server removal, replacement or refresh during a request can stop the call.
+An older reference based on a reusable app name alone may need to be removed
+and selected again. Review the external service and its permissions before doing so.
 
 Provider names are deterministic local catalogue identifiers, separate from the
 saved external reference. They avoid custom Function collisions and include a

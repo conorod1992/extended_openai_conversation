@@ -331,7 +331,7 @@ function usageClearNotice(preview) {
     : "";
 }
 
-export function restorePreviewSummaryLines(preview = {}) {
+export function restorePreviewSummaryLines(preview = {}, panel) {
   if (preview.validation_complete === false) return [];
   const count = (key) => Number(preview[key] || 0);
   const sections = new Set(preview.selected_sections || []);
@@ -393,14 +393,14 @@ export function restorePreviewSummaryLines(preview = {}) {
   for (const issue of preview.compatibility_warnings || []) summary.push(issue.summary);
   const ownershipNotice = ownershipNoticeFor(preview);
   if (ownershipNotice) summary.push(ownershipNotice);
-  const access = restoreAccessNotice(preview);
+  const access = restoreAccessNotice(preview, panel);
   if (sections.has("configuration") && access) summary.push(access);
   return summary;
 }
 
-function restoreAccessNotice(preview) {
-  return [cameraPermissionText(preview?.enables_camera_inspection),
-    shortcutGrantText(preview?.shortcut_creation?.restored)].filter(Boolean).join(" ");
+function restoreAccessNotice(preview, panel) {
+  return importedAccessText(preview?.read_only, preview?.enables_camera_inspection,
+    preview?.shortcut_creation?.restored, preview?.read_only && sharesConnection(panel));
 }
 
 function updateSensitiveStatus(panel, preview) {
@@ -538,7 +538,7 @@ function sendLatestImportPreview(panel) {
       panel._backupTransferPreviewToken = usableToken ? result.preview_token : null;
       const summary = panel.shadowRoot?.querySelector("#restore-summary");
       if (summary) {
-        summary.innerHTML = restorePreviewSummaryLines(result.preview)
+        summary.innerHTML = restorePreviewSummaryLines(result.preview, panel)
           .map((line) => `<li>${panel._e(line)}</li>`).join("");
       }
       const missingUsers = updateRestorePreviewStatus(panel, result.preview);
@@ -736,7 +736,7 @@ export function bindBackupTransfer(panel) {
     const retentionNotice = restoreRetentionNotice(panel._backupTransferPreview);
     const ownershipNotice = ownershipNoticeFor(panel._backupTransferPreview);
     const usageNotice = usageClearNotice(panel._backupTransferPreview);
-    const access = sections.includes("configuration") && restoreAccessNotice(panel._backupTransferPreview);
+    const access = sections.includes("configuration") && restoreAccessNotice(panel._backupTransferPreview, panel);
     if (panel._confirm) {
       const losesDraft = panel._configDirty && panel._draftAgentId === panel._agentId && sections.includes("configuration");
       const confirmed = await panel._confirm(
@@ -838,4 +838,4 @@ export function bindBackupTransfer(panel) {
     }
   });
 }
-import {cameraPermissionText, shortcutGrantText} from "./shortcut-settings.js";
+import {importedAccessText, sharesConnection} from "./shortcut-settings.js";

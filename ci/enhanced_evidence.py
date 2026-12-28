@@ -197,6 +197,8 @@ def environment_identity() -> dict[str, Any]:
                 "httpx",
                 "aiohttp",
                 "pytest-homeassistant-custom-component",
+                "pytest-homeassistant",
+                "pytest-home-assistant",
             )
         },
         "homeassistant_source_commit": ha_source,

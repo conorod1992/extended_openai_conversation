@@ -69,6 +69,7 @@ from .management_setup_health import (
 )
 from .memory import async_get_memory, get_memory_mode
 from .operational_errors import log_handled_failure
+from .read_only import read_only_enabled
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
 from .yaml_serialization import load_authored_config
@@ -200,6 +201,7 @@ def _agent_snapshot(
     snapshot = {
         **_agent_identity(entry, subentry, options),
         "title": title if title is not None else subentry.title,
+        "read_only": read_only_enabled(options),
         "memory_mode": get_memory_mode(options),
         "temporary_memory": options.get(
             CONF_TEMPORARY_MEMORY, DEFAULT_TEMPORARY_MEMORY

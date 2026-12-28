@@ -38,8 +38,10 @@ from custom_components.extended_openai_conversation_responses.tool_replay_guard 
     effect_signature,
     remember_unacknowledged_calls,
     replay_safety,
+    turn_action_receipt,
     async_was_unacknowledged_equivalent,
 )
+from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_function_tool_error_recovery import _call, _chat_log, _retain_calls
 from tests.test_review_replay_execution import (
@@ -386,6 +388,187 @@ async def test_internal_persistence_does_not_settle_enclosing_effect():
         )
         assert outer.outcome == "uncertain"
     assert len(entity._execution_effect_receipts[id(call)]) == 1
+
+
+@pytest.mark.parametrize(
+    ("effects", "expected", "specific"),
+    [
+        ([], "", False),
+        (["rejected"], "", False),
+        (["completed"], "Home Assistant accepted the command.", False),
+        (["completed"] * 2, "Home Assistant accepted 2 commands.", False),
+        (["uncertain"], "The command may have run.", False),
+        (["uncertain"] * 2, "I couldn't confirm 2 commands.", False),
+        (["other"], "An action may have run.", False),
+        (
+            ["completed", "other", "uncertain", "rejected"],
+            "Home Assistant accepted the command. I couldn't confirm whether another command ran. Another action may have run.",
+            False,
+        ),
+        (["completed", "uncertain"], "Home Assistant accepted the command.", True),
+        (["uncertain"], "", True),
+        (["lookup"], "Home Assistant completed a lookup.", False),
+        (["lookup", "lookup"], "Home Assistant completed a lookup.", False),
+        (["lookup", "failed_lookup"], "I couldn't confirm a lookup.", False),
+        (["lookup", "uncertain"], "The command may have run.", False),
+        (["lookup", "uncertain"], "", True),
+        (
+            ["lookup", "completed", "lookup", "uncertain"],
+            "Home Assistant accepted one command.",
+            True,
+        ),
+        (
+            ["completed", "failed_lookup"],
+            "Home Assistant accepted one command. I couldn't confirm a lookup.",
+            False,
+        ),
+        (
+            ["lookup", "completed", "completed"],
+            "Home Assistant accepted 2 commands.",
+            False,
+        ),
+        (["lookup", "other"], "An action may have run.", False),
+    ],
+)
+def test_turn_action_receipt_uses_only_owned_new_occurrences(
+    effects, expected, specific
+):
+    """Neither shared call IDs nor prior successes prove a current command ran."""
+    active, alias, prior, read_only, copied = [
+        _call("same", "execute_services") for _ in range(5)
+    ]
+
+    def assistant(*calls):
+        return conversation.AssistantContent(agent_id="a", tool_calls=list(calls))
+
+    old = assistant(prior)
+    log = SimpleNamespace(
+        content=[
+            old,
+            conversation.UserContent(content="success"),
+            assistant(),
+            assistant(active, alias, read_only, copied),
+        ]
+    )
+    owned = [
+        receipts.EffectReceipt(
+            "turn",
+            ordinal,
+            (),
+            "rest" if effect == "other" else "ha_service",
+            "private",
+            {
+                "other": "completed",
+                "lookup": "completed",
+                "failed_lookup": "uncertain",
+            }.get(effect, effect),
+            lookup=effect in {"lookup", "failed_lookup"},
+        )
+        for ordinal, effect in enumerate(effects)
+    ]
+    ignore = [
+        receipts.EffectReceipt("ignore", 0, (), "ha_service", "private", "completed")
+    ]
+    entity = SimpleNamespace(
+        _dispatched_tool_inputs={
+            id(call): call for call in (active, alias, prior, read_only)
+        }
+        | {id(copied): active},
+        _read_only_tool_inputs={id(read_only): read_only},
+        _execution_effect_receipts={
+            id(active): owned,
+            id(alias): deepcopy(owned),
+            id(prior): ignore,
+            id(copied): ignore,
+            id(read_only): ignore,
+        },
+    )
+    message = turn_action_receipt(entity, log, {id(old)}, uncertainty_reported=specific)
+    if not specific and set(effects) & {"completed", "uncertain", "other"}:
+        expected += " Check the result before repeating the request."
+    assert message == expected
+
+
+def test_unknown_receipts_explain_lookup_without_backend_detail():
+    from custom_components.extended_openai_conversation_responses.public_errors import (
+        safe_operational_explanation,
+    )
+
+    lookup = EffectOutcomeUnknown("private", lookup_failed=True)
+    assert safe_operational_explanation(lookup) == (
+        "I couldn't retrieve the data from Home Assistant. Check for earlier changes before retrying."
+    )
+    assert safe_operational_explanation(EffectOutcomeUnknown("private")) == (
+        "An action may already have taken effect. Check the actual result before retrying."
+    )
+
+
+@pytest.mark.parametrize(
+    "domain,service,response,lookup",
+    [
+        ("todo", "get_items", True, True),
+        ("calendar", "get_events", True, True),
+        ("weather", "get_forecasts", True, True),
+        ("todo", "get_items", False, False),
+        ("todo", "add_item", True, False),
+        ("script", "get_items", True, False),
+        ("calendar", "create_event", True, False),
+    ],
+)
+async def test_lookup_label_never_changes_effect_tracking(
+    tmp_path, domain, service, response, lookup
+):
+    """Keep write-capable response actions and unrelated services in the count."""
+    from custom_components.extended_openai_conversation_responses.ha_actions import (
+        async_dispatch_ha_service,
+    )
+    from homeassistant.core import HomeAssistant, SupportsResponse
+
+    hass = HomeAssistant(str(tmp_path))
+    entity, call = SimpleNamespace(), _call("id", "example", RAW)
+    handled = []
+
+    async def execute(request):
+        handled.append(request)
+        return {"result": "private response"} if response else None
+
+    try:
+        hass.services.async_register(
+            domain, service, execute, supports_response=SupportsResponse.OPTIONAL
+        )
+        with receipts.execution_attempt(entity, call, _tool()):
+            await async_dispatch_ha_service(
+                hass,
+                domain,
+                service,
+                {
+                    "service_data": {"detail": "private argument"},
+                    "blocking": True,
+                    "return_response": response,
+                },
+            )
+        assert len(handled) == 1
+        (receipt,) = entity._execution_effect_receipts[id(call)]
+        assert receipt.outcome == "completed"
+        assert receipt.kind == "ha_service"
+        assert receipt.lookup is lookup
+        assert receipt.signature and receipt.signature != "*"
+        assert "private" not in repr(receipt)
+        assert entity._dispatched_tool_inputs[id(call)] is call
+        message = turn_action_receipt(
+            entity,
+            SimpleNamespace(
+                content=[conversation.AssistantContent(agent_id="a", tool_calls=[call])]
+            ),
+            set(),
+        )
+        assert message == (
+            "Home Assistant completed a lookup."
+            if lookup
+            else "Home Assistant accepted the command. Check the result before repeating the request."
+        )
+    finally:
+        await hass.async_stop(force=True)
 
 
 def test_prepared_identity_supports_typed_mapping_keys_without_mutation():

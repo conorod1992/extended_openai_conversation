@@ -673,6 +673,7 @@ async def test_read_failure_returns_null_instead_of_zero(
     }
 
 
+@pytest.mark.usefixtures("hass")
 def test_opt_in_presets_are_valid_read_only_and_keep_existing_history_schema():
     defaults = configured_function_tools_from_data(agent_config_defaults())
     assert not STATE_HISTORY_TOOLS.intersection(

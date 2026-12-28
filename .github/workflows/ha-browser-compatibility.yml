@@ -120,27 +120,29 @@ jobs:
           HA_DEV_SHA: ${{ needs.prepare.outputs.ha-core-sha }}
         run: |
           python -m pip install --upgrade pip
-          # Install the conversation matcher from the selected HA manifest
-          # below. The bootstrap pin conflicts with the oldest HA intents.
-          grep -v '^gazetteer-matcher==' requirements_test.txt > "$RUNNER_TEMP/ha-test-requirements.txt"
-          python -m pip install -r "$RUNNER_TEMP/ha-test-requirements.txt"
-          if [[ "$HA_POINT" == oldest ]]; then
-            MINIMUM="$(python -c 'import json; print(json.load(open("hacs.json"))["homeassistant"])')"
-            PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$MINIMUM")"
-            python ci/install_ha_test_plugin.py "$MINIMUM" "$PLUGIN_VERSION"
-          elif [[ "$HA_POINT" == stable ]]; then
-            VERSION="${{ needs.prepare.outputs.stable-ha-version }}"
-            if [ -z "$VERSION" ]; then
-              VERSION="$(python -c 'import json; from urllib.request import urlopen; print(json.load(urlopen("https://pypi.org/pypi/homeassistant/json"))["info"]["version"])')"
-            fi
-            PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$VERSION")"
-            python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"
-          else
+          if [[ "$HA_POINT" == dev ]]; then
             python -m pip install "git+https://github.com/home-assistant/core.git@$HA_DEV_SHA"
+            bash ci/reconcile_ha_dev_environment.sh
+          else
+            # Install the conversation matcher from the selected HA manifest
+            # below. The bootstrap pin conflicts with the oldest HA intents.
+            grep -v '^gazetteer-matcher==' requirements_test.txt > "$RUNNER_TEMP/ha-test-requirements.txt"
+            python -m pip install -r "$RUNNER_TEMP/ha-test-requirements.txt"
+            if [[ "$HA_POINT" == oldest ]]; then
+              MINIMUM="$(python -c 'import json; print(json.load(open("hacs.json"))["homeassistant"])')"
+              PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$MINIMUM")"
+              python ci/install_ha_test_plugin.py "$MINIMUM" "$PLUGIN_VERSION"
+            else
+              VERSION="${{ needs.prepare.outputs.stable-ha-version }}"
+              if [ -z "$VERSION" ]; then
+                VERSION="$(python -c 'import json; from urllib.request import urlopen; print(json.load(urlopen("https://pypi.org/pypi/homeassistant/json"))["info"]["version"])')"
+              fi
+              PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$VERSION")"
+              python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"
+            fi
+            python ci/install_ha_dependencies.py --manifest custom_components/extended_openai_conversation_responses/manifest.json
+            python -m pip check
           fi
-          python ci/install_ha_dependencies.py --manifest custom_components/extended_openai_conversation_responses/manifest.json
-          # Dev intentionally replaces the stable fixture package's Core pins.
-          if [[ "$HA_POINT" != dev ]]; then python -m pip check; fi
       - name: Report exact compatibility points
         env:
           HA_POINT: ${{ matrix.ha-version }}

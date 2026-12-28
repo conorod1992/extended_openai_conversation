@@ -1,7 +1,7 @@
 # Installation
 
 !!! note "Choose the documentation for your version"
-    This guide covers 7.0.0. If you have 6.8.3, follow the versioned README for its requirements and setup. [6.8.3 README](https://github.com/conorod1992/extended_openai_conversation/blob/6.8.3/README.md)
+    If your installer shows only two providers, use the instructions for [7.0.2](https://github.com/conorod1992/extended_openai_conversation/blob/7.0.2/docs/getting-started/installation.md). Earlier releases have different requirements. [6.8.3 README](https://github.com/conorod1992/extended_openai_conversation/blob/6.8.3/README.md)
 
 This guide gets the integration installed and visible in Home Assistant. Configuration comes next in [First setup](setup.md).
 
@@ -10,7 +10,7 @@ This guide gets the integration installed and visible in Home Assistant. Configu
 You need:
 
 - **Home Assistant 2026.7.0 or newer**; see [Compatibility](../reference/compatibility.md)
-- an API key for OpenAI or another compatible provider
+- an API key if your provider requires one
 - HACS if you want the recommended installation method
 
 !!! note "ChatGPT and the OpenAI API are separate"
@@ -62,23 +62,29 @@ After Home Assistant restarts:
 1. Open **Settings > Devices & services**.
 2. Select **Add Integration**.
 3. Search for **Extended OpenAI Conversation (Responses)**.
-4. Choose **OpenAI** or **Azure OpenAI**, then enter the requested credentials.
-5. For the global OpenAI endpoint, leave **Show advanced provider settings** off if Home Assistant has no `OPENAI_BASE_URL` environment override. A blank **Base URL** inherits that override when it is set. To use global OpenAI explicitly, enable advanced settings and enter `https://api.openai.com/v1` as the **Base URL**. For a compatible third-party endpoint, choose OpenAI with advanced settings enabled and enter that provider's URL.
-6. Set **Base URL** only when your provider requires one. For Azure, enter the endpoint. Leave **API version** blank for an endpoint ending in `/openai/v1/`. For a legacy Azure endpoint, set the dated version here or in the Home Assistant process environment with `OPENAI_API_VERSION`.
-7. If your Azure gateway only exposes model deployments, enable **Skip authentication** to skip the model-list check. Requests still use the supplied API key.
+4. Give the connection a name you will recognize. Choose where Extended OpenAI should send requests.
 
-For an Azure API Management unified model endpoint on `azure-api.net` ending in `/llm/v1`, choose **OpenAI**, use that gateway URL under advanced provider settings, and select **Chat Completions** and the gateway's model alias in the assistant. If using an API Management subscription key as the API key, enable bearer subscription-key recognition on the gateway. [Microsoft's unified model setup](https://learn.microsoft.com/en-us/azure/api-management/unified-model-api#call-the-api-from-a-client-application) describes this setting.
+### OpenAI
 
-For aliases EOAI does not recognize, such as `gpt` or `claude-sonnet`, configure
-the assistant for text-only use. In **Assistant → General → Advanced request
-settings**, set **Tool-call limit per request** to `0`. Leave **Conditional**
-voice follow-ups off and do not select Skills or enable Web Search for that
-assistant. A positive tool-call limit requires recognized tool support even
-when no custom Function Tools are configured. [Model and API compatibility](../reference/compatibility.md#model-ids-and-api-selection)
+Enter the key for OpenAI. Leave **Show advanced provider settings** off for global OpenAI unless the Home Assistant process sets `OPENAI_BASE_URL`. In that case enable advanced settings and enter `https://api.openai.com/v1` to select the global endpoint explicitly.
+
+### OpenAI-compatible or local
+
+Choose **OpenAI-compatible or local** for another provider, a local model or a unified model gateway. Follow [Connect a compatible model](setup.md#connect-a-compatible-model) to select the server, model and API format. You can finish without sending a model request.
+
+For an Azure API Management unified model endpoint on `azure-api.net` ending in `/llm/v1`, use this option and select **Chat Completions** and the gateway's model alias. If using an API Management subscription key as the API key, enable bearer subscription-key recognition on the gateway. [Microsoft's unified model setup](https://learn.microsoft.com/en-us/azure/api-management/unified-model-api#call-the-api-from-a-client-application) describes this setting.
+
+### Azure OpenAI
+
+Enter your Azure endpoint and key. For endpoints ending in `/openai/v1/`, leave **API version** blank. For a dated endpoint, set the version here or in `OPENAI_API_VERSION`. If your gateway exposes only deployments, enable **Skip the model list check**. Your requests still use the key.
+
+Enter the **Deployment name** and, if known, the **Underlying Azure model**. The deployment name goes to the endpoint. The underlying model helps EOAI choose supported settings. Follow the [optional checks](setup.md#connect-a-compatible-model) before saving.
+
+### Gateway parameters
 
 If the gateway base URL includes query parameters, give each parameter a unique name and a non-empty value. For legacy Azure endpoints, set the API version in the **API version** field or in `OPENAI_API_VERSION`. The configured version takes precedence over an `api-version` parameter in the base URL.
 
-The integration is now installed. Continue with [First setup](setup.md) to select the conversation agent and expose Home Assistant entities.
+The integration is now installed. Continue with [First setup](setup.md) to try a text reply and select the conversation agent.
 
 ## Installing alongside the original project
 

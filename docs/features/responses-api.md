@@ -4,7 +4,7 @@ The integration supports both OpenAI's Chat Completions API and the newer Respon
 
 ## Which mode should I use?
 
-For most users, leave **Provider API format** (API mode) set to **Auto** under **Assistant → Model & provider**.
+For direct OpenAI, leave **Provider API format** on **Auto** in **Assistant → Model & provider**. For a compatible server or Azure, use the format selected during setup unless you have checked that the endpoint supports a different one.
 
 - **Auto** selects an endpoint from the active catalogue using the exact model, reasoning setting and required tools. A new PDF attachment requires Responses. A PDF retained from an earlier turn keeps using Responses when the file fits the replay limits and the current settings support that endpoint.
 - **Chat Completions** selects `/v1/chat/completions`.
@@ -39,7 +39,7 @@ Many providers implement `/v1/chat/completions` without implementing the Respons
 
 Azure/provider support varies by endpoint and deployment. OpenAI-hosted Web Search in this integration is specifically limited to direct OpenAI Responses usage.
 
-For Azure, **Chat model** is the deployment name. If it differs from the underlying model ID, set **Azure underlying model** under **Assistant → Model & provider** so capability checks use the actual model while requests continue using your deployment name.
+For Azure, **Chat model** is the deployment name. If it differs from the underlying model ID, set **Azure underlying model** in **Assistant → Model & provider** so capability checks use the actual model while requests continue using your deployment name.
 
 See [Compatibility](../reference/compatibility.md) for a concise capability matrix.
 

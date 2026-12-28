@@ -1,4 +1,5 @@
 import {defineConfig} from "vite";
+import {managementCoreChunk, parallelStaticImports} from "./parallel-imports.ts";
 
 const productionFrontend =
   "../custom_components/extended_openai_conversation_responses/frontend";
@@ -6,28 +7,18 @@ const productionFrontend =
 export default defineConfig({
   // HA serves this directory below its integration URL, not at the site root.
   base: "./",
+  plugins: [parallelStaticImports],
   build: {
-    rollupOptions: {
+    modulePreload: false,
+    rolldownOptions: {
       input: {
         management: `${productionFrontend}/management-panel.js`,
       },
       output: {
         entryFileNames: "assets/[name]-[hash].js",
         chunkFileNames: "assets/[name]-[hash].js",
-        manualChunks(id) {
-          const coreHelpers = [
-            "management-enhancement-state.js",
-            "management-data-state.js",
-            "management-secondary-reads.js",
-            "management-confirmation-scope.js",
-            "management-dialogs.js",
-            "agent-config-help.js",
-            "usage-format.js",
-            "frontend-navigation.js",
-          ];
-          if (coreHelpers.some((name) => id.endsWith(`/frontend/${name}`))) {
-            return "management-core";
-          }
+        codeSplitting: {
+          groups: [{name: managementCoreChunk, includeDependenciesRecursively: false}],
         },
       },
     },
