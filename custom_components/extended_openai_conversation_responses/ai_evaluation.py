@@ -184,8 +184,18 @@ async def async_evaluate_task(entity: Any, task: Any) -> ai_task.EvaluationTaskR
             "Provider connection is unavailable. Retry the evaluation."
         )
     auth = provider_authentication_snapshot(entry)
+    subentry = entity.subentry
+
+    def require_current_task() -> None:
+        # Removing a task updates the parent immediately. Its SDK client can
+        # stay live until the asynchronous reload has finished.
+        if entry.subentries.get(subentry.subentry_id) is not subentry:
+            raise HomeAssistantError(
+                "The AI task was removed or changed. Check the selected task."
+            ) from None
 
     def check_connection() -> None:
+        require_current_task()
         require_provider_restore_complete(hass, entry.entry_id)
         if not supports_evaluation(entry, entity.subentry):
             raise HomeAssistantError(
@@ -214,6 +224,7 @@ async def async_evaluate_task(entity: Any, task: Any) -> ai_task.EvaluationTaskR
                 timeout=deadline.remaining(),
             )
     except OpenAIError as err:
+        require_current_task()
         if auth == provider_authentication_snapshot(entry) and client is getattr(
             entry, "runtime_data", None
         ):

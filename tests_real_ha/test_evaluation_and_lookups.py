@@ -90,6 +90,42 @@ async def test_evaluate_service_example(hass, monkeypatch):
     assert result["answers"]["delivered"]["noul"] == 0.95
 
 
+async def test_removed_task_cannot_return_an_evaluation(hass):
+    """The parent client can outlive an AI Task removed during a provider turn."""
+    from custom_components.extended_openai_conversation_responses.ai_task import (
+        ExtendedOpenAITaskEntity,
+    )
+    from tests_real_ha.test_ai_task_runtime import _entry
+
+    if not hasattr(ai_task, "async_evaluate"):
+        pytest.skip("This HA release predates evaluation")
+    entry = _entry(API_MODE_AUTO)
+    entry.add_to_hass(hass)
+    sub = next(iter(entry.subentries.values()))
+    hass.config_entries.async_update_subentry(
+        entry, sub, data={**sub.data, "chat_model": "gpt-6-luna"}
+    )
+
+    async def decide(**kwargs):
+        hass.config_entries.async_remove_subentry(entry, sub.subentry_id)
+        answer = SimpleNamespace(type="predicate", name="wet", probability=0.9)
+        return SimpleNamespace(answers=[answer])
+
+    create = AsyncMock(side_effect=decide)
+    entry.runtime_data = SimpleNamespace(decisions=SimpleNamespace(create=create))
+    entity = ExtendedOpenAITaskEntity(entry, sub)
+    entity.hass = hass
+    task = SimpleNamespace(
+        questions={"wet": {"type": "noul", "instructions": "Is it wet?"}},
+        state="rain",
+        attachments=None,
+    )
+    with pytest.raises(HomeAssistantError, match="task.*changed"):
+        await entity._async_evaluate(task)
+    assert sub.subentry_id not in entry.subentries
+    create.assert_awaited_once()
+
+
 async def test_real_evaluation(hass, monkeypatch, tmp_path):
     if not hasattr(ai_task, "async_evaluate"):
         pytest.skip("This HA release predates evaluation")

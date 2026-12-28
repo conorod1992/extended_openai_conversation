@@ -21,6 +21,7 @@ def entity_for(hass, *, model="gpt-6-luna", data=None):
     client = NS(decisions=NS(create=AsyncMock()), base_url="https://api.openai.com/v1")
     entry = NS(data=data or {}, entry_id="test", runtime_data=client)
     sub = NS(subentry_id="task", title="Task", data={"chat_model": model})
+    entry.subentries = {sub.subentry_id: sub}
     entity = ExtendedOpenAITaskEntity(entry, sub)
     entity.hass = hass
     return entity
@@ -153,6 +154,8 @@ def test_evaluation_input_is_bounded_and_private(tmp_path, monkeypatch):
         "stale_success",
         "unloaded",
         "unloaded_error",
+        "removed_error",
+        "removed_before_send",
         "timeout",
         "cancel",
         "duplicate",
@@ -166,7 +169,10 @@ async def test_evaluation_fails_closed(hass, monkeypatch, case):
     async def execute(fn, *args):
         if case == "changed":
             entity.entry.data = {"api_key": "new"}
-        return fn(*args)
+        result = fn(*args)
+        if case == "removed_before_send":
+            entity.entry.subentries.clear()
+        return result
 
     hass.async_add_executor_job = execute
     if case == "provider":
@@ -180,10 +186,12 @@ async def test_evaluation_fails_closed(hass, monkeypatch, case):
             return NS(answers=[NS(name="q", type="predicate", probability=1)])
 
         create.side_effect = late_success
-    elif case in {"stale_error", "unloaded_error"}:
+    elif case in {"stale_error", "unloaded_error", "removed_error"}:
 
         async def stale_error(**kwargs):
-            if case == "unloaded_error":
+            if case == "removed_error":
+                entity.entry.subentries.clear()
+            elif case == "unloaded_error":
                 del entity.entry.runtime_data
             else:
                 entity.entry.data = {"api_key": "new"}
@@ -217,7 +225,9 @@ async def test_evaluation_fails_closed(hass, monkeypatch, case):
     ) as err:
         await entity._async_evaluate(task())
     assert "secret-in-provider-message" not in str(err.value)
-    if case in {"changed", "unsupported", "unloaded"}:
+    if case in {"changed", "unsupported", "unloaded", "removed_before_send"}:
         create.assert_not_awaited()
+    if case == "removed_error":
+        assert err.value.__suppress_context__
     if case == "timeout":
         assert "timed out" in str(err.value)

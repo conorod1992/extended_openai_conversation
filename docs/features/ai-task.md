@@ -65,8 +65,10 @@ descriptions. The answer contains the expected zero-based index in `score`
 and a list of probabilities in the same order.
 
 Treat probabilities as estimates. A refusal, missing answer or invalid
-distribution fails the task. Handle errors before using the result in a
-later automation step.
+distribution fails the task. EOAI checks that the task still exists before
+sending the request and before returning the answer. Removing the task
+cannot recall data already sent to OpenAI. Handle errors before using the
+result in a later automation step.
 
 ## Web Search
 
