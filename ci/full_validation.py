@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 try:
     from ci.ha_dev_snapshot import resolve_ha_dev_sha
     from ci.release_scope import release_optional_checks
+    from ci.resolve_ha_test_plugin import retry_read
     from ci.upgrade_policy import release_upgrade_policy
     from ci.validation_inventory import (
         CERTIFICATION_WORKFLOW,
@@ -33,6 +34,7 @@ try:
 except ImportError:
     from ha_dev_snapshot import resolve_ha_dev_sha
     from release_scope import release_optional_checks
+    from resolve_ha_test_plugin import retry_read
     from upgrade_policy import release_upgrade_policy
     from validation_inventory import (
         CERTIFICATION_WORKFLOW,
@@ -77,10 +79,17 @@ def api(method: str, endpoint: str, payload: dict | None = None) -> dict:
             **({"Content-Type": "application/json"} if data is not None else {}),
         },
     )
-    try:
+
+    def send():
         with urlopen(request, timeout=30) as response:
             body = response.read()
             return json.loads(body) if body else {}
+
+    try:
+        # Exact-run polling has its own backoff. Never repeat an ambiguous write.
+        if method == "GET" and not re.fullmatch(r"actions/runs/[0-9]+", endpoint):
+            return retry_read(send)
+        return send()
     except HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")[:1000]
         raise RuntimeError(
@@ -141,9 +150,64 @@ def run_status(item: dict) -> tuple[dict, dict]:
         or run.get("head_branch") != REF_NAME
         or run.get("event") != "workflow_dispatch"
         or run.get("run_attempt") != item.get("run_attempt", 1)
+        or ("retried_step" in item and (
+            run.get("id") != item["run_id"]
+            or run.get("path") != f".github/workflows/{item['workflow']}"
+        ))
     ):
         raise RuntimeError("Child source, branch, event or attempt differs from dispatch")
     return item, run
+
+
+# Single-job children with a dedicated marker before any tests or VM setup.
+RETRYABLE_SETUP = {
+    "side-by-side-isolation.yml": ("identity-isolation", {"Resolve stable test versions"}),
+    "haos-supervisor-vm-acceptance.yml": (
+        "Genuine HA OS + Supervisor smoke",
+        {"Resolve latest stable HA OS image", "Download HA OS image"},
+    ),
+}
+TRANSIENT_MARKER = "Confirm transient setup read failure"
+
+
+def retry_setup(item: dict, run: dict) -> dict | None:
+    """Authorize exactly one new attempt from explicit first-attempt evidence."""
+    workflow = item["workflow"]
+    run_id = item["run_id"]
+    if (
+        workflow not in RETRYABLE_SETUP
+        or run.get("conclusion") != "failure"
+        or item.get("run_attempt") != 1
+        or run.get("run_attempt") != 1
+        or run.get("id") != run_id
+        or run.get("path") != f".github/workflows/{workflow}"
+    ):
+        return None
+
+    job_name, allowed_steps = RETRYABLE_SETUP[workflow]
+    evidence = api("GET", f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if evidence.get("total_count") != 1 or len(evidence.get("jobs", [])) != 1:
+        return None
+    job = evidence["jobs"][0]
+    if (
+        job.get("name") != job_name
+        or job.get("run_id") != run_id
+        or job.get("run_attempt") != 1
+        or job.get("head_sha") != TARGET_SHA
+        or job.get("status") != "completed"
+        or job.get("conclusion") != "failure"
+    ):
+        return None
+    steps = job["steps"]
+    failed = [s["name"] for s in steps if s["conclusion"] not in {"success", "skipped"}]
+    if len(failed) != 1 or failed[0] not in allowed_steps:
+        return None
+    if not any(s["name"] == TRANSIENT_MARKER and s["conclusion"] == "success" for s in steps):
+        return None
+
+    api("POST", f"actions/runs/{run_id}/rerun")
+    print(f"Retrying {workflow} after {failed[0]} failed: {item['url']}", flush=True)
+    return {**item, "run_attempt": 2, "retried_step": failed[0]}
 
 
 def wait_for_workflows(launched: list[dict]) -> list[tuple[dict, dict]]:
@@ -179,7 +243,19 @@ def wait_for_workflows(launched: list[dict]) -> list[tuple[dict, dict]]:
                         )
                         completed.append(run_id)
                     continue
+                status_errors.pop(run_id, None)
                 if run.get("status") == "completed":
+                    try:
+                        retry = retry_setup(item, run)
+                    except Exception as error:
+                        # An ambiguous POST may have scheduled work. Keep the ref
+                        # for diagnosis and never accept an unconfirmed attempt.
+                        print(f"Could not verify or retry {item['workflow']}: {error}", file=sys.stderr)
+                        run = {**run, "status": "retry_unavailable"}
+                        retry = None
+                    if retry:
+                        pending[run_id] = retry
+                        continue
                     results.append((item, run))
                     completed.append(item["run_id"])
                     print(
@@ -497,9 +573,13 @@ def main() -> int:
             lines.append(f"| `{workflow}` | skipped | quick mode |")
         elif workflow in result_by_name:
             run, item = result_by_name[workflow]
-            lines.append(
-                f"| `{workflow}` | {run.get('conclusion')} | [view run]({item['url']}) |"
-            )
+            link = f"[view run]({item['url']})"
+            if "retried_step" in item:
+                link = (
+                    f"[attempt 1]({item['url']}/attempts/1) failed during {item['retried_step']}. "
+                    f"Automatic retry [attempt 2]({item['url']}/attempts/2)"
+                )
+            lines.append(f"| `{workflow}` | {run.get('conclusion')} | {link} |")
         else:
             error = next(
                 (message for name, message in launch_errors if name == workflow),
@@ -525,7 +605,7 @@ def main() -> int:
                     {
                         "workflow": item["workflow"],
                         "run_id": item["run_id"],
-                        "run_attempt": run.get("run_attempt", 1),
+                        "run_attempt": run.get("run_attempt", item.get("run_attempt", 1)),
                     }
                     for item, run in results
                 ],

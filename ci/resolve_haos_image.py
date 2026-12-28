@@ -1,8 +1,19 @@
 """Resolve the newest stable HA OS release available for the OVA machine."""
 
+from http.client import IncompleteRead
 import json
 import os
 from urllib.request import Request, urlopen
+
+if __package__:
+    from .resolve_ha_test_plugin import report_read_failure, retry_read
+else:
+    from resolve_ha_test_plugin import report_read_failure, retry_read
+
+
+def _read_releases(request):
+    with urlopen(request, timeout=30) as response:
+        return json.load(response)
 
 
 def select_image(releases):
@@ -31,8 +42,7 @@ def main():
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )
-        with urlopen(request, timeout=30) as response:
-            releases = json.load(response)
+        releases = retry_read(lambda request=request: _read_releases(request))
         image = select_image(releases)
         if image:
             print("\n".join(image))
@@ -43,4 +53,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, IncompleteRead) as error:
+        report_read_failure(error)
+        raise
