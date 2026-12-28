@@ -1559,8 +1559,11 @@ class DebugManager:
         user_input: Any,
         incoming_conversation_id: str | None,
         credential: str | None = None,
-        header_secrets: tuple[str, ...] = (),
+        header_secrets: tuple[str, ...] | None = (),
     ) -> DebugTrace | None:
+        if header_secrets is None:
+            self._omit("header_redaction_limit")
+            return None
         if len(self._active) >= DEBUG_MAX_ACTIVE_PER_ASSISTANT:
             self._omit("assistant_active_limit")
             return None
@@ -2478,7 +2481,7 @@ def record_continuity_admission(
             )
 
 
-def _header_secrets(data: Any) -> tuple[str, ...]:
+def _header_secrets(data: Any) -> tuple[str, ...] | None:
     """Reuse the bounded SDK credential redactor, including split stream deltas."""
     record = data.get(CONF_CUSTOM_HTTP_HEADERS) if isinstance(data, Mapping) else None
     headers = record.get("headers") if isinstance(record, Mapping) else None
@@ -2491,13 +2494,24 @@ def _header_secrets(data: Any) -> tuple[str, ...]:
             if str(key).lower() == "authorization" and " " in value:
                 tokens.append(value.split(" ", 1)[1].strip())
             if str(key).lower() == "cookie":
-                # A gateway can echo just one session token. Bound extra
-                # comparisons per debug field even for a long cookie list.
-                for pair in value.split(";", 32)[:32]:
+                # A gateway can echo just one session token, even the last.
+                for pair in value.split(";"):
                     _, _, cookie = pair.partition("=")
                     tokens.append(cookie.strip().strip('"'))
             for token in tokens:
                 if token:
                     prefix = token[:128]
-                    secrets.update((prefix, quote(prefix, safe=""), quote_plus(prefix)))
+                    secrets.add(prefix)
+                    secrets.add(json.dumps(prefix)[1:-1])
+                    encoded = quote(prefix, safe="")
+                    # Change only escape digits. Token text is case sensitive.
+                    for variant in (
+                        encoded,
+                        re.sub(r"%[0-9A-F]{2}", lambda m: m[0].lower(), encoded),
+                    ):
+                        secrets.update((variant, variant.replace("%20", "+")))
+                    # Bound work per debug field and stream delta. Omit the
+                    # trace instead of retaining a partial credential list.
+                    if len(secrets) > 256:
+                        return None
     return tuple(secrets)

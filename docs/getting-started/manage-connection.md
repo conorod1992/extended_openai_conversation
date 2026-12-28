@@ -64,6 +64,11 @@ the entire provider connection from private exports while custom headers are
 set. Keep a separate secure copy. Avoid putting values into prompts, names or
 other exported fields. Provider and proxy logs are outside EOAI's control.
 
+Request Debugging checks for header values and individual cookie values in
+captured text. If a long cookie list would exceed the redaction limit, EOAI
+skips that debug trace. The request can still run. Treat traces as private
+because a provider can transform or echo parts of a credential.
+
 ## Change provider or endpoint
 
 !!! warning "Check who will receive your data"

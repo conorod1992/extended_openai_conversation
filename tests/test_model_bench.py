@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 from openai import AsyncOpenAI
 import pytest
-from tests.test_management_ui import _entry_pair, _hass, _message
 
 from custom_components.extended_openai_conversation_responses import (
     debug,
@@ -16,6 +15,7 @@ from custom_components.extended_openai_conversation_responses import (
     provider_credentials,
 )
 from homeassistant.exceptions import HomeAssistantError
+from tests.test_management_ui import _entry_pair, _hass, _message
 
 
 @pytest.fixture
@@ -521,3 +521,49 @@ async def test_bench_deadline_reports_possible_charge(bench, monkeypatch):
     assert bench.create.await_count == 2
     assert bench.usage.async_record_request.await_count == 2
     assert not bench.usage.async_record_request.await_args.kwargs["successful"]
+
+
+async def test_bench_protects_custom_header_on_sdk_copy(
+    bench, hass, monkeypatch, caplog
+):
+    import logging
+
+    from custom_components.extended_openai_conversation_responses import (
+        custom_headers as ch,
+        helpers,
+    )
+
+    marker = "synthetic-bench-header"
+    origin = "https://api.openai.com"
+    seen = []
+    logger = logging.getLogger("openai._base_client")
+    caplog.set_level(logging.DEBUG, logger=logger.name)
+
+    def reply(request):
+        seen.append(request.headers["X-Bench"])
+        return httpx.Response(
+            403,
+            headers={"x-request-id": seen[-1]},
+            json={"error": {"message": "denied"}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as shared:
+        monkeypatch.setattr(ch, "create_async_httpx_client", lambda hass: shared)
+        client = await helpers.get_authenticated_client(
+            hass,
+            "synthetic",
+            origin + "/v1",
+            None,
+            None,
+            "openai",
+            True,
+            custom_headers={"origin": origin, "headers": {"X-Bench": marker}},
+        )
+        async with client:
+            bench.entry.runtime_data = debug.DebugOpenAIClientProxy(client)
+            with pytest.raises(HomeAssistantError):
+                await bench.command(name="gpt-6-luna")
+    assert seen == [marker]
+    assert marker not in caplog.text
+    logger.debug("Outside benchmark")
+    assert "Outside benchmark" in caplog.text

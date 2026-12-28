@@ -289,3 +289,58 @@ async def test_custom_header_key_replacement_requires_unmasked_key(
             await provider_credentials.async_replace_api_key(hass, entry, "replacement")
         assert entry.data["api_key"] == "saved"
         assert not seen
+
+
+def test_custom_header_debug_variants():
+    token = 'session/"quoted"+value'
+    cookies = "; ".join(
+        [f"k{i}=sample{i}" for i in range(32)] + ["last=late-cookie-secret"]
+    )
+    secrets = _header_secrets({ch.FIELD: record(Cookie=cookies, Team=token)})
+    assert secrets
+    for value in (
+        "late-cookie-secret",
+        quote(token, safe="").lower(),
+        json.dumps(token)[1:-1],
+    ):
+        assert value not in redact_debug_text("echo " + value, secrets)
+
+
+def test_custom_header_many_cookies_omit_trace_instead_of_partial_redaction():
+    from custom_components.extended_openai_conversation_responses.debug import (
+        DebugManager,
+    )
+
+    manager = DebugManager()
+    cookies = "; ".join(f"k{i}=token{i}" for i in range(300))
+    data = {ch.FIELD: record(Cookie=cookies)}
+    ch.checked({**data, "base_url": ORIGIN})
+    assert (
+        manager.begin(
+            entry_id="test",
+            subentry_id="test",
+            user_input="private",
+            incoming_conversation_id=None,
+            header_secrets=_header_secrets(data),
+        )
+        is None
+    )
+    assert manager._omissions == {"header_redaction_limit": 1}
+    assert not manager._active
+
+
+def test_custom_header_cookie_in_split_response():
+    from custom_components.extended_openai_conversation_responses.debug_stream_redaction import (
+        StreamCredentialRedactor,
+    )
+
+    cookies = "; ".join([f"k{i}=sample{i}" for i in range(32)] + ["last=My/Token"])
+    secrets = _header_secrets({ch.FIELD: record(Cookie=cookies)})
+    assert secrets
+    redactor = StreamCredentialRedactor(secrets)
+    first = {"type": None, "delta": "My%2", "output_index": 0}
+    last = {"type": None, "delta": "fToken", "output_index": 0}
+    assert not redactor.redact(first)[0]
+    assert redactor.redact(last)[0]
+    assert "My%2" not in first["delta"]
+    assert "fToken" not in last["delta"]

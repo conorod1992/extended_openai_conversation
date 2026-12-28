@@ -33,6 +33,7 @@ from .provider_errors import (
     provider_user_message,
     request_reauthentication,
 )
+from .provider_transport_logging import protect_provider_transport_logging
 from .request import build_provider_request_snapshot
 from .strict_json import strict_json_loads
 from .usage import async_get_usage
@@ -277,7 +278,11 @@ async def async_bench_trial(
     if client is None:
         raise HomeAssistantError("API client is unavailable")
     measurements = RequestTokenMeasurements()
-    endpoint = client.with_options(max_retries=0).responses
+    trial = client.with_options(max_retries=0)
+    # SDK copies have their own request method. A response can reflect a
+    # private header in its request ID, including on rejected trials.
+    protect_provider_transport_logging(trial)
+    endpoint = trial.responses
     started = time.monotonic()
     successful = False
     try:
