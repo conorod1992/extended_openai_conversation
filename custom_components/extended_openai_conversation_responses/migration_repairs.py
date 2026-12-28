@@ -5,12 +5,15 @@ import logging
 import re
 from typing import Any
 
+import yaml
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 
-from .const import DOMAIN
+from .const import CONF_FUNCTION_TOOLS, DOMAIN
+from .yaml_serialization import load_authored_config
 
 _LOGGER = logging.getLogger(__name__)
 _SOURCE = "homeassistant.components.mcp.coordinator.ModelContextProtocolTool"
@@ -55,11 +58,35 @@ def alias_users(hass: HomeAssistant, entry_id: str) -> list[str]:
     return sorted(found)
 
 
-def replaced_tools(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
+def _decode_tools(documents: set[str]) -> dict[str, Any]:
+    """Decode saved YAML outside the event loop, isolating damaged siblings."""
+    decoded = {}
+    for raw in documents:
+        try:
+            decoded[raw] = load_authored_config(raw)
+        except yaml.YAMLError:
+            continue
+    return decoded
+
+
+async def replaced_tools(hass: HomeAssistant, entry: ConfigEntry) -> list[str] | None:
     """A slug may now refer to another MCP installation. Do not query servers."""
     affected = []
+    documents = {
+        tools
+        for child in entry.subentries.values()
+        if isinstance(tools := child.data.get(CONF_FUNCTION_TOOLS), str) and tools
+    }
+    decoded = (
+        await hass.async_add_executor_job(_decode_tools, documents) if documents else {}
+    )
     for child in entry.subentries.values():
-        tools = child.data.get("functions")
+        tools = child.data.get(CONF_FUNCTION_TOOLS)
+        if isinstance(tools, str) and tools:
+            if tools not in documents:
+                # A newer configuration has its own review in flight.
+                return None
+            tools = decoded.get(tools)
         if not isinstance(tools, list):
             continue
         for tool in tools:
@@ -92,11 +119,8 @@ def clear_reviews(hass: HomeAssistant, entry: ConfigEntry) -> None:
         ir.async_delete_issue(hass, DOMAIN, f"{key}_{entry.entry_id}")
 
 
-@callback
-def review_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_review_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Optional compatibility inspection must never prevent an entry loading."""
-    if not isinstance(entry, ConfigEntry):
-        return
     for key in ("shared_assistant", "reselect_mcp"):
         issue_id = f"{key}_{entry.entry_id}"
         try:
@@ -112,7 +136,10 @@ def review_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
                     continue
                 names = alias_users(hass, entry.entry_id)
             else:
-                names = replaced_tools(hass, entry)
+                replaced = await replaced_tools(hass, entry)
+                if replaced is None:
+                    return
+                names = replaced
             if not names:
                 ir.async_delete_issue(hass, DOMAIN, issue_id)
                 continue
@@ -132,6 +159,15 @@ def review_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
             _LOGGER.warning(
                 "Unable to check %s references. Review saved selections manually", key
             )
+
+
+@callback
+def review_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Tie outstanding review work to the entry's lifetime."""
+    if isinstance(entry, ConfigEntry):
+        _ = entry.async_create_background_task(
+            hass, async_review_references(hass, entry), "EOAI reference review"
+        )
 
 
 def watch_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
