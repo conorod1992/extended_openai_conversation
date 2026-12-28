@@ -30,7 +30,8 @@
             "setup_result_failed": "A chamada de teste chegou, mas o modelo deu um resultado incorreto. Verifique o formato ou continue apenas com texto.",
             "setup_timed_out": "O teste excedeu o tempo limite e pode ser cobrado. Volte a selecioná-lo para repetir ou continue sem verificação.",
             "setup_azure_environment": "Um ponto final do Azure com versão por data pode usar AZURE_OPENAI_AD_TOKEN em vez desta chave. Verifique a opção ou use o ponto final v1 se a implementação o suportar.",
-            "setup_pending": "Já existe um teste em curso. Aguarde o resultado. Não foi enviado outro teste."
+            "setup_pending": "Já existe um teste em curso. Aguarde o resultado. Não foi enviado outro teste.",
+            "header_destination": "Remova os cabeçalhos HTTP personalizados em Configurar e guarde antes de mudar de destino."
         },
         "step": {
             "reconfigure": {
@@ -350,14 +351,16 @@
                     "manage_memory": "Gerir memórias",
                     "manage_knowledge": "Gerir conhecimento",
                     "repeat_protection": "Proteção contra repetições",
-                    "review_repeat": "Rever ação repetida"
+                    "review_repeat": "Rever ação repetida",
+                    "custom_headers": "Cabeçalhos HTTP personalizados"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Executa verificações locais e envia no máximo um pedido curto ao modelo. O fornecedor pode cobrar pelo pedido.",
                     "manage_memory": "Abrir o painel de gestão de memórias do utilizador atual.",
                     "manage_knowledge": "Abrir a gestão da biblioteca de conhecimento de cada agente.",
                     "repeat_protection": "Suspende por 60 segundos ações nativas repetidas para o mesmo utilizador, assistente e alvos. Verifique o resultado. Guardar recarrega a ligação.",
-                    "review_repeat": "Verifique assistente, ação, alvos, ID do utilizador e segundos restantes ao abrir. A aprovação permite uma tentativa sem executar a ação."
+                    "review_repeat": "Verifique assistente, ação, alvos, ID do utilizador e segundos restantes ao abrir. A aprovação permite uma tentativa sem executar a ação.",
+                    "custom_headers": "Avançado · Cabeçalhos privados para todos os assistentes e tarefas de IA desta ligação. HTTP não é cifrado."
                 }
             },
             "test_agent": {
@@ -399,13 +402,95 @@
                     "operation": "Ação suspensa",
                     "approve": "Permitir uma tentativa antes de expirar"
                 }
+            },
+            "custom_headers": {
+                "title": "Cabeçalhos HTTP personalizados",
+                "description": "Avançado · Cabeçalhos privados para todos os assistentes e tarefas de IA desta ligação. HTTP não é cifrado.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações por guardar **{count}** · Lista de modelos obtida **{test}**",
+                "menu_options": {
+                    "header_add": "Adicionar cabeçalho",
+                    "header_replace": "Substituir valor",
+                    "header_remove": "Remover do rascunho",
+                    "header_test": "Testar ligação",
+                    "header_save": "Guardar alterações",
+                    "header_discard": "Fechar sem guardar"
+                }
+            },
+            "header_value": {
+                "title": "Adicionar cabeçalho / Substituir valor",
+                "description": "Para {origin} · Substitui **{name}**. Introduza um valor fixo. Só pode mostrá-lo durante a introdução. Fechar elimina o rascunho.",
+                "data": {
+                    "name": "Nome do cabeçalho",
+                    "value": "Valor privado"
+                }
+            },
+            "header_replace": {
+                "title": "Substituir valor",
+                "data": {
+                    "name": "Nome do cabeçalho"
+                }
+            },
+            "header_remove": {
+                "title": "Remover do rascunho",
+                "data": {
+                    "name": "Nome do cabeçalho"
+                }
+            },
+            "header_override": {
+                "title": "Permitir substituição",
+                "description": "**{name}** pode mudar a conta ou as credenciais em {origin}, mesmo após trocar a chave. Deixe desligado para cancelar.",
+                "data": {
+                    "approve": "Permitir substituição"
+                }
+            },
+            "header_test": {
+                "title": "Testar ligação",
+                "description": "Obter a lista mesmo com a verificação desligada. Não guarda nem testa modelos individuais.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações por guardar **{count}** · Lista de modelos obtida **{test}**",
+                "data": {
+                    "confirm": "Testar ligação"
+                }
+            },
+            "header_save": {
+                "title": "Guardar alterações",
+                "description": "Recarrega a ligação com os cabeçalhos indicados. Teste opcional. O HA guarda os valores com a chave API. O EOAI omite esta ligação das exportações privadas.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações por guardar **{count}** · Lista de modelos obtida **{test}**",
+                "data": {
+                    "confirm": "Guardar alterações"
+                }
+            },
+            "header_discard": {
+                "title": "Fechar sem guardar",
+                "description": "Eliminar o rascunho? Deixe desligado para continuar a editar.",
+                "data": {
+                    "confirm": "Continuar"
+                }
+            },
+            "header_reset": {
+                "title": "Cabeçalhos HTTP personalizados",
+                "description": "Cabeçalhos inválidos ou destino alterado. Começar do zero? Guardar substitui os cabeçalhos anteriores.",
+                "data": {
+                    "confirm": "Continuar"
+                }
             }
         },
         "abort": {
             "repeat_approved": "Aprovado. Repita o pedido antes de expirar.",
             "repeat_not_approved": "Recusado ou expirado. Verifique o resultado.",
             "no_repeats": "Sem repetições pendentes.",
-            "options_changed": "As definições mudaram. Reabra e verifique."
+            "options_changed": "As definições mudaram. Reabra e verifique.",
+            "header_admin": "É necessário um administrador ativo.",
+            "header_changed": "Acesso ou definições alterados. Volte a abrir a configuração.",
+            "header_address": "Verifique o endereço em Reconfigurar.",
+            "header_saved": "Cabeçalhos guardados. Verifique a ligação após recarregar.",
+            "header_uncertain": "Gravação incerta. Volte a abrir a configuração.",
+            "header_closed": "Fechado sem guardar.",
+            "header_discarded": "Fechado sem guardar."
+        },
+        "error": {
+            "header_duplicate": "Nome já utilizado. Substitua o valor.",
+            "header_reserved": "Cabeçalho gerido pelo cliente HTTP. Escolha outro.",
+            "header_name": "Nome de cabeçalho HTTP sem espaços, até 128 caracteres.",
+            "header_value": "1–8192 caracteres ASCII imprimíveis sem espaços nas extremidades.",
+            "header_limit": "Máximo de 32 cabeçalhos e 16 KiB no total.",
+            "header_probe": "Lista indisponível. Verifique o destino e as credenciais ou deixe desligado para voltar."
         }
     },
     "selector": {

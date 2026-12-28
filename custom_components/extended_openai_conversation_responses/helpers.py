@@ -37,6 +37,7 @@ from .const import (
     CONF_COMPATIBLE_REPLIES,
     CONF_CONNECTION_HEADERS_ONLY,
     CONF_CURRENT_DATETIME_ENABLED,
+    CONF_CUSTOM_HTTP_HEADERS,
     CONF_EXPLICIT_OPENAI_APIM,
     CONF_EXPOSED_ENTITIES_ENABLED,
     CONF_FUNCTION_GROUPS,
@@ -520,9 +521,12 @@ def _prepare_openai_client(client: AsyncClient) -> None:
 
 def connection_options(data: Mapping[str, Any]) -> dict[str, Any]:
     """Keep the saved connection boundary through checks, startup and restore."""
+    options: dict[str, Any] = {}
     if data.get(CONF_CONNECTION_HEADERS_ONLY) is True:
-        return {"connection_headers_only": True}
-    return {}
+        options["connection_headers_only"] = True
+    if CONF_CUSTOM_HTTP_HEADERS in data:
+        options["custom_headers"] = data[CONF_CUSTOM_HTTP_HEADERS] or {}
+    return options
 
 
 def _connection_headers(
@@ -599,6 +603,7 @@ async def get_authenticated_client(
     allow_transient_probe_failure: bool = False,
     listed_models: list[str] | None = None,
     connection_headers_only: bool = False,
+    custom_headers: Mapping[str, Any] | None = None,
 ) -> AsyncClient:
     """Build the provider client and validate credentials with a model probe."""
 
@@ -633,6 +638,16 @@ async def get_authenticated_client(
     # One SDK submission per operation. Hidden retries can consume the whole
     # turn budget and send a post-action prompt again without a new receipt.
     client: AsyncClient
+    transport: Any = get_async_client(hass)
+    if custom_headers is not None:
+        from .custom_headers import scoped_client
+
+        try:
+            transport = scoped_client(transport, custom_headers, base_url)
+        except ValueError, HomeAssistantError:
+            raise ProviderEndpointError(
+                "Review or remove Custom HTTP headers in Configure before changing destination."
+            ) from None
     if legacy_azure:
         assert base_url is not None  # Required by resolve_provider_endpoint.
         client = AsyncAzureOpenAI(
@@ -641,7 +656,7 @@ async def get_authenticated_client(
             api_version=api_version,
             organization=organization,
             max_retries=0,
-            http_client=cast(Any, get_async_client(hass)),
+            http_client=cast(Any, transport),
             **query_options,
         )
     else:
@@ -650,7 +665,7 @@ async def get_authenticated_client(
             base_url=base_url,
             organization=organization,
             max_retries=0,
-            http_client=cast(Any, get_async_client(hass)),
+            http_client=cast(Any, transport),
             **query_options,
         )
 

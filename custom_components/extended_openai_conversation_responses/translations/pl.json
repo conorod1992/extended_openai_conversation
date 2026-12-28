@@ -30,7 +30,8 @@
             "setup_result_failed": "Odebrano wywołanie testowe, ale model zwrócił nieprawidłowy wynik. Sprawdź format lub kontynuuj tylko z tekstem.",
             "setup_timed_out": "Upłynął limit czasu testu. Opłata nadal może zostać naliczona. Zaznacz go ponownie lub kontynuuj bez weryfikacji.",
             "setup_azure_environment": "Punkt końcowy Azure z wersją oznaczoną datą może użyć AZURE_OPENAI_AD_TOKEN zamiast tego klucza. Sprawdź to ustawienie lub użyj punktu v1, jeśli wdrożenie go obsługuje.",
-            "setup_pending": "Test już trwa. Poczekaj na wynik. Nie wysłano drugiego testu."
+            "setup_pending": "Test już trwa. Poczekaj na wynik. Nie wysłano drugiego testu.",
+            "header_destination": "Przed zmianą celu usuń własne nagłówki HTTP w konfiguracji i zapisz zmiany."
         },
         "step": {
             "reconfigure": {
@@ -350,14 +351,16 @@
                     "manage_memory": "Zarządzaj wspomnieniami",
                     "manage_knowledge": "Zarządzaj wiedzą",
                     "repeat_protection": "Ochrona przed powtórzeniami",
-                    "review_repeat": "Sprawdź powtórzoną akcję"
+                    "review_repeat": "Sprawdź powtórzoną akcję",
+                    "custom_headers": "Własne nagłówki HTTP"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Wykonaj testy lokalne i wyślij najwyżej jedno krótkie żądanie do modelu. Dostawca może naliczyć opłatę.",
                     "manage_memory": "Otwórz panel zarządzania pamięcią bieżącego użytkownika.",
                     "manage_knowledge": "Otwórz panel biblioteki wiedzy danego agenta.",
                     "repeat_protection": "Wstrzymuje powtórzenie natywnej akcji przez 60 sekund dla tego samego użytkownika, asystenta i celów. Sprawdź wynik. Zapis przeładuje połączenie.",
-                    "review_repeat": "Sprawdź asystenta, akcję, cele, ID użytkownika i sekundy pozostałe przy otwarciu. Zgoda pozwala na jedną próbę bez uruchamiania akcji."
+                    "review_repeat": "Sprawdź asystenta, akcję, cele, ID użytkownika i sekundy pozostałe przy otwarciu. Zgoda pozwala na jedną próbę bez uruchamiania akcji.",
+                    "custom_headers": "Zaawansowane · Prywatne nagłówki dla wszystkich asystentów i zadań AI tego połączenia. HTTP nie szyfruje danych."
                 }
             },
             "test_agent": {
@@ -399,13 +402,95 @@
                     "operation": "Wstrzymana akcja",
                     "approve": "Zezwól na jedną próbę przed upływem czasu"
                 }
+            },
+            "custom_headers": {
+                "title": "Własne nagłówki HTTP",
+                "description": "Zaawansowane · Prywatne nagłówki dla wszystkich asystentów i zadań AI tego połączenia. HTTP nie szyfruje danych.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**",
+                "menu_options": {
+                    "header_add": "Dodaj nagłówek",
+                    "header_replace": "Zastąp wartość",
+                    "header_remove": "Usuń ze szkicu",
+                    "header_test": "Sprawdź połączenie",
+                    "header_save": "Zapisz zmiany",
+                    "header_discard": "Zamknij bez zapisu"
+                }
+            },
+            "header_value": {
+                "title": "Dodaj nagłówek / Zastąp wartość",
+                "description": "Dla {origin} · Zastępuje **{name}**. Wpisz stałą wartość. Możesz ją ujawnić tylko podczas wpisywania. Zamknięcie usuwa szkic.",
+                "data": {
+                    "name": "Nazwa nagłówka",
+                    "value": "Wartość prywatna"
+                }
+            },
+            "header_replace": {
+                "title": "Zastąp wartość",
+                "data": {
+                    "name": "Nazwa nagłówka"
+                }
+            },
+            "header_remove": {
+                "title": "Usuń ze szkicu",
+                "data": {
+                    "name": "Nazwa nagłówka"
+                }
+            },
+            "header_override": {
+                "title": "Zezwól na zastąpienie",
+                "description": "**{name}** może zmienić konto lub dane dostępu do {origin} nawet po zmianie klucza. Pozostaw wyłączone, aby anulować.",
+                "data": {
+                    "approve": "Zezwól na zastąpienie"
+                }
+            },
+            "header_test": {
+                "title": "Sprawdź połączenie",
+                "description": "Pobierz listę mimo wyłączonej weryfikacji. Nie zapisuje zmian ani nie sprawdza poszczególnych modeli.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**",
+                "data": {
+                    "confirm": "Sprawdź połączenie"
+                }
+            },
+            "header_save": {
+                "title": "Zapisz zmiany",
+                "description": "Przeładuj połączenie z tymi nagłówkami. Test opcjonalny. HA zapisuje wartości razem z kluczem API. EOAI pomija to połączenie w eksportach prywatnych.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**",
+                "data": {
+                    "confirm": "Zapisz zmiany"
+                }
+            },
+            "header_discard": {
+                "title": "Zamknij bez zapisu",
+                "description": "Odrzucić szkic? Pozostaw wyłączone, aby kontynuować edycję.",
+                "data": {
+                    "confirm": "Kontynuuj"
+                }
+            },
+            "header_reset": {
+                "title": "Własne nagłówki HTTP",
+                "description": "Błędne nagłówki lub zmieniony cel. Zacząć od zera? Zapis zastąpi stare nagłówki.",
+                "data": {
+                    "confirm": "Kontynuuj"
+                }
             }
         },
         "abort": {
             "repeat_approved": "Zatwierdzono. Powtórz przed upływem czasu.",
             "repeat_not_approved": "Brak zgody lub minął czas. Sprawdź wynik.",
             "no_repeats": "Brak oczekujących powtórzeń.",
-            "options_changed": "Ustawienia zmienione. Otwórz ponownie i sprawdź."
+            "options_changed": "Ustawienia zmienione. Otwórz ponownie i sprawdź.",
+            "header_admin": "Wymagane aktywne konto administratora.",
+            "header_changed": "Zmiana dostępu lub ustawień. Otwórz ponownie konfigurację.",
+            "header_address": "Sprawdź adres podczas ponownej konfiguracji.",
+            "header_saved": "Nagłówki zapisane. Sprawdź połączenie po przeładowaniu.",
+            "header_uncertain": "Zapis niepewny. Otwórz ponownie konfigurację.",
+            "header_closed": "Zamknięto bez zapisu.",
+            "header_discarded": "Zamknięto bez zapisu."
+        },
+        "error": {
+            "header_duplicate": "Nazwa zajęta. Zastąp wartość.",
+            "header_reserved": "Nagłówek obsługiwany przez klienta HTTP. Wybierz inny.",
+            "header_name": "Nazwa nagłówka HTTP bez spacji, do 128 znaków.",
+            "header_value": "1–8192 drukowalnych znaków ASCII bez spacji na końcach.",
+            "header_limit": "Maksymalnie 32 nagłówki i łącznie 16 KiB.",
+            "header_probe": "Lista niedostępna. Sprawdź cel i dane dostępu lub pozostaw wyłączone, aby wrócić."
         }
     },
     "selector": {

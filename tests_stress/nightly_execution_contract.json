@@ -5278,6 +5278,8 @@
     "tests_real_ha/test_config_flow.py::test_ai_task_advanced_reasoning_efforts_follow_chat_completions",
     "tests_real_ha/test_config_flow.py::test_explicit_apim_edit_keeps_legacy_route_until_changed",
     "tests_real_ha/test_config_flow.py::test_repeat_settings_and_single_use_review",
+    "tests_real_ha/test_config_flow.py::test_custom_header_admin_draft_probe_save_remove",
+    "tests_real_ha/test_config_flow.py::test_custom_header_native_admin_http",
     "tests_real_ha/test_assist_streaming_speech_processing.py::test_assist_custom_replacements_preserve_literal_spacing_and_history[strong]",
     "tests_real_ha/test_assist_streaming_speech_processing.py::test_assist_speech_regressions_preserve_provider_history[literal-spacing]",
     "tests_real_ha/test_assist_streaming_speech_processing.py::test_assist_speech_regressions_preserve_provider_history[punctuation-attachment]",

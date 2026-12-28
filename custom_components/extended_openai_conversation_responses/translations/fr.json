@@ -30,7 +30,8 @@
             "setup_result_failed": "L’appel de test a bien été reçu, mais le modèle a renvoyé un résultat incorrect. Vérifiez le format ou continuez en mode texte seul.",
             "setup_timed_out": "Le délai du test a expiré. Il peut quand même être facturé. Recochez-le pour réessayer ou continuez sans vérification.",
             "setup_azure_environment": "Un point de terminaison Azure avec version datée peut utiliser AZURE_OPENAI_AD_TOKEN à la place de cette clé. Vérifiez ce paramètre ou utilisez le point de terminaison v1 si votre déploiement le permet.",
-            "setup_pending": "Un test est en cours. Attendez son résultat. Aucun second test n’a été envoyé."
+            "setup_pending": "Un test est en cours. Attendez son résultat. Aucun second test n’a été envoyé.",
+            "header_destination": "Supprimez les en-têtes HTTP personnalisés dans Configurer et enregistrez avant de changer de destination."
         },
         "step": {
             "reconfigure": {
@@ -350,14 +351,16 @@
                     "manage_memory": "Gérer les souvenirs",
                     "manage_knowledge": "Gérer les connaissances",
                     "repeat_protection": "Protection contre les répétitions",
-                    "review_repeat": "Examiner une répétition"
+                    "review_repeat": "Examiner une répétition",
+                    "custom_headers": "En-têtes HTTP personnalisés"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Effectuer des vérifications locales et envoyer au plus une courte requête au modèle. Le fournisseur peut la facturer.",
                     "manage_memory": "Ouvrir la gestion des souvenirs de l’utilisateur actuel.",
                     "manage_knowledge": "Ouvrir la gestion de la bibliothèque de connaissances de chaque agent.",
                     "repeat_protection": "Suspend les actions natives répétées pendant 60 secondes pour le même utilisateur, assistant et les mêmes cibles. Vérifiez le résultat. Enregistrer recharge la connexion.",
-                    "review_repeat": "Vérifiez l’assistant, l’action, les cibles, l’identifiant de l’utilisateur et les secondes restantes à l’ouverture. L’accord autorise un nouvel essai sans exécuter l’action."
+                    "review_repeat": "Vérifiez l’assistant, l’action, les cibles, l’identifiant de l’utilisateur et les secondes restantes à l’ouverture. L’accord autorise un nouvel essai sans exécuter l’action.",
+                    "custom_headers": "Avancé · En-têtes privés pour tous les assistants et tâches IA de cette connexion. HTTP est en clair."
                 }
             },
             "test_agent": {
@@ -399,13 +402,95 @@
                     "operation": "Action suspendue",
                     "approve": "Autoriser un essai avant expiration"
                 }
+            },
+            "custom_headers": {
+                "title": "En-têtes HTTP personnalisés",
+                "description": "Avancé · En-têtes privés pour tous les assistants et tâches IA de cette connexion. HTTP est en clair.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**",
+                "menu_options": {
+                    "header_add": "Ajouter un en-tête",
+                    "header_replace": "Remplacer la valeur",
+                    "header_remove": "Retirer du brouillon",
+                    "header_test": "Tester la connexion",
+                    "header_save": "Enregistrer les modifications",
+                    "header_discard": "Fermer sans enregistrer"
+                }
+            },
+            "header_value": {
+                "title": "Ajouter un en-tête / Remplacer la valeur",
+                "description": "Pour {origin} · Remplace **{name}**. Entrez une valeur fixe. Seule la saisie peut être révélée. Fermer supprime le brouillon.",
+                "data": {
+                    "name": "Nom de l’en-tête",
+                    "value": "Valeur privée"
+                }
+            },
+            "header_replace": {
+                "title": "Remplacer la valeur",
+                "data": {
+                    "name": "Nom de l’en-tête"
+                }
+            },
+            "header_remove": {
+                "title": "Retirer du brouillon",
+                "data": {
+                    "name": "Nom de l’en-tête"
+                }
+            },
+            "header_override": {
+                "title": "Autoriser le remplacement",
+                "description": "**{name}** peut modifier le compte ou les identifiants sur {origin}, même après changement de clé. Laissez désactivé pour annuler.",
+                "data": {
+                    "approve": "Autoriser le remplacement"
+                }
+            },
+            "header_test": {
+                "title": "Tester la connexion",
+                "description": "Demander la liste même si la vérification est désactivée. Aucun enregistrement ni test des modèles individuels.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**",
+                "data": {
+                    "confirm": "Tester la connexion"
+                }
+            },
+            "header_save": {
+                "title": "Enregistrer les modifications",
+                "description": "Recharger cette connexion avec ces en-têtes. Test facultatif. HA conserve les valeurs avec la clé API. EOAI exclut cette connexion des exports privés.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**",
+                "data": {
+                    "confirm": "Enregistrer les modifications"
+                }
+            },
+            "header_discard": {
+                "title": "Fermer sans enregistrer",
+                "description": "Abandonner le brouillon ? Laissez désactivé pour continuer la modification.",
+                "data": {
+                    "confirm": "Continuer"
+                }
+            },
+            "header_reset": {
+                "title": "En-têtes HTTP personnalisés",
+                "description": "En-têtes invalides ou destination modifiée. Repartir de zéro ? Enregistrer remplacera les anciens en-têtes.",
+                "data": {
+                    "confirm": "Continuer"
+                }
             }
         },
         "abort": {
             "repeat_approved": "Accordé. Répétez la demande avant expiration.",
             "repeat_not_approved": "Refus ou expiration. Vérifiez le résultat.",
             "no_repeats": "Aucune répétition en attente.",
-            "options_changed": "Paramètres modifiés. Rouvrez et vérifiez."
+            "options_changed": "Paramètres modifiés. Rouvrez et vérifiez.",
+            "header_admin": "Compte administrateur actif requis.",
+            "header_changed": "Accès ou paramètres modifiés. Rouvrez la configuration.",
+            "header_address": "Vérifiez l’adresse dans Reconfigurer.",
+            "header_saved": "En-têtes enregistrés. Vérifiez la connexion après rechargement.",
+            "header_uncertain": "Enregistrement incertain. Rouvrez la configuration.",
+            "header_closed": "Fermé sans enregistrer.",
+            "header_discarded": "Fermé sans enregistrer."
+        },
+        "error": {
+            "header_duplicate": "Nom déjà utilisé. Remplacez sa valeur.",
+            "header_reserved": "En-tête géré par le client HTTP. Choisissez un autre nom.",
+            "header_name": "Nom d’en-tête HTTP sans espaces, 128 caractères maximum.",
+            "header_value": "1 à 8192 caractères ASCII imprimables sans espaces aux extrémités.",
+            "header_limit": "32 en-têtes et 16 Kio maximum au total.",
+            "header_probe": "Liste indisponible. Vérifiez la destination et les identifiants ou laissez désactivé pour revenir."
         }
     },
     "selector": {

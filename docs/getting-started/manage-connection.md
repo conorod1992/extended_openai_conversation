@@ -11,6 +11,54 @@ keeping the endpoint. If Home Assistant asks you to reauthenticate, you can
 also use that prompt. If the connection changed while the page was open,
 refresh it and check the provider before entering the key again.
 
+## Custom HTTP headers
+
+If a gateway requires extra credentials or routing information, open
+**Settings → Devices & services → Extended OpenAI Conversation (Responses)**
+and choose **Configure → Custom HTTP headers** on its provider entry.
+Only active administrators can edit these settings. They apply to every
+assistant and AI Task sharing this connection, including model checks,
+embeddings and image generation.
+
+1. Check the destination. Use HTTPS for secrets. HTTP sends values in clear
+   text. If your gateway requires headers before it will list models, use
+   **Skip the model list check** during initial setup and return here before
+   using the connection.
+2. Choose **Add header** for each pair, for example `X-Title` and
+   `Home Assistant`. Use a fixed value. Templates are not evaluated. You can
+   reveal a value during entry. To rotate a saved value choose **Replace value**.
+   Names are visible, so keep secrets in the value only.
+3. Review any account override. `Authorization`, `api-key`, `Cookie`,
+   `OpenAI-Organization` and `OpenAI-Project` require separate approval.
+   A custom field replaces the matching field, including after an API key
+   change. Other fields can still be sent. Check which credentials the
+   gateway expects before continuing.
+4. Choose **Test connection** to send the draft with a model-list request.
+   This is optional and can fail on a working gateway without model listing.
+   It does not check every model or permission. To go back without sending,
+   submit with the switch off.
+5. Check the header names and overrides, then select **Save changes** and
+   confirm. This reloads the connection. Closing the flow loses unsaved edits.
+   To stop sending a header, choose **Remove from draft** and save.
+
+The limit is 32 headers and 16 KiB in total. Names are case-insensitive HTTP
+tokens up to 128 characters. Values must be 1–8192 printable ASCII characters
+without leading or trailing spaces. HTTP routing, proxy authentication,
+framing and content transport fields such as `Host`, `Content-Type` and
+`Content-Length` are reserved.
+
+EOAI binds headers to the approved scheme, host and effective port. Use the
+final address because redirects are blocked. Remove the headers and save
+before switching destinations, then add them again after checking the new
+provider. A path change on the same origin can reach a different application.
+Review headers before changing paths too.
+
+Home Assistant stores these values in the connection entry alongside the API
+key. Protect access to its configuration files and system backups. EOAI omits
+the entire provider connection from private exports while custom headers are
+set. Keep a separate secure copy. Avoid putting values into prompts, names or
+other exported fields. Provider and proxy logs are outside EOAI's control.
+
 ## Change provider or endpoint
 
 !!! warning "Check who will receive your data"

@@ -25,6 +25,7 @@ from .const import (
     CONF_BASE_URL,
     CONF_COMPATIBLE_REPLIES,
     CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CUSTOM_HTTP_HEADERS,
     CONF_EXPLICIT_OPENAI_APIM,
     CONF_ORGANIZATION,
     CONF_SETUP_CHECK,
@@ -84,6 +85,7 @@ def provider_revision(entry: ConfigEntry) -> str:
         data.get(CONF_EXPLICIT_OPENAI_APIM),
         data.get(CONF_COMPATIBLE_REPLIES),
         data.get(CONF_CONNECTION_HEADERS_ONLY),
+        data.get(CONF_CUSTOM_HTTP_HEADERS),
     )
     return hmac.digest(_REVISION_KEY, repr(fields).encode(), "sha256").hex()
 

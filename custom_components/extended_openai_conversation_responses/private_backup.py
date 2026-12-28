@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 
 from .bounded_json import check_redaction_budget
+from .const import CONF_CUSTOM_HTTP_HEADERS
 from .strict_json import check_document_unicode
 from .yaml_serialization import YamlLimits, load_unicode_yaml
 
@@ -80,7 +81,12 @@ def encode_document(snapshot: dict[str, Any]) -> dict[str, Any]:
             for key, value in sections.items()
         }
     if "provider_connection" in result:
-        result["provider_connection"] = encode_field(result["provider_connection"])
+        # A partial restore could silently swap an authenticated route for
+        # the fallback API key. Keep the whole connection local in this case.
+        if CONF_CUSTOM_HTTP_HEADERS in result["provider_connection"]:
+            result.pop("provider_connection")
+        else:
+            result["provider_connection"] = encode_field(result["provider_connection"])
     return result
 
 
@@ -96,6 +102,9 @@ def decode_document(document: Mapping[str, Any]) -> dict[str, Any]:
             result["sections"][key] = decode_field(result["sections"][key])
     if "provider_connection" in result:
         result["provider_connection"] = decode_field(result["provider_connection"])
-        if not isinstance(result["provider_connection"], dict):
+        if (
+            not isinstance(result["provider_connection"], dict)
+            or CONF_CUSTOM_HTTP_HEADERS in result["provider_connection"]
+        ):
             raise ValueError("Invalid private provider connection")
     return result

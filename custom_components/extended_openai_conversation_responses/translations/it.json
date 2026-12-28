@@ -30,7 +30,8 @@
             "setup_result_failed": "Chiamata di prova ricevuta, ma il modello ha restituito un risultato errato. Controlla il formato o continua solo con il testo.",
             "setup_timed_out": "Tempo scaduto. Il test potrebbe comunque essere addebitato. Riselezionalo per riprovare o continua senza verifica.",
             "setup_azure_environment": "Un endpoint Azure con versione datata potrebbe usare AZURE_OPENAI_AD_TOKEN al posto di questa chiave. Verifica l’impostazione o usa l’endpoint v1 se la distribuzione lo supporta.",
-            "setup_pending": "Un test è già in corso. Attendi il risultato. Non è stato inviato un secondo test."
+            "setup_pending": "Un test è già in corso. Attendi il risultato. Non è stato inviato un secondo test.",
+            "header_destination": "Prima di cambiare destinazione rimuovi le intestazioni HTTP personalizzate in Configura e salva."
         },
         "step": {
             "reconfigure": {
@@ -350,14 +351,16 @@
                     "manage_memory": "Gestisci ricordi",
                     "manage_knowledge": "Gestisci conoscenze",
                     "repeat_protection": "Protezione dalle ripetizioni",
-                    "review_repeat": "Verifica azione ripetuta"
+                    "review_repeat": "Verifica azione ripetuta",
+                    "custom_headers": "Intestazioni HTTP personalizzate"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Esegui controlli locali e invia al massimo una breve richiesta al modello. Il fornitore potrebbe addebitarla.",
                     "manage_memory": "Apri la gestione dei ricordi dell’utente corrente.",
                     "manage_knowledge": "Apri la gestione della raccolta di conoscenze per agente.",
                     "repeat_protection": "Sospende per 60 secondi le azioni native ripetute con stesso utente, assistente e destinatari. Verifica il risultato. Il salvataggio ricarica la connessione.",
-                    "review_repeat": "Controlla assistente, azione, destinatari, ID utente e secondi rimasti all’apertura. L’approvazione consente un solo nuovo tentativo senza eseguire l’azione."
+                    "review_repeat": "Controlla assistente, azione, destinatari, ID utente e secondi rimasti all’apertura. L’approvazione consente un solo nuovo tentativo senza eseguire l’azione.",
+                    "custom_headers": "Avanzate · Intestazioni private per tutti gli assistenti e le attività IA di questa connessione. HTTP non è cifrato."
                 }
             },
             "test_agent": {
@@ -399,13 +402,95 @@
                     "operation": "Azione sospesa",
                     "approve": "Consenti un tentativo prima della scadenza"
                 }
+            },
+            "custom_headers": {
+                "title": "Intestazioni HTTP personalizzate",
+                "description": "Avanzate · Intestazioni private per tutti gli assistenti e le attività IA di questa connessione. HTTP non è cifrato.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**",
+                "menu_options": {
+                    "header_add": "Aggiungi intestazione",
+                    "header_replace": "Sostituisci valore",
+                    "header_remove": "Rimuovi dalla bozza",
+                    "header_test": "Prova connessione",
+                    "header_save": "Salva modifiche",
+                    "header_discard": "Chiudi senza salvare"
+                }
+            },
+            "header_value": {
+                "title": "Aggiungi intestazione / Sostituisci valore",
+                "description": "Per {origin} · Sostituisce **{name}**. Inserisci un valore fisso. Puoi mostrarlo solo durante la digitazione. Chiudendo perdi la bozza.",
+                "data": {
+                    "name": "Nome intestazione",
+                    "value": "Valore privato"
+                }
+            },
+            "header_replace": {
+                "title": "Sostituisci valore",
+                "data": {
+                    "name": "Nome intestazione"
+                }
+            },
+            "header_remove": {
+                "title": "Rimuovi dalla bozza",
+                "data": {
+                    "name": "Nome intestazione"
+                }
+            },
+            "header_override": {
+                "title": "Consenti sostituzione",
+                "description": "**{name}** può cambiare account o credenziali su {origin} anche dopo il cambio della chiave. Lascia disattivato per annullare.",
+                "data": {
+                    "approve": "Consenti sostituzione"
+                }
+            },
+            "header_test": {
+                "title": "Prova connessione",
+                "description": "Richiedi l’elenco anche a verifica disattivata. Non salva né verifica i singoli modelli.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**",
+                "data": {
+                    "confirm": "Prova connessione"
+                }
+            },
+            "header_save": {
+                "title": "Salva modifiche",
+                "description": "Ricarica la connessione con queste intestazioni. Prova facoltativa. HA conserva i valori con la chiave API. EOAI omette questa connessione dalle esportazioni private.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**",
+                "data": {
+                    "confirm": "Salva modifiche"
+                }
+            },
+            "header_discard": {
+                "title": "Chiudi senza salvare",
+                "description": "Scartare la bozza? Lascia disattivato per continuare a modificare.",
+                "data": {
+                    "confirm": "Continua"
+                }
+            },
+            "header_reset": {
+                "title": "Intestazioni HTTP personalizzate",
+                "description": "Intestazioni non valide o destinazione cambiata. Ripartire da zero? Il salvataggio sostituisce le intestazioni.",
+                "data": {
+                    "confirm": "Continua"
+                }
             }
         },
         "abort": {
             "repeat_approved": "Approvato. Ripeti la richiesta prima della scadenza.",
             "repeat_not_approved": "Non approvato o scaduto. Verifica il risultato.",
             "no_repeats": "Nessuna ripetizione in attesa.",
-            "options_changed": "Impostazioni cambiate. Riapri e verifica."
+            "options_changed": "Impostazioni cambiate. Riapri e verifica.",
+            "header_admin": "Serve un amministratore attivo.",
+            "header_changed": "Accesso o impostazioni cambiati. Riapri la configurazione.",
+            "header_address": "Controlla l’indirizzo in Riconfigura.",
+            "header_saved": "Intestazioni salvate. Verifica la connessione dopo il caricamento.",
+            "header_uncertain": "Salvataggio incerto. Riapri la configurazione.",
+            "header_closed": "Chiuso senza salvare.",
+            "header_discarded": "Chiuso senza salvare."
+        },
+        "error": {
+            "header_duplicate": "Nome già usato. Sostituisci il valore.",
+            "header_reserved": "Intestazione gestita dal client HTTP. Cambia nome.",
+            "header_name": "Nome HTTP senza spazi, massimo 128 caratteri.",
+            "header_value": "Da 1 a 8192 caratteri ASCII stampabili senza spazi esterni.",
+            "header_limit": "Massimo 32 intestazioni e 16 KiB totali.",
+            "header_probe": "Elenco non disponibile. Controlla destinazione e credenziali o lascia disattivato per tornare."
         }
     },
     "selector": {

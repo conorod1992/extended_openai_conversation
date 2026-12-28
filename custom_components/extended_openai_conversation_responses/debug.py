@@ -37,7 +37,7 @@ from homeassistant.helpers.intent import IntentResponse
 from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import CONF_CUSTOM_HTTP_HEADERS, DOMAIN
 from .debug_stream_redaction import StreamCredentialRedactor
 from .exceptions import TokenLengthExceededError
 from .provider_errors import (
@@ -1559,6 +1559,7 @@ class DebugManager:
         user_input: Any,
         incoming_conversation_id: str | None,
         credential: str | None = None,
+        header_secrets: tuple[str, ...] = (),
     ) -> DebugTrace | None:
         if len(self._active) >= DEBUG_MAX_ACTIVE_PER_ASSISTANT:
             self._omit("assistant_active_limit")
@@ -1580,6 +1581,7 @@ class DebugManager:
             if secret
             else ()
         )
+        credentials += header_secrets
         budget = _CaptureBudget(DEBUG_MAX_RUN_BYTES, credentials=credentials)
         trace = DebugTrace(
             debug_id=uuid4().hex,
@@ -2325,6 +2327,7 @@ def request_debug_trace(
                             else getattr(user_input, "conversation_id", None)
                         ),
                         credential=credential if isinstance(credential, str) else None,
+                        header_secrets=_header_secrets(entry_data),
                     )
         if trace is None or manager is None:
             yield None
@@ -2473,3 +2476,22 @@ def record_continuity_admission(
                 restored_history_items=restored_history_items,
                 history_source=history_source,
             )
+
+
+def _header_secrets(data: Any) -> tuple[str, ...]:
+    """Reuse the bounded SDK credential redactor, including split stream deltas."""
+    record = data.get(CONF_CUSTOM_HTTP_HEADERS) if isinstance(data, Mapping) else None
+    headers = record.get("headers") if isinstance(record, Mapping) else None
+    if not isinstance(headers, Mapping):
+        return ()
+    secrets: set[str] = set()
+    for key, value in headers.items():
+        if isinstance(value, str) and value:
+            tokens = [value]
+            if str(key).lower() == "authorization" and " " in value:
+                tokens.append(value.split(" ", 1)[1].strip())
+            for token in tokens:
+                if token:
+                    prefix = token[:128]
+                    secrets.update((prefix, quote(prefix, safe=""), quote_plus(prefix)))
+    return tuple(secrets)

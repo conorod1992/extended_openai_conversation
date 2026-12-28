@@ -200,7 +200,8 @@
       "setup_result_failed": "A sample call arrived, but the model did not return the correct result. Check the format or continue with text only.",
       "setup_timed_out": "The check timed out and may still be billed. Select it again to retry, or continue unverified.",
       "setup_azure_environment": "A dated Azure endpoint could use AZURE_OPENAI_AD_TOKEN instead of this key. Check that setting or use the v1 endpoint if your deployment supports it.",
-      "setup_pending": "A setup check is already running. Wait for its result. No second check was sent."
+      "setup_pending": "A setup check is already running. Wait for its result. No second check was sent.",
+      "header_destination": "Remove custom HTTP headers in Configure and save before changing the destination."
     }
   },
   "config_subentries": {
@@ -350,14 +351,16 @@
           "manage_memory": "Manage memories",
           "manage_knowledge": "Manage knowledge",
           "repeat_protection": "Repeat protection",
-          "review_repeat": "Review repeated action"
+          "review_repeat": "Review repeated action",
+          "custom_headers": "Custom HTTP headers"
         },
         "menu_option_descriptions": {
           "test_agent": "Run local checks and send up to one short model request. The provider may charge for it.",
           "manage_memory": "Open the user-scoped memory management panel.",
           "manage_knowledge": "Open the per-agent Knowledge Library management panel.",
           "repeat_protection": "Hold a repeated native action for 60 seconds for the same caller, assistant and targets. Check the result before retrying. Saving reloads this connection.",
-          "review_repeat": "Check the assistant, action, targets, caller ID and seconds remaining when opened. Approval allows one matching retry and does not run the action."
+          "review_repeat": "Check the assistant, action, targets, caller ID and seconds remaining when opened. Approval allows one matching retry and does not run the action.",
+          "custom_headers": "Advanced · Set private headers for all assistants and AI Tasks on this connection. HTTP is unencrypted."
         }
       },
       "test_agent": {
@@ -399,13 +402,95 @@
           "operation": "Held action",
           "approve": "Allow one retry before expiry"
         }
+      },
+      "custom_headers": {
+        "title": "Custom HTTP headers",
+        "description": "Advanced · Set private headers for all assistants and AI Tasks on this connection. HTTP is unencrypted.\n\nDestination **{origin}**  \nHeaders **{names}**  \nAccount overrides **{auth}**  \nUnsaved changes **{count}**  \nModel list retrieved with these settings **{test}**",
+        "menu_options": {
+          "header_add": "Add header",
+          "header_replace": "Replace value",
+          "header_remove": "Remove from draft",
+          "header_test": "Test connection",
+          "header_save": "Save changes",
+          "header_discard": "Close without saving"
+        }
+      },
+      "header_value": {
+        "title": "Add header / Replace value",
+        "description": "For {origin} · Replacing **{name}**. Enter a literal value. You can reveal it while typing. Saved values stay hidden. Closing discards the draft.",
+        "data": {
+          "name": "Header name",
+          "value": "Private value"
+        }
+      },
+      "header_replace": {
+        "title": "Replace value",
+        "data": {
+          "name": "Header name"
+        }
+      },
+      "header_remove": {
+        "title": "Remove from draft",
+        "data": {
+          "name": "Header name"
+        }
+      },
+      "header_override": {
+        "title": "Allow override",
+        "description": "**{name}** can change the account or credentials used at {origin}, even after an API key change. Leave off to cancel this edit.",
+        "data": {
+          "approve": "Allow override"
+        }
+      },
+      "header_test": {
+        "title": "Test connection",
+        "description": "Request the model list now, even when setup checks are off. This does not save or verify individual models.\n\nDestination **{origin}**  \nHeaders **{names}**  \nAccount overrides **{auth}**  \nUnsaved changes **{count}**  \nModel list retrieved with these settings **{test}**",
+        "data": {
+          "confirm": "Test connection"
+        }
+      },
+      "header_save": {
+        "title": "Save changes",
+        "description": "Reload this connection with the listed headers. A test is optional. HA stores values with the API key. EOAI private exports omit this connection.\n\nDestination **{origin}**  \nHeaders **{names}**  \nAccount overrides **{auth}**  \nUnsaved changes **{count}**  \nModel list retrieved with these settings **{test}**",
+        "data": {
+          "confirm": "Save changes"
+        }
+      },
+      "header_discard": {
+        "title": "Close without saving",
+        "description": "Discard the entire draft? Leave off to keep editing.",
+        "data": {
+          "confirm": "Continue"
+        }
+      },
+      "header_reset": {
+        "title": "Custom HTTP headers",
+        "description": "Invalid headers or changed destination. Start with an empty draft? Saving replaces the old headers.",
+        "data": {
+          "confirm": "Continue"
+        }
       }
     },
     "abort": {
       "repeat_approved": "Approved. Retry the same request before it expires.",
       "repeat_not_approved": "Not approved or expired. Check the result before retrying.",
       "no_repeats": "No repeats awaiting approval.",
-      "options_changed": "Settings changed. Reopen and review them."
+      "options_changed": "Settings changed. Reopen and review them.",
+      "header_admin": "An active administrator account is required.",
+      "header_changed": "Settings or access changed. Reopen Configure and review the connection.",
+      "header_address": "Check the provider address in Reconfigure.",
+      "header_saved": "Headers saved. Check the connection after reload.",
+      "header_uncertain": "Save status unknown. Reopen Configure before retrying.",
+      "header_closed": "Closed without saving.",
+      "header_discarded": "Closed without saving."
+    },
+    "error": {
+      "header_duplicate": "Name already used. Replace its value instead.",
+      "header_reserved": "This header is managed by the HTTP client. Choose another name.",
+      "header_name": "Use an HTTP header name without spaces, up to 128 characters.",
+      "header_value": "Use 1–8192 printable ASCII characters without outer spaces.",
+      "header_limit": "Use up to 32 headers and 16 KiB total.",
+      "header_probe": "Model list unavailable. Check the destination and credentials, or leave the switch off to return to the draft."
     }
   },
   "selector": {

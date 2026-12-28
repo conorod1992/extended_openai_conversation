@@ -45,7 +45,7 @@ Legacy panel routes such as `/configuration`, `/tools`, `/guest`, `/memories`, `
 
 ## Backup & Restore
 
-Under **Usage & Maintenance → Backup & Restore**, choose **Full Backup (private)** to export supported saved data for the selected agent, or **Custom (private)** to select sections. Private exports preserve inline credentials and include the parent provider connection when configuration is selected. These files are not encrypted. Existing Shareable Setup and configuration export files remain importable.
+Under **Usage & Maintenance → Backup & Restore**, choose **Full Backup (private)** to export supported saved data for the selected agent, or **Custom (private)** to select sections. Private exports preserve inline credentials and include the parent provider connection when configuration is selected, except for connections with [custom HTTP headers](getting-started/manage-connection.md#custom-http-headers). Those connections are omitted. These files are not encrypted. Existing Shareable Setup and configuration export files remain importable.
 
 Restore previews the sections that will replace destination data, any necessary user mappings, and changes that could affect privacy or retention. **Also restore the provider connection** is an explicit choice because the connection may be shared by other assistants. EOAI verifies that those assistants can use the replacement connection and applies it in the same recoverable transaction as the selected agent data. After an interruption, recovery rolls back an uncommitted restore or completes a committed one before the affected assistant or connection can be used again.
 

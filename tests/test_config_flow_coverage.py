@@ -86,7 +86,7 @@ async def test_options_flow_covers_menu_guidance_and_agent_test() -> None:
     assert menu["menu_options"] == [
         "test_agent",
         "manage_memory",
-        "manage_knowledge", "repeat_protection", "review_repeat",
+        "manage_knowledge", "repeat_protection", "review_repeat", "custom_headers",
     ]
 
     for method, step_id, default in (

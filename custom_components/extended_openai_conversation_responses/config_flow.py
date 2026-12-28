@@ -62,6 +62,7 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_COMPATIBLE_REPLIES,
     CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CUSTOM_HTTP_HEADERS,
     CONF_MAX_TOKENS,
     CONF_ORGANIZATION,
     CONF_PROVIDER_TIMEOUT,
@@ -99,6 +100,7 @@ from .const import (
     MIN_PROVIDER_TIMEOUT,
 )
 from .ha_schema import schema_for_ha
+from .header_flow import HeaderOptionsFlow
 from .helpers import (
     DEFAULT_OPENAI_SETUP_MODEL as DEFAULT_OPENAI_SETUP_MODEL,
     AzureEnvironmentConflict,
@@ -223,7 +225,7 @@ STEP_AZURE_CREDENTIALS_SCHEMA = vol.Schema(
 )
 
 
-class ExtendedOpenAIOptionsFlow(OptionsFlow):
+class ExtendedOpenAIOptionsFlow(HeaderOptionsFlow):
     """Native integration UI for agent testing and management-panel discovery."""
 
     _test_report: str = ""
@@ -247,6 +249,7 @@ class ExtendedOpenAIOptionsFlow(OptionsFlow):
                 "manage_knowledge",
                 "repeat_protection",
                 "review_repeat",
+                "custom_headers",
             ],
         )
 
@@ -1016,8 +1019,15 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             except ProviderEndpointError:
                 errors["base"] = "invalid_reconfigure_endpoint"
             else:
-                self._connection = candidate
-                return await self.async_step_reconfigure_confirm()
+                from .connection_review import new_destination
+
+                if CONF_CUSTOM_HTTP_HEADERS in candidate and new_destination(
+                    change.original, candidate[CONF_BASE_URL]
+                ):
+                    errors["base"] = "header_destination"
+                else:
+                    self._connection = candidate
+                    return await self.async_step_reconfigure_confirm()
         provider = api_provider_from_data(change.original)
         return self.async_show_form(
             step_id="reconfigure",

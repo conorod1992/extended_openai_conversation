@@ -30,7 +30,8 @@
             "setup_result_failed": "Der Testaufruf kam an, aber das Ergebnis des Modells war falsch. Prüfe das Format oder fahre nur mit Text fort.",
             "setup_timed_out": "Zeitüberschreitung beim Test. Es können trotzdem Kosten anfallen. Wähle ihn erneut oder fahre ohne Prüfung fort.",
             "setup_azure_environment": "Ein Azure-Endpunkt mit Datumsversion könnte AZURE_OPENAI_AD_TOKEN statt dieses Schlüssels verwenden. Prüfe die Einstellung oder nutze den v1-Endpunkt, falls unterstützt.",
-            "setup_pending": "Ein Test läuft bereits. Warte auf das Ergebnis. Es wurde kein zweiter Test gesendet."
+            "setup_pending": "Ein Test läuft bereits. Warte auf das Ergebnis. Es wurde kein zweiter Test gesendet.",
+            "header_destination": "Vor dem Zielwechsel eigene HTTP-Header unter Konfigurieren entfernen und speichern."
         },
         "step": {
             "reconfigure": {
@@ -350,14 +351,16 @@
                     "manage_memory": "Erinnerungen verwalten",
                     "manage_knowledge": "Wissen verwalten",
                     "repeat_protection": "Wiederholungsschutz",
-                    "review_repeat": "Wiederholung prüfen"
+                    "review_repeat": "Wiederholung prüfen",
+                    "custom_headers": "Eigene HTTP-Header"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Lokale Prüfungen ausführen und höchstens eine kurze Modellanfrage senden. Dafür kann der Anbieter Kosten berechnen.",
                     "manage_memory": "Verwaltung der Erinnerungen des aktuellen Benutzers öffnen.",
                     "manage_knowledge": "Wissensbibliothek des jeweiligen Agenten verwalten.",
                     "repeat_protection": "Hält wiederholte native Aktionen für denselben Nutzer, Assistenten und dieselben Ziele 60 Sekunden zurück. Ergebnis prüfen. Speichern lädt die Verbindung neu.",
-                    "review_repeat": "Assistent, Aktion, Ziele, Nutzer-ID und Restsekunden beim Öffnen prüfen. Freigabe erlaubt einen neuen Versuch ohne Ausführung."
+                    "review_repeat": "Assistent, Aktion, Ziele, Nutzer-ID und Restsekunden beim Öffnen prüfen. Freigabe erlaubt einen neuen Versuch ohne Ausführung.",
+                    "custom_headers": "Erweitert · Private Header für alle Assistenten und KI-Aufgaben dieser Verbindung. HTTP ist unverschlüsselt."
                 }
             },
             "test_agent": {
@@ -399,13 +402,95 @@
                     "operation": "Zurückgehaltene Aktion",
                     "approve": "Einen Versuch vor Ablauf erlauben"
                 }
+            },
+            "custom_headers": {
+                "title": "Eigene HTTP-Header",
+                "description": "Erweitert · Private Header für alle Assistenten und KI-Aufgaben dieser Verbindung. HTTP ist unverschlüsselt.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**",
+                "menu_options": {
+                    "header_add": "Header hinzufügen",
+                    "header_replace": "Wert ersetzen",
+                    "header_remove": "Aus Entwurf entfernen",
+                    "header_test": "Verbindung testen",
+                    "header_save": "Änderungen speichern",
+                    "header_discard": "Ohne Speichern schließen"
+                }
+            },
+            "header_value": {
+                "title": "Header hinzufügen / Wert ersetzen",
+                "description": "Für {origin} · Ersetzt **{name}**. Festen Wert eingeben. Nur bei der Eingabe sichtbar zu machen. Schließen verwirft den Entwurf.",
+                "data": {
+                    "name": "Header-Name",
+                    "value": "Privater Wert"
+                }
+            },
+            "header_replace": {
+                "title": "Wert ersetzen",
+                "data": {
+                    "name": "Header-Name"
+                }
+            },
+            "header_remove": {
+                "title": "Aus Entwurf entfernen",
+                "data": {
+                    "name": "Header-Name"
+                }
+            },
+            "header_override": {
+                "title": "Überschreiben erlauben",
+                "description": "**{name}** kann Konto oder Zugang bei {origin} auch nach einem Schlüsselwechsel ändern. Zum Abbrechen ausgeschaltet lassen.",
+                "data": {
+                    "approve": "Überschreiben erlauben"
+                }
+            },
+            "header_test": {
+                "title": "Verbindung testen",
+                "description": "Modellliste auch bei deaktivierter Prüfung abrufen. Speichert nichts und prüft keine einzelnen Modelle.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**",
+                "data": {
+                    "confirm": "Verbindung testen"
+                }
+            },
+            "header_save": {
+                "title": "Änderungen speichern",
+                "description": "Lädt diese Verbindung mit den angezeigten Headern neu. Test optional. HA speichert Werte beim API-Schlüssel. Private EOAI-Exporte lassen die Verbindung aus.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**",
+                "data": {
+                    "confirm": "Änderungen speichern"
+                }
+            },
+            "header_discard": {
+                "title": "Ohne Speichern schließen",
+                "description": "Entwurf verwerfen? Zum Weiterbearbeiten ausgeschaltet lassen.",
+                "data": {
+                    "confirm": "Weiter"
+                }
+            },
+            "header_reset": {
+                "title": "Eigene HTTP-Header",
+                "description": "Ungültige Header oder neues Ziel. Leer beginnen? Speichern ersetzt alte Header.",
+                "data": {
+                    "confirm": "Weiter"
+                }
             }
         },
         "abort": {
             "repeat_approved": "Freigegeben. Anfrage vor Ablauf wiederholen.",
             "repeat_not_approved": "Nicht freigegeben oder abgelaufen. Ergebnis prüfen.",
             "no_repeats": "Keine ausstehenden Wiederholungen.",
-            "options_changed": "Einstellungen geändert. Erneut öffnen und prüfen."
+            "options_changed": "Einstellungen geändert. Erneut öffnen und prüfen.",
+            "header_admin": "Aktives Administratorkonto erforderlich.",
+            "header_changed": "Zugriff oder Einstellungen geändert. Konfiguration erneut öffnen.",
+            "header_address": "Ziel bei der Neukonfiguration prüfen.",
+            "header_saved": "Header gespeichert. Verbindung nach dem Neuladen prüfen.",
+            "header_uncertain": "Speichern unbestätigt. Konfiguration erneut öffnen.",
+            "header_closed": "Ohne Speichern geschlossen.",
+            "header_discarded": "Ohne Speichern geschlossen."
+        },
+        "error": {
+            "header_duplicate": "Name bereits vergeben. Wert ersetzen.",
+            "header_reserved": "Dieser Header wird vom HTTP-Client verwaltet. Anderen wählen.",
+            "header_name": "HTTP-Header-Name ohne Leerzeichen mit bis zu 128 Zeichen eingeben.",
+            "header_value": "1–8192 druckbare ASCII-Zeichen ohne äußere Leerzeichen verwenden.",
+            "header_limit": "Maximal 32 Header und insgesamt 16 KiB.",
+            "header_probe": "Modellliste nicht verfügbar. Ziel und Zugang prüfen oder deaktiviert lassen, um zurückzukehren."
         }
     },
     "selector": {
