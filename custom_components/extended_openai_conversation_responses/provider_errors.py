@@ -17,6 +17,7 @@ from typing import Any, Literal
 import httpx
 from openai import APIConnectionError, AuthenticationError, OpenAIError
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
 
 from .const import (
@@ -482,6 +483,12 @@ def provider_failure_is_current(
 def request_reauthentication(hass: Any, entry: Any, error: BaseException) -> bool:
     """Start Home Assistant reauthentication for runtime authentication failures."""
     if classify_config_provider_error(error) != "invalid_auth":
+        return False
+    # A late 401 must not reopen a Repair or flow after connection cleanup.
+    if isinstance(entry, ConfigEntry) and (
+        entry.disabled_by is not None
+        or hass.config_entries.async_get_entry(entry.entry_id) is not entry
+    ):
         return False
     if entry is None or not provider_failure_is_current(entry, error):
         return False

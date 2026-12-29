@@ -35,6 +35,7 @@ async def test_setup_header_rejection_has_entry_scoped_repair(hass):
     from openai import AuthenticationError
     from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+    from custom_components.extended_openai_conversation_responses import provider_errors
     from custom_components.extended_openai_conversation_responses.const import (
         CONFIG_ENTRY_VERSION,
     )
@@ -78,6 +79,23 @@ async def test_setup_header_rejection_has_entry_scoped_repair(hass):
         assert registry.async_is_hidden(issue)
     else:
         assert registry.async_get_issue(mr.DOMAIN, issue.issue_id) is None
+
+    # A provider request can finish after the connection was disabled or removed.
+    provider_errors.forget_provider_authentication_rejection(hass, entry)
+    assert not provider_errors.request_reauthentication(hass, entry, error)
+    assert registry.async_get_issue(mr.DOMAIN, issue.issue_id) is None
+    assert not provider_errors.provider_authentication_rejected(hass, entry)
+
+    # Remove an enabled entry so the registry identity check stands on its own.
+    with patch(f"{mr.__package__}.get_authenticated_client", side_effect=error):
+        await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+        await hass.async_block_till_done()
+    assert provider_errors.provider_authentication_rejected(hass, entry)
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert entry.disabled_by is None
+    assert not provider_errors.request_reauthentication(hass, entry, error)
+    assert registry.async_get_issue(mr.DOMAIN, issue.issue_id) is None
+    assert not provider_errors.provider_authentication_rejected(hass, entry)
 
 
 async def test_migration_warning_follows_disable_and_reenable(hass):
