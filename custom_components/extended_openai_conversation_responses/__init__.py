@@ -357,8 +357,16 @@ async def async_setup_entry(
         raise recovery_error from None
 
     forget_superseded_rejection(hass, entry)
-    rejection = current_authentication_rejection(hass, entry)
     authentication_snapshot = provider_authentication_snapshot(entry)
+    skip_authentication = entry.data.get(
+        CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION
+    )
+    options = connection_options(entry.data)
+    rejection = current_authentication_rejection(hass, entry)
+    if rejection is not None and not skip_authentication:
+        options["on_probe_success"] = lambda: clear_provider_authentication_rejection(
+            hass, entry, rejection
+        )
     setup_error: (
         ConfigEntryAuthFailed | ConfigEntryError | ConfigEntryNotReady | None
     ) = None
@@ -369,15 +377,10 @@ async def async_setup_entry(
             base_url=entry.data.get(CONF_BASE_URL),
             api_version=entry.data.get(CONF_API_VERSION),
             organization=entry.data.get(CONF_ORGANIZATION),
-            skip_authentication=entry.data.get(
-                CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION
-            ),
+            skip_authentication=skip_authentication,
             api_provider=configured_api_provider(entry.data),
             allow_transient_probe_failure=True,
-            on_probe_success=lambda: clear_provider_authentication_rejection(
-                hass, entry, rejection
-            ),
-            **connection_options(entry.data),
+            **options,
         )
     except ProviderEndpointError as err:
         setup_error = ConfigEntryError(str(err))
