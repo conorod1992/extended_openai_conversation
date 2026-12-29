@@ -28,6 +28,10 @@ from .provider_credentials import (
     ProviderCommitError,
     commit_provider_update,
 )
+from .provider_errors import (
+    clear_provider_authentication_rejection,
+    current_authentication_rejection,
+)
 
 
 class HeaderOptionsFlow(OptionsFlow):
@@ -269,15 +273,27 @@ class HeaderOptionsFlow(OptionsFlow):
             if not user_input["confirm"]:
                 return await self.async_step_custom_headers()
             self._tested = False
+            candidate = self._candidate()
+            # A successful unsaved draft says nothing about the live connection.
+            rejection = (
+                None
+                if self._dirty()
+                else current_authentication_rejection(self.hass, self.config_entry)
+            )
             try:
                 await validate_input(
                     self.hass,
-                    {**self._candidate(), "skip_authentication": False},
+                    {**candidate, "skip_authentication": False},
                     listed_models=[],
                 )
             except Exception:
                 errors["base"] = "header_probe"
             else:
+                if not self._current() or self._candidate() != candidate:
+                    return self.async_abort(reason="header_changed")
+                clear_provider_authentication_rejection(
+                    self.hass, self.config_entry, rejection
+                )
                 self._tested = True
                 return await self.async_step_custom_headers()
         return self.async_show_form(

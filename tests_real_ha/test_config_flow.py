@@ -1344,12 +1344,34 @@ async def test_custom_header_admin_draft_probe_save_remove(hass, monkeypatch):
                 form = await open_step()
                 assert secret not in repr(form)
                 flow_id = form["flow_id"]
+                # A skipped reload cannot prove recovery. Testing the saved
+                # headers against the repaired gateway can.
+                await hass.config_entries.async_reload(entry.entry_id)
+                assert issues.async_get_issue(entry.domain, issue_id) is not None
+
+                async def reject_while_testing(*args, **kwargs):
+                    assert provider_errors.request_reauthentication(hass, entry, rejection)
+
+                await submit("header_test")
+                with patch(f"{CONFIG_FLOW_MODULE}.validate_input", reject_while_testing):
+                    await submit(confirm=True)
+                assert issues.async_get_issue(entry.domain, issue_id) is not None
+
+                await submit("header_test")
+                await submit(confirm=True)
+                assert issues.async_get_issue(entry.domain, issue_id) is None
+                assert not provider_errors.provider_authentication_rejected(hass, entry)
+                assert provider_errors.request_reauthentication(hass, entry, rejection)
                 await submit("header_replace")
                 await submit(name="X-Gateway")
                 assert "header_save" not in (await submit())["menu_options"]
                 await submit("header_replace")
                 await submit(name="X-Gateway")
                 await submit(value="new-value")
+                await submit("header_test")
+                await submit(confirm=True)
+                assert sent[-1] == ("new-value", "override")
+                assert issues.async_get_issue(entry.domain, issue_id) is not None
                 await submit("header_test")
                 with patch(f"{CONFIG_FLOW_MODULE}.validate_input", side_effect=ValueError(secret)):
                     failed = await submit(confirm=True)

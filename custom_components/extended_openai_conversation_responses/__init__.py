@@ -324,6 +324,8 @@ async def async_setup_entry(
     from .agent_deletion import KNOWN_AGENTS, async_reconcile_with_retry
     from .conversation_archive import async_start_archive_retention
     from .provider_errors import (
+        clear_provider_authentication_rejection,
+        current_authentication_rejection,
         forget_superseded_rejection,
         provider_authentication_snapshot,
     )
@@ -355,6 +357,7 @@ async def async_setup_entry(
         raise recovery_error from None
 
     forget_superseded_rejection(hass, entry)
+    rejection = current_authentication_rejection(hass, entry)
     authentication_snapshot = provider_authentication_snapshot(entry)
     setup_error: (
         ConfigEntryAuthFailed | ConfigEntryError | ConfigEntryNotReady | None
@@ -371,6 +374,9 @@ async def async_setup_entry(
             ),
             api_provider=configured_api_provider(entry.data),
             allow_transient_probe_failure=True,
+            on_probe_success=lambda: clear_provider_authentication_rejection(
+                hass, entry, rejection
+            ),
             **connection_options(entry.data),
         )
     except ProviderEndpointError as err:

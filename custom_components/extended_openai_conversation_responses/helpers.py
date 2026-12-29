@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from inspect import isawaitable
 import logging
@@ -604,6 +604,7 @@ async def get_authenticated_client(
     skip_authentication: bool = False,
     *,
     allow_transient_probe_failure: bool = False,
+    on_probe_success: Callable[[], None] | None = None,
     listed_models: list[str] | None = None,
     connection_headers_only: bool = False,
     custom_headers: Mapping[str, Any] | None = None,
@@ -722,4 +723,8 @@ async def get_authenticated_client(
             504,
         ):
             raise
+    else:
+        # Returning a client alone is not evidence that authentication passed.
+        if on_probe_success is not None:
+            on_probe_success()
     return client

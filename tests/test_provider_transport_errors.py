@@ -102,7 +102,10 @@ async def test_authentication_probe_timeout_normalizes_before_config_callers(
         with pytest.raises(ProviderTransportError, match="timed out") as caught:
             await probe()
         # The same transport outage must not block local features on restart.
-        assert await probe(allow_transient_probe_failure=True) is client
+        confirmed = MagicMock()
+        assert await probe(allow_transient_probe_failure=True, on_probe_success=confirmed) is client
+        assert await probe(skip_authentication=True, on_probe_success=confirmed) is client
+        confirmed.assert_not_called()
         assert client.models.list.call_count == 2
 
     assert caught.value.__cause__ is failure

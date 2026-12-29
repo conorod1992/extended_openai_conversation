@@ -91,7 +91,23 @@ async def test_setup_header_rejection_has_entry_scoped_repair(hass):
         await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
         await hass.async_block_till_done()
     assert provider_errors.provider_authentication_rejected(hass, entry)
-    await hass.config_entries.async_remove(entry.entry_id)
+    # A gateway-side repair can make the very same headers valid again.
+    from custom_components.extended_openai_conversation_responses import custom_headers
+
+    async def accept(request):
+        assert request.headers["authorization"] == "rejected-value"
+        return httpx.Response(200, json={"object": "list", "data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(accept)) as pool:
+        with patch.object(
+            custom_headers, "create_async_httpx_client", return_value=pool
+        ):
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            assert registry.async_get_issue(mr.DOMAIN, issue.issue_id) is None
+            assert not provider_errors.provider_authentication_rejected(hass, entry)
+            assert provider_errors.request_reauthentication(hass, entry, error)
+            await hass.config_entries.async_remove(entry.entry_id)
     assert entry.disabled_by is None
     assert not provider_errors.request_reauthentication(hass, entry, error)
     assert registry.async_get_issue(mr.DOMAIN, issue.issue_id) is None
