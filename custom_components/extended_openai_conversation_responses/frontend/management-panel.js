@@ -524,7 +524,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     bindManagementNavigation(this);
     // Home Assistant can assign properties before custom-element upgrade. Replay
     // own properties so the class setters receive the values after definition.
-    for (const name of ["hass", "route"]) {
+    for (const name of ["narrow", "hass", "route"]) {
       if (!Object.prototype.hasOwnProperty.call(this, name)) continue;
       const value = this[name];
       delete this[name];

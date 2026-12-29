@@ -38,4 +38,15 @@ assert.notEqual(readRequestRuleActions(selector), actions);
 selector.value[1].then[0].set_conversation_response = "{{ battery.result.level }}";
 assert.equal(actions[1].then[0].set_conversation_response, "Battery at {{ battery.result }} percent");
 
+const originalClone = globalThis.structuredClone;
+try {
+  delete globalThis.structuredClone;
+  loadRequestRuleActions(selector, {action: {actions}});
+  assert.deepEqual(selector.value, actions);
+  selector.value[0].data.arguments.entity = "changed";
+  assert.equal(actions[0].data.arguments.entity, "{{ request.slots.device }}");
+} finally {
+  globalThis.structuredClone = originalClone;
+}
+
 console.log("Request Rule captures and native Function response actions passed");

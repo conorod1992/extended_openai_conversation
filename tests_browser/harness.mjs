@@ -109,6 +109,7 @@ window.addEventListener("unhandledrejection", (event) => window.browserHarness.r
 let panel;
 if (predefine) {
   panel = document.createElement("extended-openai-management-panel");
+  panel.narrow = false;
   panel.hass = hass;
   panel.route = {path: location.pathname};
   document.body.append(panel);

@@ -326,8 +326,14 @@ async function labelConditionAddControl(panel, selector) {
   control.shadowRoot?.querySelector("button")?.setAttribute("aria-label", label);
 }
 
+// Selector drafts come from the HA WebSocket as JSON. Older WebViews lack
+// structuredClone, but editing must still leave nested saved values untouched.
+function cloneRuleDraft(value) {
+  return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+}
+
 export function loadRequestRuleActions(actionSelector, rule) {
-  actionSelector.value = structuredClone(rule?.action?.actions || []);
+  actionSelector.value = cloneRuleDraft(rule?.action?.actions || []);
 }
 
 export function readRequestRuleActions(actionSelector) {
@@ -671,7 +677,7 @@ export function openRequestRuleEditor(panel,id=null) {
   toolModes.route = rule?.action_type === "model_routing" ? toolChoice.value : "default";
   toolChoice.value = toolModes.local ? toolModes.after : toolModes.route;
   q("#rule-local-continue-to-ai").checked=rule?.action_type==="local_action" ? Boolean(rule?.action?.continue_to_ai) : false;
-  state.conditionSelector.value=structuredClone(rule?.conditions||[]);
+  state.conditionSelector.value=cloneRuleDraft(rule?.conditions||[]);
   showRuleConditions(panel, hasRuleConditions(state.conditionSelector.value));
   const groupSelect=q("#rule-group");
   groupSelect.replaceChildren(...[{id:"",name:"Ungrouped"},...(panel._result?.groups||[])].map((group)=>{const option=groupSelect.ownerDocument.createElement("option");option.value=group.id;option.textContent=group.name;return option;}));
