@@ -8,6 +8,7 @@ from typing import Any
 
 import yaml
 
+from .backup_input import check_decoded_structure
 from .bounded_json import check_redaction_budget
 from .const import CONF_CUSTOM_HTTP_HEADERS
 from .strict_json import check_document_unicode
@@ -28,6 +29,8 @@ _FIELD_LIMITS = YamlLimits(
 
 class DecodedPrivateDocument(dict[str, Any]):
     """Internal provenance, never a user-controlled wire marker."""
+
+    excluded_header_connection = False
 
 
 def encode_field(value: Any) -> dict[str, Any]:
@@ -103,9 +106,11 @@ def decode_document(document: Mapping[str, Any]) -> dict[str, Any]:
             result["sections"][key] = decode_field(result["sections"][key])
     if "provider_connection" in result:
         result["provider_connection"] = decode_field(result["provider_connection"])
-        if (
-            not isinstance(result["provider_connection"], dict)
-            or CONF_CUSTOM_HTTP_HEADERS in result["provider_connection"]
-        ):
+        if not isinstance(result["provider_connection"], dict):
             raise ValueError("Invalid private provider connection")
+        if CONF_CUSTOM_HTTP_HEADERS in result["provider_connection"]:
+            # Never restore a fallback key or route without its original headers.
+            check_decoded_structure(result)
+            del result["provider_connection"]
+            result.excluded_header_connection = True
     return result

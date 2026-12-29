@@ -78,7 +78,11 @@ def test_custom_header_exports_and_debug(format):
     assert SECRET not in json.dumps(encoded) and "provider_connection" not in encoded
     assert "provider_connection" not in decode_document(encoded)
     with pytest.raises(ValueError, match="Invalid private provider"):
-        decode_document({**encoded, "provider_connection": encode_field(data)})
+        decode_document({**encoded, "provider_connection": encode_field([])})
+    recovered = decode_document({**encoded, "provider_connection": encode_field(data)})
+    assert "provider_connection" not in recovered
+    assert recovered.excluded_header_connection
+    assert SECRET not in json.dumps(recovered)
     cookies = _header_secrets(
         {ch.FIELD: record(Cookie='id=first-token; session="next/secret"')}
     )
@@ -344,3 +348,22 @@ def test_custom_header_cookie_in_split_response():
     assert redactor.redact(last)[0]
     assert "My%2" not in first["delta"]
     assert "fToken" not in last["delta"]
+
+
+@pytest.mark.parametrize(("name", "token", "text"), [
+    ("X-Title", "Home Assistant", "You are Home Assistant today"),
+    ("X-Count", "1", "There is 1 light"),
+])
+def test_debug_masks_metadata_without_losing_prose(name, token, text):
+    secrets = _header_secrets({ch.FIELD: record(**{name: token})})
+    from custom_components.extended_openai_conversation_responses.debug import DebugManager
+
+    manager = DebugManager()
+    trace = manager.begin(
+        entry_id="test", subentry_id="test", user_input=text,
+        incoming_conversation_id=None, header_secrets=secrets,
+    )
+    assert trace.user_input == text.replace(token, "•" * len(token))
+    manager.finish(trace, successful=True)
+    for sensitive in ("Bearer " + token, "echo " + SECRET + token, "https://x/" + token):
+        assert redact_debug_text(sensitive, secrets) == "<redacted credential>"

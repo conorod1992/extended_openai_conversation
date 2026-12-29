@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Breaking change for provider-switching automations
+
+Review scripts and automations that call `extended_openai_conversation_responses.change_config`.
+Changing the scheme, host or effective port now requires a different API key
+or explicit approval to reuse the saved key for the exact trusted origin.
+Skipping model-list validation does not bypass this check. Remove custom HTTP
+headers before switching origins. See the [connection update instructions](services.md#update-provider-settings).
+
 ### Downgrading with custom HTTP headers
 
 If you keep custom HTTP headers saved when returning to 7.0.0 or 7.0.2,

@@ -362,7 +362,7 @@
                     "test_agent": "Run local checks and send up to one short model request. The provider may charge for it.",
                     "manage_memory": "Open the user-scoped memory management panel.",
                     "manage_knowledge": "Open the per-agent Knowledge Library management panel.",
-                    "repeat_protection": "Hold a repeated native action for 60 seconds for the same caller, assistant and targets. Check the result before retrying. Saving reloads this connection.",
+                    "repeat_protection": "Each protected action requires a signed-in caller, even the first time. Voice speakers without a user cannot run it. Hold a repeated native action for 60 seconds for the same caller, assistant and targets. Check the result before retrying. Saving reloads this connection.",
                     "review_repeat": "Check the assistant, action, targets, caller ID and seconds remaining when opened. Approval allows one matching retry and does not run the action.",
                     "custom_headers": "Advanced · Set private headers for all assistants and AI Tasks on this connection. HTTP is unencrypted."
                 }
@@ -392,7 +392,7 @@
             },
             "repeat_protection": {
                 "title": "Repeat protection",
-                "description": "Hold a repeated native action for 60 seconds for the same caller, assistant and targets. Check the result before retrying. Saving reloads this connection.",
+                "description": "Each protected action requires a signed-in caller, even the first time. Voice speakers without a user cannot run it. Hold a repeated native action for 60 seconds for the same caller, assistant and targets. Check the result before retrying. Saving reloads this connection.",
                 "data": {
                     "lock_unlock": "Unlock a lock",
                     "cover_open_cover": "Open a door, gate or cover",
@@ -928,6 +928,10 @@
         "reselect_mcp": {
             "title": "Review server tools",
             "description": "The saved server identity for {connection} is unavailable or changed. In Function Tools remove the old selections and select the intended tools again after verifying the server. Check {items}."
+        },
+        "header_auth": {
+            "title": "Provider rejected authentication",
+            "description": "A custom header overrides the API key for {connection}. Check the destination and update or remove the authentication header under Configure → Custom HTTP headers. Test the connection and save your changes."
         }
     }
 }

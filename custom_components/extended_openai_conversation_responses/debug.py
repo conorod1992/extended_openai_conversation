@@ -64,6 +64,7 @@ from .request_diagnostics import (
 )
 from .secret_redaction import (
     DEBUG_REDACTED_CREDENTIAL,
+    MaskedHeaderValue,
     is_debug_credential_key,
     redact_debug_text,
 )
@@ -2538,4 +2539,19 @@ def _header_secrets(data: Any) -> tuple[str, ...] | None:
                     # trace instead of retaining a partial credential list.
                     if len(secrets) > 256:
                         return None
-    return tuple(secrets)
+    # Only mask complete, simple metadata inline. Never classify a cookie,
+    # auth token, escaped spelling or truncated credential as metadata.
+    metadata = {
+        value
+        for key, value in headers.items()
+        if isinstance(value, str)
+        and (str(key).lower() == "x-title" or value.isdecimal())
+        and str(key).lower() not in {"authorization", "cookie", "api-key"}
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 ]{0,31}", value)
+        and not any(value.startswith(value[i:]) for i in range(1, len(value)))
+        and not any(value in other for other in secrets if other != value)
+    }
+    return tuple(
+        MaskedHeaderValue(secret) if secret in metadata else secret
+        for secret in secrets
+    )

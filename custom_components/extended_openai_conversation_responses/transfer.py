@@ -191,6 +191,7 @@ class PreparedTransfer:
     security: dict[str, Any] | None = None
     private: bool = False
     provider_connection: dict[str, Any] | None = None
+    excluded_header_connection: bool = False
     # Keep explicit assignments distinct from same-home retained owners.
     reassigned_user_ids: frozenset[str] = frozenset()
 
@@ -234,6 +235,7 @@ class PreparedTransfer:
             "security": self.security,
             "private_backup": self.private,
             "provider_connection_available": bool(self.provider_connection),
+            "excluded_header_connection": self.excluded_header_connection,
         }
 
 
@@ -1104,6 +1106,7 @@ def _validate_transfer_document(
         integration_version=integration_version,
         security=value.get("security"),
         private=private,
+        excluded_header_connection=getattr(value, "excluded_header_connection", False),
         provider_connection=deepcopy(value.get("provider_connection"))
         if private
         else None,
@@ -1261,6 +1264,9 @@ def _inspect_full_backup(
     }
     prepared = _validate_transfer_document(
         portable, target_agent_id, selected, validated_categories=validated_categories
+    )
+    prepared.excluded_header_connection = getattr(
+        value, "excluded_header_connection", False
     )
     prepared.source_kind, prepared.mode = "full_backup", "full"
     return prepared
@@ -2302,6 +2308,9 @@ async def async_restore_transfer(
             **restore_options,
         )
         if provider_connection is not None:
+            from .provider_errors import forget_superseded_rejection
+
+            forget_superseded_rejection(hass, entry)
             result["provider_connection_restored"] = True
         return {**result, "transfer": preview}
 

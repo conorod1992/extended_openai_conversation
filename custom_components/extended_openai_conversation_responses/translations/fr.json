@@ -362,7 +362,7 @@
                     "test_agent": "Effectuer des vérifications locales et envoyer au plus une courte requête au modèle. Le fournisseur peut la facturer.",
                     "manage_memory": "Ouvrir la gestion des souvenirs de l’utilisateur actuel.",
                     "manage_knowledge": "Ouvrir la gestion de la bibliothèque de connaissances de chaque agent.",
-                    "repeat_protection": "Suspend les actions natives répétées pendant 60 secondes pour le même utilisateur, assistant et les mêmes cibles. Vérifiez le résultat. Enregistrer recharge la connexion.",
+                    "repeat_protection": "Chaque action protégée exige un utilisateur connecté dès le premier appel. Les enceintes sans utilisateur ne peuvent pas l’exécuter. Suspend les actions natives répétées pendant 60 secondes pour le même utilisateur, assistant et les mêmes cibles. Vérifiez le résultat. Enregistrer recharge la connexion.",
                     "review_repeat": "Vérifiez l’assistant, l’action, les cibles, l’identifiant de l’utilisateur et les secondes restantes à l’ouverture. L’accord autorise un nouvel essai sans exécuter l’action.",
                     "custom_headers": "Avancé · En-têtes privés pour tous les assistants et tâches IA de cette connexion. HTTP est en clair."
                 }
@@ -392,7 +392,7 @@
             },
             "repeat_protection": {
                 "title": "Protection contre les répétitions",
-                "description": "Suspend les actions natives répétées pendant 60 secondes pour le même utilisateur, assistant et les mêmes cibles. Vérifiez le résultat. Enregistrer recharge la connexion.",
+                "description": "Chaque action protégée exige un utilisateur connecté dès le premier appel. Les enceintes sans utilisateur ne peuvent pas l’exécuter. Suspend les actions natives répétées pendant 60 secondes pour le même utilisateur, assistant et les mêmes cibles. Vérifiez le résultat. Enregistrer recharge la connexion.",
                 "data": {
                     "lock_unlock": "Déverrouiller une serrure",
                     "cover_open_cover": "Ouvrir une porte, un portail ou un volet",
@@ -928,6 +928,10 @@
         "reselect_mcp": {
             "title": "Vérifier les outils du serveur",
             "description": "L’identité du serveur de {connection} a changé ou est indisponible. Vérifiez {items} et le serveur, puis supprimez et resélectionnez les outils concernés dans les outils de fonction."
+        },
+        "header_auth": {
+            "title": "Authentification refusée",
+            "description": "Un en-tête remplace la clé API de {connection}. Vérifiez la destination et modifiez ou supprimez cet en-tête sous Configurer → En-têtes HTTP personnalisés. Testez et enregistrez."
         }
     }
 }

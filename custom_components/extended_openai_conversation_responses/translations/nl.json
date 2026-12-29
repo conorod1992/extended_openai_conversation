@@ -362,7 +362,7 @@
                     "test_agent": "Voer lokale controles uit en stuur maximaal één kort verzoek naar het model. De aanbieder kan hiervoor kosten in rekening brengen.",
                     "manage_memory": "Open het geheugenbeheer van de huidige gebruiker.",
                     "manage_knowledge": "Open het beheer van de kennisbibliotheek per agent.",
-                    "repeat_protection": "Houd een herhaalde ingebouwde actie 60 seconden tegen bij dezelfde gebruiker, assistent en doelen. Controleer het resultaat. Opslaan herlaadt de verbinding.",
+                    "repeat_protection": "Elke beveiligde actie vereist ook de eerste keer een aangemelde gebruiker. Luidsprekers zonder gebruiker kunnen de actie niet uitvoeren. Houd een herhaalde ingebouwde actie 60 seconden tegen bij dezelfde gebruiker, assistent en doelen. Controleer het resultaat. Opslaan herlaadt de verbinding.",
                     "review_repeat": "Controleer assistent, actie, doelen, gebruikers-ID en resterende seconden bij openen. Goedkeuring staat één poging toe zonder de actie uit te voeren.",
                     "custom_headers": "Geavanceerd · Privéheaders voor alle assistenten en AI-taken van deze verbinding. HTTP is onversleuteld."
                 }
@@ -392,7 +392,7 @@
             },
             "repeat_protection": {
                 "title": "Herhalingsbeveiliging",
-                "description": "Houd een herhaalde ingebouwde actie 60 seconden tegen bij dezelfde gebruiker, assistent en doelen. Controleer het resultaat. Opslaan herlaadt de verbinding.",
+                "description": "Elke beveiligde actie vereist ook de eerste keer een aangemelde gebruiker. Luidsprekers zonder gebruiker kunnen de actie niet uitvoeren. Houd een herhaalde ingebouwde actie 60 seconden tegen bij dezelfde gebruiker, assistent en doelen. Controleer het resultaat. Opslaan herlaadt de verbinding.",
                 "data": {
                     "lock_unlock": "Slot ontgrendelen",
                     "cover_open_cover": "Deur, poort of rolluik openen",
@@ -928,6 +928,10 @@
         "reselect_mcp": {
             "title": "Serverhulpmiddelen controleren",
             "description": "De serveridentiteit voor {connection} is gewijzigd of ontbreekt. Controleer {items} en de server. Verwijder de oude selectie en kies de hulpmiddelen opnieuw bij Functiehulpmiddelen."
+        },
+        "header_auth": {
+            "title": "Aanmelding geweigerd",
+            "description": "Een header vervangt de API-sleutel voor {connection}. Controleer het doel en wijzig of verwijder de header via Configureren → Aangepaste HTTP-headers. Test en sla op."
         }
     }
 }

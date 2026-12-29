@@ -114,6 +114,31 @@ async def replaced_tools(hass: HomeAssistant, entry: ConfigEntry) -> list[str] |
     return sorted(set(affected))
 
 
+def issue_owner(entry: ConfigEntry) -> dict[str, str]:
+    """Core 2026.11+ hides entry-scoped issues while the entry is disabled."""
+    if hasattr(ir.IssueRegistry, "async_is_hidden"):
+        return {"config_entry_id": entry.entry_id}
+    return {}
+
+
+def setup_legacy_issue_cleanup(hass: HomeAssistant) -> None:
+    """Older Core has no entry-scoped issues. Observe disable even after failed setup."""
+    if hasattr(ir.IssueRegistry, "async_is_hidden"):
+        return
+    from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
+
+    @callback
+    def changed(change: Any, entry: ConfigEntry) -> None:
+        if entry.domain == DOMAIN and entry.disabled_by is not None:
+            from .provider_errors import forget_provider_authentication_rejection
+
+            clear_reviews(hass, entry)
+            forget_provider_authentication_rejection(hass, entry)
+
+    async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, changed)
+
+
 def clear_reviews(hass: HomeAssistant, entry: ConfigEntry) -> None:
     for key in ("shared_assistant", "reselect_mcp"):
         ir.async_delete_issue(hass, DOMAIN, f"{key}_{entry.entry_id}")
@@ -140,13 +165,14 @@ async def async_review_references(hass: HomeAssistant, entry: ConfigEntry) -> No
                 if replaced is None:
                     return
                 names = replaced
-            if not names:
+            if not names or getattr(entry, "disabled_by", None) is not None:
                 ir.async_delete_issue(hass, DOMAIN, issue_id)
                 continue
             ir.async_create_issue(
                 hass,
                 DOMAIN,
                 issue_id,
+                **issue_owner(entry),
                 is_fixable=False,
                 severity=ir.IssueSeverity.WARNING,
                 translation_key=key,
@@ -192,7 +218,20 @@ def watch_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if hass.is_running:
         review_references(hass, entry)
     else:
-        entry.async_on_unload(
-            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, refresh)
-        )
+
+        @callback
+        def started(event: Any) -> None:
+            nonlocal cancel_start
+            cancel_start = None  # Core already removed the one-shot listener.
+            refresh(event)
+
+        @callback
+        def cancel_pending_start() -> None:
+            nonlocal cancel_start
+            if cancel_start is not None:
+                cancel_start()
+                cancel_start = None
+
+        cancel_start = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, started)
+        entry.async_on_unload(cancel_pending_start)
     entry.async_on_unload(hass.bus.async_listen("automation_reloaded", refresh))

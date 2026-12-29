@@ -362,7 +362,7 @@
                     "test_agent": "Executa verificações locais e envia no máximo uma solicitação curta ao modelo. O provedor pode cobrar por ela.",
                     "manage_memory": "Abrir o painel de gerenciamento de memórias do usuário atual.",
                     "manage_knowledge": "Abrir o gerenciamento da biblioteca de conhecimento de cada agente.",
-                    "repeat_protection": "Suspende por 60 segundos ações nativas repetidas para o mesmo usuário, assistente e alvos. Verifique o resultado. Salvar recarrega a conexão.",
+                    "repeat_protection": "Cada ação protegida exige um usuário conectado desde a primeira tentativa. Alto-falantes sem usuário não podem executá-la. Suspende por 60 segundos ações nativas repetidas para o mesmo usuário, assistente e alvos. Verifique o resultado. Salvar recarrega a conexão.",
                     "review_repeat": "Verifique assistente, ação, alvos, ID do usuário e segundos restantes ao abrir. A aprovação permite uma tentativa sem executar a ação.",
                     "custom_headers": "Avançado · Cabeçalhos privados para todos os assistentes e tarefas de IA desta conexão. HTTP não é cifrado."
                 }
@@ -392,7 +392,7 @@
             },
             "repeat_protection": {
                 "title": "Proteção contra repetições",
-                "description": "Suspende por 60 segundos ações nativas repetidas para o mesmo usuário, assistente e alvos. Verifique o resultado. Salvar recarrega a conexão.",
+                "description": "Cada ação protegida exige um usuário conectado desde a primeira tentativa. Alto-falantes sem usuário não podem executá-la. Suspende por 60 segundos ações nativas repetidas para o mesmo usuário, assistente e alvos. Verifique o resultado. Salvar recarrega a conexão.",
                 "data": {
                     "lock_unlock": "Destrancar fechadura",
                     "cover_open_cover": "Abrir porta, portão ou persiana",
@@ -928,6 +928,10 @@
         "reselect_mcp": {
             "title": "Verificar ferramentas do servidor",
             "description": "A identidade do servidor para {connection} mudou ou está indisponível. Verifique {items} e o servidor. Remova e selecione novamente as ferramentas de função afetadas."
+        },
+        "header_auth": {
+            "title": "Autenticação recusada",
+            "description": "Um cabeçalho substitui a chave API de {connection}. Confira o destino e altere ou remova o cabeçalho em Configurar → Cabeçalhos HTTP personalizados. Teste e salve."
         }
     }
 }

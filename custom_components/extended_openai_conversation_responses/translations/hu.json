@@ -362,7 +362,7 @@
                     "test_agent": "Helyi ellenőrzéseket végez, és legfeljebb egy rövid kérést küld a modellnek. A szolgáltató ezért díjat számíthat fel.",
                     "manage_memory": "Aktuális felhasználó emlékeinek kezelése.",
                     "manage_knowledge": "Ügynökönkénti tudástár kezelése.",
-                    "repeat_protection": "Azonos felhasználó, asszisztens és célok esetén 60 másodpercig visszatartja az ismételt natív műveletet. Ellenőrizze az eredményt. Mentéskor újratöltődik a kapcsolat.",
+                    "repeat_protection": "Minden védett művelethez már első alkalommal bejelentkezett felhasználó kell. Felhasználó nélküli hangszóró nem hajthatja végre. Azonos felhasználó, asszisztens és célok esetén 60 másodpercig visszatartja az ismételt natív műveletet. Ellenőrizze az eredményt. Mentéskor újratöltődik a kapcsolat.",
                     "review_repeat": "Ellenőrizze az asszisztenst, a műveletet, a célokat, a felhasználóazonosítót és a megnyitáskor hátralévő másodperceket. A jóváhagyás egy próbát engedélyez végrehajtás nélkül.",
                     "custom_headers": "Haladó · Privát fejlécek a kapcsolat összes asszisztenséhez és MI-feladatához. A HTTP titkosítatlan."
                 }
@@ -392,7 +392,7 @@
             },
             "repeat_protection": {
                 "title": "Ismétlésvédelem",
-                "description": "Azonos felhasználó, asszisztens és célok esetén 60 másodpercig visszatartja az ismételt natív műveletet. Ellenőrizze az eredményt. Mentéskor újratöltődik a kapcsolat.",
+                "description": "Minden védett művelethez már első alkalommal bejelentkezett felhasználó kell. Felhasználó nélküli hangszóró nem hajthatja végre. Azonos felhasználó, asszisztens és célok esetén 60 másodpercig visszatartja az ismételt natív műveletet. Ellenőrizze az eredményt. Mentéskor újratöltődik a kapcsolat.",
                 "data": {
                     "lock_unlock": "Zár nyitása",
                     "cover_open_cover": "Ajtó, kapu vagy redőny nyitása",
@@ -928,6 +928,10 @@
         "reselect_mcp": {
             "title": "Kiszolgáló eszközeinek ellenőrzése",
             "description": "A(z) {connection} kiszolgálóazonosítója megváltozott vagy hiányzik. Ellenőrizze a kiszolgálót és ezeket: {items}. Távolítsa el, majd válassza ki újra az érintett függvényeszközöket."
+        },
+        "header_auth": {
+            "title": "Sikertelen hitelesítés",
+            "description": "Egy fejléc felülírja az API-kulcsot ennél a kapcsolatnál: {connection}. Ellenőrizze a célt, majd módosítsa vagy távolítsa el a fejlécet az egyéni HTTP-fejlécek beállításainál. Tesztelje és mentse."
         }
     }
 }

@@ -362,7 +362,7 @@
                     "test_agent": "Wykonaj testy lokalne i wyślij najwyżej jedno krótkie żądanie do modelu. Dostawca może naliczyć opłatę.",
                     "manage_memory": "Otwórz panel zarządzania pamięcią bieżącego użytkownika.",
                     "manage_knowledge": "Otwórz panel biblioteki wiedzy danego agenta.",
-                    "repeat_protection": "Wstrzymuje powtórzenie natywnej akcji przez 60 sekund dla tego samego użytkownika, asystenta i celów. Sprawdź wynik. Zapis przeładuje połączenie.",
+                    "repeat_protection": "Każda chroniona akcja wymaga zalogowanego użytkownika już przy pierwszej próbie. Głośniki bez użytkownika nie mogą jej wykonać. Wstrzymuje powtórzenie natywnej akcji przez 60 sekund dla tego samego użytkownika, asystenta i celów. Sprawdź wynik. Zapis przeładuje połączenie.",
                     "review_repeat": "Sprawdź asystenta, akcję, cele, ID użytkownika i sekundy pozostałe przy otwarciu. Zgoda pozwala na jedną próbę bez uruchamiania akcji.",
                     "custom_headers": "Zaawansowane · Prywatne nagłówki dla wszystkich asystentów i zadań AI tego połączenia. HTTP nie szyfruje danych."
                 }
@@ -392,7 +392,7 @@
             },
             "repeat_protection": {
                 "title": "Ochrona przed powtórzeniami",
-                "description": "Wstrzymuje powtórzenie natywnej akcji przez 60 sekund dla tego samego użytkownika, asystenta i celów. Sprawdź wynik. Zapis przeładuje połączenie.",
+                "description": "Każda chroniona akcja wymaga zalogowanego użytkownika już przy pierwszej próbie. Głośniki bez użytkownika nie mogą jej wykonać. Wstrzymuje powtórzenie natywnej akcji przez 60 sekund dla tego samego użytkownika, asystenta i celów. Sprawdź wynik. Zapis przeładuje połączenie.",
                 "data": {
                     "lock_unlock": "Odblokuj zamek",
                     "cover_open_cover": "Otwórz drzwi, bramę lub roletę",
@@ -928,6 +928,10 @@
         "reselect_mcp": {
             "title": "Sprawdź narzędzia serwera",
             "description": "Tożsamość serwera dla {connection} zmieniła się lub jest niedostępna. Sprawdź {items} i serwer. Usuń i ponownie wybierz odpowiednie narzędzia funkcji."
+        },
+        "header_auth": {
+            "title": "Odrzucono uwierzytelnienie",
+            "description": "Nagłówek zastępuje klucz API dla {connection}. Sprawdź adres i zmień lub usuń nagłówek w Konfiguruj → Niestandardowe nagłówki HTTP. Przetestuj i zapisz."
         }
     }
 }

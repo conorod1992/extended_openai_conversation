@@ -1324,6 +1324,21 @@ async def test_custom_header_admin_draft_probe_save_remove(hass, monkeypatch):
                 hass.config_entries.flow.async_abort(change["flow_id"])
                 reauth = await entry.start_reauth_flow(hass)
                 assert reauth["reason"] == "header_masks_key"
+                from homeassistant.helpers import issue_registry as ir
+                from custom_components.extended_openai_conversation_responses import provider_errors
+
+                rejection = Exception("unauthorized")
+                rejection.status_code = 401
+                assert provider_errors.request_reauthentication(hass, entry, rejection)
+                issues = ir.async_get(hass)
+                issue_id = f"header_auth_{entry.entry_id}"
+                issue = issues.async_get_issue(entry.domain, issue_id)
+                assert issue.translation_key == "header_auth"
+                assert "Custom HTTP headers" in provider_errors.provider_user_message(rejection)
+                if hasattr(issues, "async_is_hidden"):
+                    assert issue.config_entry_id == entry.entry_id
+                assert secret not in repr(issue.translation_placeholders)
+                assert issues.async_get_issue("homeassistant", f"config_entry_reauth_{entry.domain}_{entry.entry_id}") is None
                 assert sent == [(secret,"override")]
                 assert entry.data[CONF_API_KEY] == "sk-config-flow-test"
                 form = await open_step()
@@ -1355,6 +1370,7 @@ async def test_custom_header_admin_draft_probe_save_remove(hass, monkeypatch):
                 assert (await submit(confirm=True))["reason"] == "header_saved"
                 await hass.async_block_till_done(wait_background_tasks=True)
                 assert FIELD not in entry.data
+                assert issues.async_get_issue(entry.domain, issue_id) is None
                 flow_id = (await open_step())["flow_id"]
                 assert (await submit("header_discard"))["reason"] == "header_closed"
                 flow_id = (await open_step())["flow_id"]

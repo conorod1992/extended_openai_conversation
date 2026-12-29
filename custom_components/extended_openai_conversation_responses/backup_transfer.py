@@ -48,7 +48,7 @@ from .backup_input import (
     check_json_structure,
 )
 from .bounded_json import JSONBudgetExceeded, check_redaction_budget, iter_bounded_json
-from .const import DOMAIN
+from .const import CONF_CUSTOM_HTTP_HEADERS, DOMAIN
 from .ha_schema import websocket_command as ha_websocket_command
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
 from .private_backup import is_private_document
@@ -1640,13 +1640,16 @@ async def _inspect_import_admitted(
             )
             preview["user_scope_mapping"] = mapping_plan
             preview["validation_complete"] = True
+            preview_provider_data = deepcopy(dict(getattr(entry, "data", {})))
+            if restore_provider and CONF_CUSTOM_HTTP_HEADERS in preview_provider_data:
+                preview["removes_custom_headers"] = True
             token = uuid4().hex
             revision = await async_settle_owned_operation(
                 asyncio.to_thread(
                     _snapshot_revision,
                     current,
                     selected,
-                    dict(getattr(entry, "data", {})),
+                    preview_provider_data,
                 )
             )
             async with _registry_lock(hass):
@@ -1668,9 +1671,7 @@ async def _inspect_import_admitted(
                 session.preview_requires_reference_acknowledgement = bool(
                     references.get("requires_acknowledgement")
                 )
-                session.preview_provider_data = deepcopy(
-                    dict(getattr(entry, "data", {}))
-                )
+                session.preview_provider_data = preview_provider_data
                 session.preview_sections = tuple(preview["selected_sections"])
                 session.preview_user_scope_mappings = tuple(
                     sorted(mapping_plan["resolved"].items())
@@ -1830,6 +1831,13 @@ async def _restore_import_admitted(
         raise backup.BackupError(
             "Select private configuration and preview the shared provider connection before restoring it"
         )
+    removes_headers = restore_provider and CONF_CUSTOM_HTTP_HEADERS in (
+        session.preview_provider_data or {}
+    )
+    if removes_headers and data.get("confirm_header_removal") is not True:
+        raise backup.BackupError(
+            "Confirm removal of custom HTTP headers for all agents sharing this connection"
+        )
     restore_cancelled = False
     try:
         restored = await transfer.async_restore_transfer(
@@ -1853,6 +1861,14 @@ async def _restore_import_admitted(
             if restore_provider
             else None,
         )
+        if removes_headers:
+            restored["provider_connection_message"] = (
+                "Restoring the shared connection removed its custom HTTP headers for all agents."
+            )
+        elif getattr(prepared, "excluded_header_connection", False):
+            restored["provider_connection_message"] = (
+                "The backup's provider connection was skipped because it contains custom HTTP headers."
+            )
     except asyncio.CancelledError:
         restore_cancelled = True
         raise

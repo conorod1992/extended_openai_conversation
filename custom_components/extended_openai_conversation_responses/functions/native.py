@@ -388,11 +388,11 @@ def _read_optional_text(path: Path) -> str | None:
 
 
 _AUTOMATION_CONFLICT = (
-    "automations.yaml changed while it was being updated. "
+    "{filename} changed while it was being updated. "
     "Review the saved automations and please retry only if yours is missing."
 )
 _AUTOMATION_RECOVERY = (
-    "An editor changed automations.yaml during the save. "
+    "An editor changed {filename} during the save. "
     "Compare the file with the hidden .eoai-recovery-* file beside it "
     "before reloading or retrying."
 )
@@ -401,18 +401,21 @@ _AUTOMATION_RECOVERY = (
 def _assert_automation_file_unchanged(path: Path, expected: str | None) -> None:
     """Compare contents, including line endings, before touching the destination."""
     if _read_optional_text(path) != expected:
-        raise HomeAssistantError(_AUTOMATION_CONFLICT)
+        raise HomeAssistantError(_AUTOMATION_CONFLICT.format(filename=path.name))
 
 
 def _link_automation_file(source: Path, destination: Path) -> None:
     """Pin one revision, or publish a new file without clobbering a creator."""
+    path = source if destination.name.startswith(".eoai-recovery-") else destination
     try:
         os.link(source, destination, follow_symlinks=False)
     except (FileExistsError, FileNotFoundError) as err:
-        raise HomeAssistantError(_AUTOMATION_CONFLICT) from err
+        raise HomeAssistantError(
+            _AUTOMATION_CONFLICT.format(filename=path.name)
+        ) from err
     except OSError as err:
         raise HomeAssistantError(
-            "Cannot protect automations.yaml on this filesystem. "
+            f"Cannot protect {path.name} on this filesystem. "
             "Check write access and hard link support, or use Home Assistant's editor."
         ) from err
 
@@ -422,9 +425,11 @@ def _automation_revision(path: Path, *, standalone: bool = False) -> tuple[int, 
     try:
         info = path.lstat()
     except FileNotFoundError as err:
-        raise HomeAssistantError(_AUTOMATION_CONFLICT) from err
+        raise HomeAssistantError(
+            _AUTOMATION_CONFLICT.format(filename=path.name)
+        ) from err
     if not stat.S_ISREG(info.st_mode) or (standalone and info.st_nlink != 1):
-        raise HomeAssistantError(_AUTOMATION_CONFLICT)
+        raise HomeAssistantError(_AUTOMATION_CONFLICT.format(filename=path.name))
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
@@ -447,11 +452,11 @@ def _guard_automation_revision(
             _read_optional_text(pinned) != expected
             or _automation_revision(path) != revision
         ):
-            raise HomeAssistantError(_AUTOMATION_CONFLICT)
+            raise HomeAssistantError(_AUTOMATION_CONFLICT.format(filename=path.name))
         yield
         keep = True
         if _read_optional_text(pinned) != expected:
-            raise HomeAssistantError(_AUTOMATION_RECOVERY)
+            raise HomeAssistantError(_AUTOMATION_RECOVERY.format(filename=path.name))
         keep = recovery is not None
     finally:
         if not keep:
@@ -464,12 +469,12 @@ def _finish_automation_write(
     """Release the recovery link only after the written revision is confirmed."""
     if _read_optional_text(path) != expected:
         raise HomeAssistantError(
-            "automations.yaml changed during reload. Review the saved file "
+            f"{path.name} changed during reload. Review the saved file "
             "and any .eoai-recovery-* file beside it before retrying."
         )
     if previous is not None:
         if _read_optional_text(recovery) != previous:
-            raise HomeAssistantError(_AUTOMATION_RECOVERY)
+            raise HomeAssistantError(_AUTOMATION_RECOVERY.format(filename=path.name))
         recovery.unlink()
 
 

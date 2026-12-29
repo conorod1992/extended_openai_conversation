@@ -135,7 +135,12 @@ async def test_migration_review_targets_static_aliases_and_server_identity(monke
     pipelines = [SimpleNamespace(name="Hall",conversation_engine="shared"), SimpleNamespace(name="Other",conversation_engine="conversation.example")]
     monkeypatch.setattr(assist_pipeline,"async_get_pipelines",lambda hass:pipelines)
     issues = {}
-    monkeypatch.setattr(mr.ir, "async_create_issue", lambda h,d,key,**kwargs:issues.update({key:kwargs["translation_placeholders"]}))
+    def create_issue(hass, domain, key, **kwargs):
+        if hasattr(mr.ir.IssueRegistry, "async_is_hidden"):
+            assert kwargs["config_entry_id"] == entry.entry_id
+        issues[key] = kwargs["translation_placeholders"]
+
+    monkeypatch.setattr(mr.ir, "async_create_issue", create_issue)
     monkeypatch.setattr(mr.ir, "async_delete_issue", lambda h,d,key:issues.pop(key,None))
     await mr.async_review_references(hass,entry)
     assert issues["shared_assistant_shared"]["items"] == "Hall, automation.notify"

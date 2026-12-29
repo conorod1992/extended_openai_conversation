@@ -20,6 +20,7 @@ assert.doesNotMatch(overview, /\.broadcast-toggle-row\{/);
 
 assert.match(broadcast, /const WS_BROADCAST/);
 assert.match(broadcast, /function broadcastMarkup/);
+assert.match(broadcast, /formatManagementTimestamp\(item\.created_at, panel\._hass\?\.config\?\.time_zone\)/);
 assert.match(broadcast, /function bindBroadcastControls/);
 assert.match(broadcast, /export function bindBroadcast/);
 assert.match(broadcast, /panel\._viewKey\?\.\(\) !== "overview"/);

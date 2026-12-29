@@ -1,3 +1,4 @@
+import {formatManagementTimestamp} from "./management-data-state.js";
 import {callMutation, captureConfigurationOwner, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
 import {acknowledgeBroadcast, requireBroadcastAdmission} from "./broadcast-acknowledgement.js";
 import {broadcastAttempt, sameBroadcastPayload, retireBroadcastAttempt} from "./broadcast-retry.js";
@@ -179,7 +180,7 @@ function broadcastMarkup(panel, snapshot) {
       const reason = deliveryReason(delivery.detail);
       return `<li><span>${panel._e(satellite?.name || entityId)}</span><div><strong>${panel._e(statusLabel(delivery.status))}</strong>${reason ? `<br><small>${panel._e(reason)}</small>` : ""}</div></li>`;
     }).join("");
-    return `<article class="broadcast-history-item"><div><strong>${panel._e(item.message)}</strong><small>${panel._e(new Date(item.created_at).toLocaleString())}</small></div><ul>${deliveries}</ul></article>`;
+    return `<article class="broadcast-history-item"><div><strong>${panel._e(item.message)}</strong><small>${panel._e(formatManagementTimestamp(item.created_at, panel._hass?.config?.time_zone))}</small></div><ul>${deliveries}</ul></article>`;
   }).join("");
   const settings = `<details class="eoc-details-base broadcast-settings" open ${enabled ? "data-secondary" : ""}>
       <summary>Broadcast settings</summary>

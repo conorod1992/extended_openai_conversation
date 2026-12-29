@@ -2,6 +2,14 @@
 
 Extended OpenAI Conversation (Responses) began as a fork of `jekalmin/extended_openai_conversation`, but Home Assistant treats the two projects as separate integrations.
 
+## Breaking change for provider-switching automations
+
+Review scripts and automations that call `extended_openai_conversation_responses.change_config`.
+Changing the scheme, host or effective port now requires a different API key
+or explicit approval to reuse the saved key for the exact trusted origin.
+Skipping model-list validation does not bypass this check. Remove custom HTTP
+headers before switching origins. See the [connection update instructions](services.md#update-provider-settings).
+
 ## Upgrading this fork to 7.0.0
 
 Use this checklist to upgrade **Extended OpenAI Conversation (Responses)**

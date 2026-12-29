@@ -351,7 +351,8 @@ def test_versioned_candidate_changes_only_version_values_and_can_be_recreated(tm
     os.name != "posix" or not shutil.which("bash"), reason="GitHub Bash runner"
 )
 @pytest.mark.parametrize("existing", ["absent", "certified", "different"])
-def test_publish_shell_fails_closed_on_concurrent_tag(tmp_path, existing):
+@pytest.mark.parametrize("unreleased", [True, False])
+def test_publish_shell_fails_closed_on_concurrent_tag(tmp_path, existing, unreleased):
     steps = workflow("release.yml")["jobs"]["release"]["steps"]
     command = next(step["run"] for step in steps if step.get("name") == "Create GitHub release")
     source = "a" * 40
@@ -368,22 +369,38 @@ git() {
     esac
 }
 gh() {
-    [[ "$*" == "release create $VERSION --verify-tag --title $VERSION --generate-notes" ]]
+    expected="release create $VERSION --verify-tag --title $VERSION --generate-notes"
+    if [[ "$UNRELEASED" == True ]]; then
+        [[ "$*" == "$expected --notes "* ]]
+        [[ "$*" == *"change_config"* && "$*" == *"/blob/$VERSION/docs/services.md#update-provider-settings"* ]]
+    else
+        [[ "$*" == "$expected" ]]
+    fi
     touch "$PUBLISHED"
 }
 """
     tag_file = tmp_path / "tag"
     published = tmp_path / "published"
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    notice = (ROOT / "docs/release-notes.md").read_text(encoding="utf-8")
+    heading = "### Breaking change for provider-switching automations"
+    warning = notice.split(heading, 1)[1].split("\n#", 1)[0]
+    section = "Unreleased" if unreleased else "Previous release"
+    (docs / "release-notes.md").write_text(f"## {section}\n{heading}{warning}", encoding="utf-8")
     if existing != "absent":
         tag_file.write_text(source if existing == "certified" else "b" * 40)
     result = subprocess.run(
         ["bash", "-ec", fixture + command],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         env={
             **os.environ,
+            "UNRELEASED": str(unreleased),
             "EXISTING": existing,
             "RELEASE_SHA": source,
+            "GITHUB_REPOSITORY": "example/eoai",
             "TAG_FILE": str(tag_file),
             "PUBLISHED": str(published),
             "VERSION": tag.rsplit("/", 1)[-1],
@@ -862,3 +879,12 @@ def test_release_upgrade_builds_a_verified_historical_runtime_for_published_pins
         historical["env"]["HISTORICAL_RELEASE_SHA"]
         == "${{ steps.payloads.outputs.from_sha }}"
     )
+
+
+def test_release_dispatches_docs_on_allowed_branch():
+    jobs = workflow("release.yml")["jobs"]
+    refresh = jobs["refresh-guides"]
+    assert refresh["needs"] == "release"
+    assert refresh["permissions"] == {"actions": "write"}
+    assert refresh["steps"][0]["run"] == "gh workflow run docs.yml --ref develop -f publish_guides=true"
+    assert "publish_guides" in workflow("docs.yml")[True]["workflow_dispatch"]["inputs"]

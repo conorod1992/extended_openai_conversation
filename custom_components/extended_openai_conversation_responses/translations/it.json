@@ -362,7 +362,7 @@
                     "test_agent": "Esegui controlli locali e invia al massimo una breve richiesta al modello. Il fornitore potrebbe addebitarla.",
                     "manage_memory": "Apri la gestione dei ricordi dell’utente corrente.",
                     "manage_knowledge": "Apri la gestione della raccolta di conoscenze per agente.",
-                    "repeat_protection": "Sospende per 60 secondi le azioni native ripetute con stesso utente, assistente e destinatari. Verifica il risultato. Il salvataggio ricarica la connessione.",
+                    "repeat_protection": "Ogni azione protetta richiede un utente autenticato fin dal primo tentativo. Gli altoparlanti senza utente non possono eseguirla. Sospende per 60 secondi le azioni native ripetute con stesso utente, assistente e destinatari. Verifica il risultato. Il salvataggio ricarica la connessione.",
                     "review_repeat": "Controlla assistente, azione, destinatari, ID utente e secondi rimasti all’apertura. L’approvazione consente un solo nuovo tentativo senza eseguire l’azione.",
                     "custom_headers": "Avanzate · Intestazioni private per tutti gli assistenti e le attività IA di questa connessione. HTTP non è cifrato."
                 }
@@ -392,7 +392,7 @@
             },
             "repeat_protection": {
                 "title": "Protezione dalle ripetizioni",
-                "description": "Sospende per 60 secondi le azioni native ripetute con stesso utente, assistente e destinatari. Verifica il risultato. Il salvataggio ricarica la connessione.",
+                "description": "Ogni azione protetta richiede un utente autenticato fin dal primo tentativo. Gli altoparlanti senza utente non possono eseguirla. Sospende per 60 secondi le azioni native ripetute con stesso utente, assistente e destinatari. Verifica il risultato. Il salvataggio ricarica la connessione.",
                 "data": {
                     "lock_unlock": "Sblocca serratura",
                     "cover_open_cover": "Apri porta, cancello o tapparella",
@@ -928,6 +928,10 @@
         "reselect_mcp": {
             "title": "Controlla gli strumenti del server",
             "description": "L’identità del server per {connection} è cambiata o non è disponibile. Controlla {items} e il server. Rimuovi e seleziona di nuovo gli strumenti interessati in Strumenti funzione."
+        },
+        "header_auth": {
+            "title": "Autenticazione rifiutata",
+            "description": "Un’intestazione sostituisce la chiave API di {connection}. Verifica la destinazione e modifica o rimuovi l’intestazione in Configura → Intestazioni HTTP personalizzate. Prova e salva."
         }
     }
 }
