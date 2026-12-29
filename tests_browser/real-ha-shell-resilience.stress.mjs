@@ -58,25 +58,28 @@ test("slow genuine HA WebSocket save never reports success before the backend re
   } finally { await fresh.close(); }
 });
 
-test("revoked HA session while editing cannot commit a save", async ({page, context}) => {
+test("revoked HA session while editing cannot commit a save", async ({page, context, browser}) => {
   const {panel, title} = await openAssistant(page, context);
   const before = await title.inputValue();
   const draft = `Expired HA auth ${process.env.STRESS_SEED || "0"}`;
   await title.fill(draft);
-  const replacement = await page.evaluate(url => fetch(url, {method: "POST"}).then(response => response.json()), controlUrl);
+  const save = panel.getByRole("button", {name: "Save changes", exact: true});
+  await expect(save).toBeEnabled();
+  // Keep the original button across revocation. A locator click can wait for
+  // a replacement editor after HA closes the socket and reloads the page.
+  const replacement = await save.evaluate(async (button, url) => {
+    const response = await fetch(url, {method: "POST"});
+    const tokens = await response.json();
+    button.click();
+    return tokens;
+  }, controlUrl);
   expect(replacement.access_token).toBeTruthy();
-  // Revocation closes the authenticated HA socket. Attempting the pending edit
-  // must not be acknowledged as a successful save on the old session.
-  await page.waitForTimeout(300);
-  if (await panel.getByRole("button", {name: "Save changes", exact: true}).isVisible().catch(() => false)) {
-    await panel.getByRole("button", {name: "Save changes", exact: true}).click();
-  }
-  const recovery = await context.newPage();
+  // The old tab must never receive the recovery credentials via localStorage.
+  const freshContext = await browser.newContext();
   try {
-    await recovery.addInitScript(tokens => localStorage.setItem("hassTokens", JSON.stringify(tokens)), replacement);
-    const reopened = await openAssistant(recovery, context, replacement);
+    const reopened = await openAssistant(await freshContext.newPage(), freshContext, replacement);
     await expect(reopened.title).toHaveValue(before);
-  } finally { await recovery.close(); }
+  } finally { await freshContext.close(); }
 });
 
 test("genuine HA WebSocket drop during a save leaves the backend authoritative", async ({page, context}) => {

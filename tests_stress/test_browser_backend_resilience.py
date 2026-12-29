@@ -537,6 +537,8 @@ async def test_real_ha_shell_auth_expiry_and_websocket_loss(
         "data": {"done": list(onboarding.STEPS)},
     }
     assert await async_setup_component(hass, "websocket_api", {})
+    # The HA shell requests recorder/info before mounting the custom panel.
+    assert await async_setup_component(hass, "recorder", {})
     assert await async_setup_component(hass, "frontend", {})
     entry = _entry("Nightly real HA shell resilience")
     await _setup_entry(hass, entry)
