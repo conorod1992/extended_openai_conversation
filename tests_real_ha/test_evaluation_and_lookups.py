@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-import yaml
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
+import yaml
 
 from custom_components.extended_openai_conversation_responses.agent_config import (
     validate_function_tools,
@@ -20,9 +20,10 @@ from custom_components.extended_openai_conversation_responses.native_action_plan
     require_current_action,
 )
 from homeassistant.components import ai_task
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.core import Context, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from tests_real_ha.test_ai_task_provider_wire import _task_entity, _wire
 from tests_real_ha.test_prepared_effect_recovery import exchange_owner
 
@@ -89,6 +90,78 @@ async def test_evaluate_service_example(hass, monkeypatch):
         return_response=True,
     )
     assert result["answers"]["delivered"]["noul"] == 0.95
+
+
+@pytest.mark.parametrize("change_settings", [False, True])
+async def test_rename_during_evaluation(hass, monkeypatch, change_settings):
+    """Only a cosmetic edit may preserve an in-flight decision."""
+    if not hasattr(ai_task, "async_evaluate"):
+        pytest.skip("This HA release predates evaluation")
+    entry, entity_id = await _task_entity(hass, API_MODE_AUTO, chat_model="gpt-6-luna")
+    client = entry.runtime_data
+    if not hasattr(client, "decisions"):
+        pytest.skip("This HA release pins an SDK without Decisions")
+    sub = next(iter(entry.subentries.values()))
+
+    async def decide(**kwargs):
+        data = dict(sub.data)
+        if change_settings:
+            data["chat_model"] = "gpt-5.6"
+        assert hass.config_entries.async_update_subentry(
+            entry, sub, title="Forecast", data=data
+        )
+        answer = SimpleNamespace(type="predicate", name="wet", probability=0.8)
+        return SimpleNamespace(answers=[answer])
+
+    monkeypatch.setattr(client.decisions, "create", decide)
+    pending = ai_task.async_evaluate(
+        hass,
+        entity_id=entity_id,
+        task_name="Forecast",
+        state="rain",
+        questions={"wet": {"type": "noul", "instructions": "Wet?"}},
+    )
+    if change_settings:
+        with pytest.raises(HomeAssistantError):
+            await pending
+    else:
+        result = await pending
+        assert result.as_dict()["answers"]["wet"]["noul"] == 0.8
+    await hass.async_block_till_done()
+    assert (entry.runtime_data is client) == (not change_settings)
+    device = next(
+        row
+        for row in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        if (entry.domain, sub.subentry_id) in row.identifiers
+    )
+    assert device.name == "Forecast"
+
+
+async def test_rename_unregistered_task_keeps_sibling_client(hass):
+    from custom_components.extended_openai_conversation_responses.live_subentry_updates import (
+        is_live_subentry_update,
+        track_task_titles,
+    )
+    from tests_real_ha.test_ai_task_runtime import _entry
+
+    entry = _entry()
+    entry.add_to_hass(hass)
+    second = ConfigSubentry(
+        subentry_type="ai_task_data", title="Other", data={}, unique_id=None
+    )
+    hass.config_entries.async_add_subentry(entry, second)
+    observed = []
+
+    async def listen(hass, current):
+        observed.append(is_live_subentry_update())
+
+    callback = track_task_titles(entry, listen)
+    hass.config_entries.async_update_subentry(entry, second, title="Other renamed")
+    await callback(hass, entry)
+    hass.config_entries.async_update_entry(entry, options={"changed": True})
+    hass.config_entries.async_update_subentry(entry, second, title="Again")
+    await callback(hass, entry)
+    assert observed == [True, False]
 
 
 async def test_removed_task_cannot_return_an_evaluation(hass):

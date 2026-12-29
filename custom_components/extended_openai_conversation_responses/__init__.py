@@ -119,7 +119,7 @@ from .helpers import (
     new_agent_options,
 )
 from .intercom_services import async_setup_intercom_services
-from .live_subentry_updates import is_live_subentry_update
+from .live_subentry_updates import is_live_subentry_update, track_task_titles
 from .management_function_repair import async_prewarm_persisted_config_projection
 from .management_ui import async_setup_management_ui
 from .memory import get_memory_mode
@@ -428,7 +428,12 @@ async def async_setup_entry(
 
         watch_references(hass, entry)
         await async_setup_templates(hass, entry.entry_id)
-        entry.async_on_unload(entry.add_update_listener(update_listener))
+        listener = (
+            track_task_titles(entry, update_listener)
+            if isinstance(entry, ConfigEntry)
+            else update_listener
+        )
+        entry.async_on_unload(entry.add_update_listener(listener))
         await _async_activate_global_effects(hass, entry.entry_id)
     except BaseException:
         pending_rollback.add(entry.entry_id)

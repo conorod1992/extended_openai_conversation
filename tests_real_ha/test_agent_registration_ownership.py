@@ -12,11 +12,51 @@ from custom_components.extended_openai_conversation_responses import (
     conversation_archive as product_archive,
 )
 from homeassistant.components import conversation
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.core import Context
 from homeassistant.helpers import entity_registry as er
+from tests_real_ha.test_acceptance_lifecycle import _make_entry
 from tests_real_ha.test_cross_feature_acceptance import _agent
 from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _install_wire, _speech
+
+
+async def test_connection_alias_follows_saved_order_across_reload(hass, monkeypatch):
+    """Reverse registration completion without changing saved order or entity IDs."""
+    entry = _make_entry(include_ai_task=False)
+    entry.add_to_hass(hass)
+    first = next(iter(entry.subentries.values()))
+    second = ConfigSubentry(
+        subentry_type="conversation", title="Second", data={}, unique_id=None
+    )
+    assert hass.config_entries.async_add_subentry(entry, second)
+    cls = product_conversation.ExtendedOpenAIAgentEntity
+    initialize = cls._async_initialize_optional_managers
+    register = product_conversation.register_legacy_agent
+
+    async def hold_one(agent):
+        await initialize(agent)
+        if agent.subentry is slow:
+            await asyncio.wait_for(registered.wait(), 5)
+
+    def publish(hass, entry, agent):
+        register(hass, entry, agent)
+        order.append(agent.subentry)
+        registered.set()
+
+    monkeypatch.setattr(cls, "_async_initialize_optional_managers", hold_one)
+    monkeypatch.setattr(product_conversation, "register_legacy_agent", publish)
+    for slow in (second, first):
+        registered = asyncio.Event()
+        order = []
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert len(order) == 2 and order[-1] is slow
+        assert conversation.async_get_agent(hass, entry.entry_id).subentry is second
+        for sub in (first, second):
+            entity_id = er.async_get(hass).async_get_entity_id(
+                "conversation", entry.domain, sub.subentry_id
+            )
+            assert conversation.async_get_agent(hass, entity_id).subentry is sub
 
 
 @pytest.fixture
@@ -165,7 +205,9 @@ async def test_request_waiting_on_retired_readiness_cannot_enter_new_registratio
         assert not wire.requests
 
         new_ready = asyncio.Event()
-        agent._agent_registration = product_conversation.AgentRegistration(ready=new_ready)
+        agent._agent_registration = product_conversation.AgentRegistration(
+            ready=new_ready
+        )
         old_ready.set()
         rejected = await asyncio.wait_for(stale, timeout=10)
         assert rejected.response.error_code is not None

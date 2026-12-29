@@ -176,6 +176,25 @@ function panelFor(page = "assistant", subsection = "basics") {
   return panel;
 }
 
+for (const interaction of [null, "keydown", "pointerdown", "input"]) {
+  const panel = panelFor();
+  panel._hass = {};
+  const events = new EventTarget();
+  panel.shadowRoot.addEventListener = events.addEventListener.bind(events);
+  panel._bindSettingsSearchLazyLoad();
+  const focused = [];
+  panel.shadowRoot.getElementById = id => ({id, matches: () => true, focus: () => focused.push(id)});
+  panel._loadSection = async () => {
+    assert.equal(panel._pendingSettingFocus, "knowledge-enabled-toggle");
+    if (interaction) events.dispatchEvent(new Event(interaction));
+    panel._eocRenderedRoute = "agent-a|data-memory/knowledge";
+    panel._busy = false;
+  };
+  assert.equal(await panel._navigate("data-memory", "knowledge", {focus:"knowledge-enabled-toggle"}), true);
+  assert.deepEqual(focused, interaction ? [] : ["knowledge-enabled-toggle"]);
+  assert.equal(panel._pendingSettingFocus, null);
+}
+
 {
   const panel = panelFor("capabilities", "request-rules");
   panel._eocRequestRuleRevision = {agentId:"agent-a", value:"stale"};

@@ -523,6 +523,46 @@ test.describe("nightly native", () => {
 
 test.skip(!baseUrl || !authDataRaw, "requires the dedicated genuine Home Assistant frontend-shell harness");
 
+test("Settings Search keeps keyboard focus and the draft across a delayed destination frame", async ({context, page}) => {
+  const panel = await openColdHaRoute(context, page, "overview");
+  const agent = await panel.evaluate(host => host._agentId);
+  const search = panel.locator("#settings-search");
+  const tokens = panel.locator("#config-max_tokens");
+  async function tabToResult(query, target) {
+    await search.fill(query);
+    const result = panel.locator(`.settings-result[data-target="${target}"]`).first();
+    await expect(result).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(result).toBeFocused();
+    return result;
+  }
+  await tabToResult("Maximum response length", "config-max_tokens");
+  await page.keyboard.press("Enter");
+  await expect(tokens).toBeFocused();
+  await tokens.fill("619");
+  await tabToResult("Knowledge Library access", "knowledge-enabled-toggle");
+  await page.evaluate(() => {
+    const frame = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = callback => {
+      // Hold only the panel's destination focus, leaving HA and rendering live.
+      if (!String(callback).includes("_eocNavigationFocus")) return frame(callback);
+      window.requestAnimationFrame = frame;
+      window.releaseDestination = () => callback(performance.now());
+      return 0;
+    };
+  });
+  await page.keyboard.press("Enter");
+  await expect(panel.locator("#knowledge-enabled-toggle")).toBeVisible();
+  await page.waitForFunction(() => !!window.releaseDestination);
+  const result = await tabToResult("Maximum response length", "config-max_tokens");
+  await page.evaluate(() => window.releaseDestination());
+  await expect(result).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(tokens).toBeFocused();
+  await expect(tokens).toHaveValue("619");
+  expect(await panel.evaluate(host => host._agentId)).toBe(agent);
+});
+
 async function authenticate(context) {
   const authData = JSON.parse(authDataRaw);
   await context.addInitScript((tokens) => {

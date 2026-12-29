@@ -71,10 +71,17 @@ async def test_shared_alias_survives_either_sibling_removal(
     monkeypatch.setattr(
         "homeassistant.components.conversation.get_agent_manager", lambda _: manager
     )
-    entry = SimpleNamespace(entry_id="parent", domain=DOMAIN)
+    entry = SimpleNamespace(
+        entry_id="parent", domain=DOMAIN, subentries={"a": {}, "b": {}}
+    )
     first, second = Mock(spec=ConversationEntity), Mock(spec=ConversationEntity)
+    first.subentry = SimpleNamespace(subentry_id="a")
+    second.subentry = SimpleNamespace(subentry_id="b")
     register_legacy_agent(hass, entry, first)
     register_legacy_agent(hass, entry, second)
+    assert manager.async_get_agent("parent") is second
+    register_legacy_agent(hass, entry, first)
+    assert manager.async_get_agent("parent") is second
     removed, remaining = (second, first) if remove_owner else (first, second)
     unregister_legacy_agent(hass, entry, removed)
     assert manager.async_get_agent("parent") is remaining

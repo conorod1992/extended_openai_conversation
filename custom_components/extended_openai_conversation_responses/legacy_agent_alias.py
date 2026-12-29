@@ -13,11 +13,13 @@ _ALIASES = f"{DOMAIN}.legacy_agent_aliases"
 
 
 def register_legacy_agent(hass: HomeAssistant, entry: Any, agent: Any) -> None:
-    """Retain registration order so the most recently added sibling owns the alias."""
+    """Prefer the last available assistant in saved order, regardless of startup IO."""
     siblings = hass.data.setdefault(_ALIASES, {}).setdefault(entry.entry_id, [])
     siblings[:] = [item for item in siblings if item is not agent]
     siblings.append(agent)
-    conversation.async_set_agent(hass, entry, agent)
+    order = {key: index for index, key in enumerate(entry.subentries)}
+    siblings.sort(key=lambda item: order.get(item.subentry.subentry_id, -1))
+    conversation.async_set_agent(hass, entry, siblings[-1])
 
 
 def unregister_legacy_agent(hass: HomeAssistant, entry: Any, agent: Any) -> None:

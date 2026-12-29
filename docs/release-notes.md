@@ -10,6 +10,13 @@ or explicit approval to reuse the saved key for the exact trusted origin.
 Skipping model-list validation does not bypass this check. Remove custom HTTP
 headers before switching origins. See the [connection update instructions](services.md#update-provider-settings).
 
+### Assistants sharing a connection
+
+Older pipelines and automations that use a connection ID now select the last
+available assistant in saved order. Previously, startup timing could change
+which assistant answered. To keep the same assistant and permissions when
+others are added or disabled, [select its conversation entity](troubleshooting.md#a-shared-connection-or-tool-needs-review).
+
 ### Downgrading with custom HTTP headers
 
 If you keep custom HTTP headers saved when returning to 7.0.0 or 7.0.2,

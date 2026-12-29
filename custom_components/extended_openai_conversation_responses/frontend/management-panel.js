@@ -592,6 +592,14 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const root = this.shadowRoot;
     if (!root || root.__eocSettingsSearchLazyBound) return;
     root.__eocSettingsSearchLazyBound = true;
+    // A newer interaction owns focus even if the old route is still loading
+    // or its destination focus has already been queued for the next frame.
+    const cancelFocus = () => {
+      this._pendingSettingFocus = this._eocNavigationFocus = null;
+    };
+    for (const type of ["pointerdown", "keydown", "input"]) {
+      root.addEventListener(type, cancelFocus, true);
+    }
     const load = (event) => {
       const input = event.target?.closest?.("#settings-search");
       if (!input) return;

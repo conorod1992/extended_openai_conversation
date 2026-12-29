@@ -311,7 +311,8 @@ When reporting an issue, include the smallest relevant log excerpt and redact cr
 ## A shared connection or tool needs review
 
 Check **Settings → System → Repairs**. If multiple assistants share a connection,
-an old connection ID can route to whichever assistant registered last. In each
+the legacy connection ID selects the last available assistant in saved order.
+Adding, disabling or removing an assistant can change that selection. In each
 listed Assist pipeline or automation, select the intended `conversation.*`
 entity. Check templated IDs, scripts and external callers yourself. EOAI checks
 loaded pipelines and literal `agent_id` fields in loaded automations. It does
