@@ -79,6 +79,12 @@ Home Assistant can log the original action arguments when a background `change_c
 
 ## Request image analysis
 
+Renaming or reloading the same connection while the provider processes an
+image can still return the completed answer. EOAI checks administrator access
+again before returning it. If the connection is removed, disabled or its
+credentials change, EOAI withholds the answer. The provider may already have
+charged for the request.
+
 `query_image` takes a `config_entry`, `prompt`, and an `images` array of objects with a `url` field. It calls that provider connection directly; it does not run a conversation agent's Request Rules, memory, or custom Function Tools. With `model` omitted, the native OpenAI connection uses `gpt-6-luna`. Other connections retain `gpt-4.1-mini` as the fallback. Set `model` to the provider model ID or Azure deployment name when needed. EOAI trims surrounding whitespace before choosing the API and sending the model name. If the value is blank, including when a template renders an empty string, the action fails before reading images or calling the provider. Omit the field to use the default.
 
 EOAI checks the provider connection before sending images and again before returning the result. For signed-in callers, it also rechecks administrator access. If the connection reloads or access is revoked during the request, the action can fail even if the provider has already received the images.

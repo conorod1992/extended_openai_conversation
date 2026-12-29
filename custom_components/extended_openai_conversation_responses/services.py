@@ -391,22 +391,40 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             else provider_authentication_snapshot(entry)
         )
 
-        def current_client() -> bool:
-            # Reloading a connection can replace the client without changing
-            # any credentials. A detached entry can also retain runtime_data.
+        def current_entry() -> bool:
             return (
                 hass.config_entries.async_get_entry(call.data["config_entry"]) is entry
+                and getattr(entry, "disabled_by", None) is None
+            )
+
+        def current_client() -> bool:
+            return (
+                current_entry()
                 and entry.state is ConfigEntryState.LOADED
                 and getattr(entry, "runtime_data", None) is client
             )
 
-        async def require_current_query(phase: str) -> None:
+        async def require_current_query(*, before_send: bool) -> None:
             await _async_require_service_admin(hass, call)
             require_provider_restore_complete(hass, call.data["config_entry"])
-            if (
-                not current_client()
-                or authentication != provider_authentication_snapshot(entry)
-            ):
+            # Never send images through a retired client. A completed result
+            # can survive a title-only reload of the same provider connection.
+            live = getattr(entry, "runtime_data", None)
+            changed = not (
+                current_client() if before_send else current_entry()
+            ) or authentication != provider_authentication_snapshot(entry)
+            if not changed and live is not None and live is not client:
+                # The SDK may resolve an endpoint or account from the environment.
+                changed = getattr(
+                    live, "_eoai_authentication_snapshot", authentication
+                ) != authentication or any(
+                    getattr(live, field, None) != getattr(client, field, None)
+                    for field in ("base_url", "organization", "project")
+                )
+            if changed:
+                phase = (
+                    "preparing images" if before_send else "waiting for image analysis"
+                )
                 raise HomeAssistantError(f"Provider connection changed while {phase}")
 
         try:
@@ -439,7 +457,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             image_params = await hass.async_add_executor_job(
                 prepare_image_params, hass, call.data["images"]
             )
-            await require_current_query("preparing images")
+            await require_current_query(before_send=True)
             rejection = current_authentication_rejection(hass, entry)
 
             if api_mode == API_MODE_RESPONSES:
@@ -521,8 +539,9 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                 message = PREVIOUS_CONNECTION_FAILURE
             provider_failure = HomeAssistantError(f"Error generating image: {message}")
         else:
-            await require_current_query("waiting for image analysis")
-            clear_provider_authentication_rejection(hass, entry, rejection)
+            await require_current_query(before_send=False)
+            if current_client():
+                clear_provider_authentication_rejection(hass, entry, rejection)
             return response_dict
         raise provider_failure from None
 
