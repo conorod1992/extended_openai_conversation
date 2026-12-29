@@ -17,8 +17,9 @@ def register_legacy_agent(hass: HomeAssistant, entry: Any, agent: Any) -> None:
     siblings = hass.data.setdefault(_ALIASES, {}).setdefault(entry.entry_id, [])
     siblings[:] = [item for item in siblings if item is not agent]
     siblings.append(agent)
-    order = {key: index for index, key in enumerate(entry.subentries)}
-    siblings.sort(key=lambda item: order.get(item.subentry.subentry_id, -1))
+    if len(siblings) > 1:
+        order = {key: index for index, key in enumerate(entry.subentries)}
+        siblings.sort(key=lambda item: order.get(item.subentry.subentry_id, -1))
     conversation.async_set_agent(hass, entry, siblings[-1])
 
 
