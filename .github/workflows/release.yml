@@ -1,6 +1,8 @@
 name: Release
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       version:
@@ -9,7 +11,7 @@ on:
         type: string
 
 concurrency:
-  group: release
+  group: ${{ github.event_name == 'release' && 'published-guides' || 'release' }}
   cancel-in-progress: false
 
 permissions:
@@ -18,7 +20,7 @@ permissions:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/develop'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout exact release source
@@ -368,8 +370,13 @@ jobs:
             --title "$VERSION" \
             --generate-notes "${notes[@]}"
 
+  # Releases created with GITHUB_TOKEN do not send a second release event.
+  # Manual publications skip the release job and use the same develop dispatch.
   refresh-guides:
     needs: release
+    if: >-
+      ${{ !cancelled() && (needs.release.result == 'success' ||
+      (github.event_name == 'release' && !github.event.release.prerelease)) }}
     runs-on: ubuntu-latest
     permissions:
       actions: write

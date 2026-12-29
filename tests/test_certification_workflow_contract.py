@@ -882,8 +882,16 @@ def test_release_upgrade_builds_a_verified_historical_runtime_for_published_pins
 
 
 def test_release_dispatches_docs_on_allowed_branch():
-    jobs = workflow("release.yml")["jobs"]
+    release = workflow("release.yml")
+    assert release[True]["release"]["types"] == ["published"]
+    jobs = release["jobs"]
+    assert jobs["release"]["if"] == (
+        "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'"
+    )
     refresh = jobs["refresh-guides"]
+    assert "!cancelled()" in refresh["if"]
+    assert "needs.release.result == 'success'" in refresh["if"]
+    assert "github.event_name == 'release' && !github.event.release.prerelease" in refresh["if"]
     assert refresh["needs"] == "release"
     assert refresh["permissions"] == {"actions": "write"}
     assert refresh["steps"][0]["run"] == "gh workflow run docs.yml --ref develop -f publish_guides=true"

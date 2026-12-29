@@ -242,8 +242,9 @@ Do not publish while affected installations are relying on silent reuse.
 Before tagging, check that the tag matches the packaged manifest, include upgrade
 and backup instructions, and test that important settings survive a restart.
 Keep the documentation workflow on the default branch and the preview on
-`develop`. Configure the GitHub Pages environment to permit the intended
-release tags and `develop`.
+`develop`. The Release workflow requests a Documentation run on `develop`
+after either automated or manual stable publication. The GitHub Pages
+environment can remain restricted to `develop`.
 
 1. After publishing a stable release, open **Actions → Documentation**.
    Confirm that the run resolves the intended GitHub latest release. It uses

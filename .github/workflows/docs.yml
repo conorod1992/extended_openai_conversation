@@ -13,8 +13,6 @@ on:
       - "scripts/build_documentation.py"
       - "scripts/docs-theme/**"
       - ".github/workflows/docs.yml"
-  release:
-    types: [published]
   workflow_call:
   workflow_dispatch:
     inputs:
@@ -27,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: documentation-${{ github.event_name == 'release' && 'refs/heads/develop' || github.ref }}
+  group: documentation-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -38,9 +36,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
         with:
-          ref: ${{ github.event_name == 'release' && 'refs/heads/develop' || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up Python
@@ -62,7 +59,7 @@ jobs:
       # Exercise the version switch, theme and both output paths before a
       # merge. Forks can run the same check without a published release.
       - name: Test both guides using local content
-        if: github.event_name != 'push' && github.event_name != 'release'
+        if: github.event_name != 'push'
         run: |
           python - <<'PY'
           import json, os
@@ -75,9 +72,8 @@ jobs:
       - name: Identify the published guide
         id: published
         if: >-
-          (github.event_name == 'release' && !github.event.release.prerelease) ||
-          (github.ref == 'refs/heads/develop' && (github.event_name == 'push' ||
-          (github.event_name == 'workflow_dispatch' && inputs.publish_guides == true)))
+          github.ref == 'refs/heads/develop' && (github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_guides == true))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
