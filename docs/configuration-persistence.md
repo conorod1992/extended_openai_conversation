@@ -35,7 +35,7 @@ which configuration fields an operation owns.
 | Conversation native reconfigure flow | No write | Already panel-only; opening the flow never normalizes saved data. |
 | AI Task basic/advanced reconfigure | Submitted form fields and explicit model/effort dependencies | Form defaults are suggestions. Omitted model, reasoning and sampling fields stay omitted. If the task or its provider changes, the form keeps the current step visible and blocks the save. Note your edits, close the form and reopen the task to review the latest settings. Editing another task does not invalidate this one. |
 | Change API key and reauthentication | Replacement key | Keep the provider connection settings. Do not edit assistant data. |
-| `change_config` service | Submitted provider fields | Merge fields with the saved connection and check child configurations. Omitted credentials can be used with a changed endpoint. |
+| `change_config` service | Submitted provider fields | Merge fields with the saved connection and check child configurations. A new origin requires a different key or explicit destination approval. |
 | Native provider Reconfigure | Replacement connection, explicit endpoint and freshly entered key | Checks the parent, assistants, AI Tasks and saved model routes before updating the existing entry. Omitted organization and version overrides are cleared. |
 | New conversation / AI Task | Intentional creation defaults | Preserved. |
 | Portable import, duplicate, and backup/transfer restore | Intentional replacement under the existing transfer schema | Preserved: strict portable fields, explicit transfer defaults, legacy policy/model omission protections, and recovery-only opaque-field preservation. Restore rollback is also a replacement. |

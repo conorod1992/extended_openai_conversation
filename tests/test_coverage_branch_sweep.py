@@ -1173,8 +1173,8 @@ async def test_transfer_user_scope_mapping_plan_maps_missing_source_user(hass) -
     )
     hass.auth.async_get_users = AsyncMock(
         return_value=[
-            SimpleNamespace(id="new-user", name="New User"),
-            SimpleNamespace(id="other", name=None),
+            SimpleNamespace(id="new-user", name="New User", is_active=True),
+            SimpleNamespace(id="other", name=None, is_active=True),
         ]
     )
 
@@ -1205,7 +1205,7 @@ async def test_transfer_user_scope_mapping_plan_rejects_unknown_destination(hass
         config=None,
     )
     hass.auth.async_get_users = AsyncMock(
-        return_value=[SimpleNamespace(id="known", name="Known")]
+        return_value=[SimpleNamespace(id="known", name="Known", is_active=True)]
     )
 
     with pytest.raises(backup.BackupError, match="does not exist"):

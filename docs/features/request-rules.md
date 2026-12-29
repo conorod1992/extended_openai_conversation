@@ -28,7 +28,7 @@ If EOAI could not verify the save or its rollback, Home Assistant may load diffe
 
 Try “When I say movie night, turn off the hall light and set the lounge light to 20 percent.” The built-in creation tool saves an enabled Request Rule with an exact trigger phrase. The tool does not run the actions. Check the rule under **Capabilities → Request Rules**. If the assistant cannot confirm the save, check there before asking again. **Preview match** tests the trigger without running it.
 
-- Use one to five immediate actions. Each action can turn one Assist-exposed light or media player on or off. Turning on a light can also set brightness from 1 to 100 percent.
+- Use one to five immediate actions. Each action can turn one Assist-exposed light or media player on or off. For a dimmable light, you can also set brightness from 1 to 100 percent. If Home Assistant reports that a light only supports on/off, the assistant rejects a brightness setting when saving the rule. It checks again before starting the actions.
 - Disable or delete a saved rule to stop it. When someone uses the phrase, the assistant checks current exposure, the caller's control permissions for signed-in requests, and Guest Mode restrictions. Unsigned requests have no signed-in user's permissions.
 - If an action is denied or its outcome is uncertain, later steps stop. Earlier steps may already have run. Check the devices before repeating the phrase.
 - Editing or duplicating a rule created in conversation keeps these action limits. For scripts, templates or an AI handoff, create a separate rule. Existing manually authored rules keep their normal script behavior.
@@ -83,7 +83,13 @@ A condition inside `if`, `choose`, `repeat`, or another nested sequence halts on
 
 For a frequent command such as “Turn off the hall lamp”, use **Equals**, choose **Run actions locally**, select **Light: Turn off** (`light.turn_off`) and pick the lamp. Leave **Continue to AI** off. Use a short **Success response** such as “Home Assistant accepted the request.” For **Failure response**, use “Check the lamp before asking again.” Confirm the phrase with **Preview match** before trying it on a safe test light. A successful service call alone cannot verify the physical result.
 
-**If you want an AI reply after the action**, consider what the model should receive. Sending the original command can lead to repeated actions. For an answer only, choose **Skip** under **Function Tools** in **Context and tools for this request only**. Local actions still run. To ask a separate question, send just the captured question or a custom request.
+**If you want an AI reply after the action**, consider what the model should receive. Sending the original command can lead to repeated actions. The editor offers three outcomes.
+
+- Leave **Continue to AI** off to finish locally.
+- Turn it on and keep **Function Tools → Skip · Answer only** for a reply without Function Tools. This is the default for a new local handoff.
+- Select **Allow tools** only if the AI should be able to request another action. Your assistant’s normal tool permissions still apply.
+
+Existing handoffs keep their saved tool choice. Local actions still run. To ask a separate question, send just the captured question or a custom request.
 
 EOAI stops a narrow repeat when an **Equals** rule forwards the original request after one direct `turn_on`, `turn_off` or `toggle` command. It checks the current caller, one resolved entity and the prepared service data. A plain command through `homeassistant` can match its equivalent on the entity’s domain. This check applies to matching service calls EOAI dispatches during the same handoff. It cannot catch every route to a device, actions inside external tools or scripts, overlapping target groups, or a separately spoken request.
 

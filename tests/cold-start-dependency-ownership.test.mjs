@@ -15,7 +15,9 @@ function staticDependencies(source, seen = new Set()) {
   return seen;
 }
 
-const coldGraph = staticDependencies(entry);
+const [panel] = manifest[entry].dynamicImports;
+assert.equal(manifest[panel].name, "management-core");
+const coldGraph = staticDependencies(panel, staticDependencies(entry));
 const lazyGraph = new Set();
 for (const [source, chunk] of Object.entries(manifest)) {
   if (chunk.isDynamicEntry) staticDependencies(source, lazyGraph);
@@ -30,8 +32,11 @@ for (const name of lazyFeatures) {
 
 // The browser lazy-ownership suite also checks that cold Overview/Guide loads
 // no feature chunks and that hover, focus, and click warming behave correctly.
-for (const dependency of manifest[entry].dynamicImports || []) {
-  assert.ok(manifest[dependency]?.isDynamicEntry, `dynamic management dependency ${dependency} must resolve`);
+for (const dependency of manifest[panel].dynamicImports || []) {
+  // Rolldown also exposes shared static chunks as dynamic targets.
+  const shared = Object.values(manifest).some(chunk => chunk.imports?.includes(dependency));
+  assert.ok(manifest[dependency]?.file && (manifest[dependency].isDynamicEntry || shared),
+    `dynamic management dependency ${dependency} must resolve`);
 }
 
 const sourceFor = (name) => Object.keys(manifest).find((source) => source.endsWith(`/frontend/${name}.js`));

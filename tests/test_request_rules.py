@@ -2573,6 +2573,27 @@ async def test_reconciliation_adopts_third_generation_without_confirming_candida
     assert [rule["name"] for rule in rules._rules] == ["Other"]
 
 
+async def test_shortcut_rechecks_all_brightness_targets_before_effects(hass):
+    from custom_components.extended_openai_conversation_responses.shortcut_actions import (
+        UnsupportedBrightness,
+        require_shortcut_capabilities,
+        shortcut_records,
+    )
+
+    plain = {"action": "light.turn_on", "entity_id": "light.first"}
+    dim = {"action": "light.turn_on", "entity_id": "light.second", "data": {"brightness_pct": 20}}
+    records = shortcut_records([plain, dim])
+    states = {"light.first": SimpleNamespace(attributes={"supported_color_modes": ["onoff"]})}
+    hass.states.get.side_effect = states.get
+    require_shortcut_capabilities(hass, records)
+    for modes in ([], ["unknown"], ["brightness"], ["hs", "color_temp"]):
+        states["light.second"] = SimpleNamespace(attributes={"supported_color_modes": modes})
+        require_shortcut_capabilities(hass, records)
+    states["light.second"] = states["light.first"]
+    with pytest.raises(UnsupportedBrightness):
+        require_shortcut_capabilities(hass, records)
+
+
 def test_conversational_shortcut_cannot_be_edited_into_a_provider_handoff():
     rule = local_rule()
     rule["shortcut_version"] = 1

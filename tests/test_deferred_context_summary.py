@@ -248,7 +248,15 @@ async def test_manager_does_not_overwrite_changed_history() -> None:
     assert content == current
 
 
-async def test_live_truncation_hook_returns_before_summary_provider_finishes() -> None:
+@pytest.mark.parametrize("unload", [False, True])
+async def test_live_truncation_hook_returns_before_summary_provider_finishes(unload) -> None:
+    background = []
+
+    def schedule(_hass, coroutine, name, eager_start):
+        task = asyncio.create_task(coroutine, name=name)
+        background.append(task)
+        return task
+
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -264,7 +272,7 @@ async def test_live_truncation_hook_returns_before_summary_provider_finishes() -
     entity.entry = SimpleNamespace(
         runtime_data=client,
         data={},
-        async_create_task=lambda _hass, coroutine: asyncio.create_task(coroutine),
+        async_create_background_task=schedule,
     )
     entity.subentry = SimpleNamespace(
         data={
@@ -295,6 +303,13 @@ async def test_live_truncation_hook_returns_before_summary_provider_finishes() -
 
     assert chat_log.content == original
     await asyncio.wait_for(started.wait(), timeout=1)
+    if unload:
+        task, = background
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert chat_log.content == original
+        return
     release.set()
     assert await DeferredContextSummaryManager.async_apply(
         entity._deferred_context_summary_manager,

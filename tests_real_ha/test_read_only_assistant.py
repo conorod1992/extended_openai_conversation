@@ -29,14 +29,11 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.ha_llm_tools import (
     new_reference_tool,
 )
-from custom_components.extended_openai_conversation_responses.legacy_agent_alias import (
-    register_legacy_agent,
+from custom_components.extended_openai_conversation_responses.live_subentry_updates import (
+    update_live_subentry,
 )
 from custom_components.extended_openai_conversation_responses.local_intents import (
     conflicting_assist_pipelines,
-)
-from custom_components.extended_openai_conversation_responses.live_subentry_updates import (
-    update_live_subentry,
 )
 from custom_components.extended_openai_conversation_responses.management_ui import (
     async_management_command,
@@ -595,9 +592,6 @@ async def test_setting_survives_reload_copy_and_backup_but_not_silent_downgrade(
     from custom_components.extended_openai_conversation_responses.const import (
         AGENT_CONFIG_EXPORT_VERSION,
     )
-    from custom_components.extended_openai_conversation_responses.legacy_agent_alias import (
-        register_legacy_agent,
-    )
     from tests_real_ha.test_acceptance_lifecycle import _registry_entries
 
     agent = await _agent(hass, "chat_completions")
@@ -655,16 +649,16 @@ async def test_setting_survives_reload_copy_and_backup_but_not_silent_downgrade(
     assert sibling.subentry.subentry_id == created["subentry_id"]
     assert sibling.subentry.data["read_only"] is True
     calls = await _prepare_service(hass)
-    # Either sibling can finish registering last on reload. Address each by its
-    # own entity even when the shared entry ID would select the opposite policy.
-    register_legacy_agent(hass, agent.entry, agent)
+    # Force the opposite policy at the HA alias to exercise explicit routing
+    # independently of the integration's deterministic owner selection.
+    conversation.async_set_agent(hass, agent.entry, agent)
     assert conversation.async_get_agent(hass, entry_id) is agent
     wire = _install_wire(monkeypatch, sibling, [_chat_sse_text("No action.")])
     result = await _say(sibling, "Switch off", admin)
     assert _speech(result) == "No action." and not calls
     assert "execute_services" not in _offered(wire.requests[0]["body"].get("tools", []))
 
-    register_legacy_agent(hass, agent.entry, sibling)
+    conversation.async_set_agent(hass, agent.entry, sibling)
     assert conversation.async_get_agent(hass, entry_id) is sibling
     wire = _install_wire(
         monkeypatch, agent, [_chat_sse_tool_call(), _chat_sse_text("Done")]
@@ -851,7 +845,7 @@ async def test_named_pipelines_isolate_read_only_from_an_action_sibling(
         ]
         assert a.subentry.subentry_id == selected and b.subentry.subentry_id == other
         assert bool(a.subentry.data.get("read_only")) == (selected == restricted)
-        register_legacy_agent(hass, entry, b)
+        conversation.async_set_agent(hass, entry, b)
         assert conversation.async_get_agent(hass, entry.entry_id) is b
         setup()
         before = len(calls)

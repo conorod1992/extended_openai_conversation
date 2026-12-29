@@ -253,8 +253,8 @@ _NUMERIC_EMPHASIS_COMPLETE = re.compile(r"[+-]?\d+(?:\.\d+)?\*\*(?=$|[\s.,;:!?])
 # A dotted label alone cannot distinguish a filename/product from a hostname.
 # Use this address shape only together with the link's destination host.
 _ADDRESS_LINK_LABEL = re.compile(
-    r"(?:www\.)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:/[^\s]*)?",
-    re.IGNORECASE,
+    # Unicode alphanumerics excluding underscore, then a letter-only suffix.
+    r"[^\W_](?:[^\W_]|[.-])*\.[^\W\d_]{2,}(?:/[^\s]*)?",
 )
 
 DEFAULT_STREAMING_BUFFER_LIMIT = 4096
@@ -1608,7 +1608,8 @@ class StreamingSpeechSanitizer:
             and not any(character.isspace() for character in readable)
         ):
             return False
-        if not spans and _ADDRESS_LINK_LABEL.fullmatch(readable):
+        address = unicodedata.normalize("NFC", readable)
+        if not spans and _ADDRESS_LINK_LABEL.fullmatch(address):
             try:
                 host = urlsplit(
                     "//" + destination
@@ -1618,9 +1619,11 @@ class StreamingSpeechSanitizer:
             except ValueError:
                 host = None
             label_host = (
-                readable.partition("/")[0].casefold().removeprefix("www.").rstrip(".")
+                address.partition("/")[0].casefold().removeprefix("www.").rstrip(".")
             )
-            if host and label_host == host.casefold().removeprefix("www.").rstrip("."):
+            if host and label_host == unicodedata.normalize(
+                "NFC", host
+            ).casefold().removeprefix("www.").rstrip("."):
                 return False
             # Mismatched hostname-like labels are authored readable text too.
             # Preserve them rather than inferring meaning from file extensions.

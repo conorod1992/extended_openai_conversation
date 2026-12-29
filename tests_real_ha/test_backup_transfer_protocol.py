@@ -950,6 +950,11 @@ async def test_private_provider_restore_checks_preserved_routes_through_websocke
         title="Destination",
         data={
             "api_key": "destination-key",
+            "custom_http_headers": {
+                "origin": "https://destination.openai.azure.com",
+                "override": False,
+                "headers": {"X-Title": "private-house-title"},
+            },
             "api_provider": "azure",
             "base_url": "https://destination.openai.azure.com",
             "api_version": "2025-04-01-preview",
@@ -1046,6 +1051,16 @@ async def test_private_provider_restore_checks_preserved_routes_through_websocke
         client, entry=target, action="import_inspect", data=data
     )
     assert preview["success"], preview
+    assert preview["result"]["preview"]["removes_custom_headers"] is True
+    assert "private-house-title" not in str(preview)
+    refused = await _transfer_call(
+        client, entry=target, action="import_restore",
+        data={**data, "preview_token": preview["result"]["preview_token"]},
+    )
+    assert not refused["success"]
+    assert "Confirm removal" in refused["error"]["message"]
+    assert "custom_http_headers" in target.data
+    data["confirm_header_removal"] = True
     if route_owner == "sibling":
         # A sibling's changes do not alter the selected assistant's preview revision.
         # The restore must revalidate before the first durable mutation.
@@ -1068,14 +1083,18 @@ async def test_private_provider_restore_checks_preserved_routes_through_websocke
         )
         assert preview["success"], preview
 
+    assert preview["result"]["preview"]["removes_custom_headers"] is True
     restored = await _transfer_call(
         client,
         entry=target,
         action="import_restore",
-        data={**data, "preview_token": preview["result"]["preview_token"]},
+        data={**data, "preview_token": preview["result"]["preview_token"],
+              "confirm_header_removal": True},
     )
     assert restored["success"], restored
     assert restored["result"]["provider_connection_restored"] is True
+    assert "removed" in restored["result"]["provider_connection_message"]
+    assert "custom_http_headers" not in target.data
     await hass.async_block_till_done()
     assert target.state is ConfigEntryState.LOADED
     assert dict(target.data) == dict(source.data)
@@ -1126,3 +1145,69 @@ async def test_cold_provider_validation_reads_legacy_sibling_rules_without_migra
     assert saved[0]["id"] == "legacy-route"
     assert saved[0]["enabled"] is True
     assert await hass.async_add_executor_job(path.read_bytes) == original
+
+
+@pytest.mark.parametrize("kind", ["full", "custom"])
+async def test_downgrade_import_recovers_memory_without_provider(hass, hass_ws_client, kind):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    from custom_components.extended_openai_conversation_responses import (
+        backup, backup_transfer as transport, transfer,
+    )
+    from custom_components.extended_openai_conversation_responses.private_backup import (
+        encode_document, encode_field,
+    )
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    original = dict(entry.data)
+    admin = MockUser(id="legacy-header-admin", is_owner=True)
+    client = await hass_ws_client(hass, await _user_token(hass, admin))
+    agent = _conversation_subentry(entry)
+    memory = await async_get_memory(hass, entry.entry_id, agent.subentry_id)
+    marker = await memory.async_add(admin.id, "Recovered memory", "acceptance", "explicit")
+    if kind == "full":
+        snapshot = await backup.async_collect_backup_snapshot(hass, entry, agent)
+    else:
+        snapshot = await transfer.async_collect_transfer_snapshot(
+            hass, entry, agent, sections=["persistent_memory", "configuration"]
+        )
+    document = encode_document(snapshot)
+    await memory.async_delete(admin.id, [marker["memory"]["memory_id"]])
+    document["provider_connection"] = encode_field({
+        "api_key": "old-key", "custom_http_headers": {"headers": {"Authorization": "old-header"}},
+    })
+    payload = json.dumps(document).encode()
+    archive = BytesIO()
+    with ZipFile(archive, "w") as legacy:
+        legacy.writestr(transport.PAYLOAD_NAME, payload)
+        legacy.writestr(transport.MANIFEST_NAME, json.dumps({
+            "format": transport.ARCHIVE_FORMAT,
+            "version": transport.ARCHIVE_VERSION,
+            "payload": transport.PAYLOAD_NAME,
+            "payload_bytes": len(payload),
+            "payload_sha256": hashlib.sha256(payload).hexdigest(),
+        }))
+    session = await _upload_archive(
+        client, entry=entry, archive=archive.getvalue(), filename="backup.zip"
+    )
+    denied = await _transfer_call(
+        client, entry=entry, action="import_inspect",
+        data={"session_id": session, "sections": ["configuration"], "restore_provider_connection": True},
+    )
+    assert not denied["success"]
+    data = {"session_id": session, "sections": ["persistent_memory"]}
+    preview = await _transfer_call(client, entry=entry, action="import_inspect", data=data)
+    assert preview["success"], preview
+    assert preview["result"]["summary"]["excluded_header_connection"]
+    assert not preview["result"]["summary"]["provider_connection_available"]
+    assert "old-header" not in str(preview)
+    restored = await _transfer_call(
+        client, entry=entry, action="import_restore",
+        data={**data, "preview_token": preview["result"]["preview_token"]},
+    )
+    assert restored["success"], restored
+    assert "skipped" in restored["result"]["provider_connection_message"]
+    assert [item.content for item in await memory.async_list(admin.id)] == ["Recovered memory"]
+    assert dict(entry.data) == original

@@ -84,3 +84,39 @@ def test_metadata_does_not_retry_other_failures(monkeypatch, error):
     assert caught.value is error
     opening.assert_called_once()
     sleeping.assert_not_called()
+
+
+@pytest.mark.parametrize("code", [408, 429, 500, 502, 503, 504])
+def test_retry_after_on_transient_metadata(monkeypatch, code):
+    error = HTTPError("https://example.test", code, "", {"Retry-After": "9"}, None)
+    opening = Mock(side_effect=[error, BytesIO(b"{}")])
+    sleeping = Mock()
+    monkeypatch.setattr(resolver, "urlopen", opening)
+    monkeypatch.setattr(resolver, "sleep", sleeping)
+    assert resolver._get_json("https://example.test") == {}
+    sleeping.assert_called_once_with(9)
+
+
+@pytest.mark.parametrize("value", ["120", "invalid", "Fri, 01 Jan 2100 00:00:00 GMT"])
+def test_never_retry_early_or_wait_indefinitely(value):
+    error = HTTPError("https://example.test", 429, "", {"Retry-After": value}, None)
+    assert resolver.retry_delay(error, 1) is None
+
+
+def test_network_outage_only_signals_terminal_failure(monkeypatch, tmp_path, capsys):
+    import errno
+
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(resolver, "sleep", Mock())
+    error = URLError(OSError(errno.ENETUNREACH, "Network is unreachable"))
+    opening = Mock(side_effect=[error, BytesIO(b'{"info":{"version":"2026.12.3"}}')])
+    monkeypatch.setattr(resolver, "urlopen", opening)
+    monkeypatch.setattr(resolver.sys, "argv", ["resolver", "--stable-version"])
+    assert resolver.main() == 0
+    assert capsys.readouterr().out == "2026.12.3\n"
+    assert not output.exists()
+    resolver.report_read_failure(URLError(ssl.SSLCertVerificationError()))
+    assert not output.exists()
+    resolver.report_read_failure(error)
+    assert output.read_text() == "transient_read=true\n"

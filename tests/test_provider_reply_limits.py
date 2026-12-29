@@ -42,17 +42,17 @@ async def test_reply_limits_round_trip_as_owned_settings(hass, key):
         assert agent_config.normalize_agent_config({**repaired, key: 82})[key] == 82
 
 
-def test_satellite_cannot_override_nested_task_limit():
+async def test_satellite_cannot_override_nested_task_limit(hass):
     select = provider_loop.reply_timeout
     options = {"provider_timeout": 32, "satellite_provider_timeout": 17}
     assert select({}, "conversation") == 180
     assert select(options, "conversation") == 32
-    with bind_request_satellite("assist_satellite.bedroom"):
+    with bind_request_satellite(hass, "assist_satellite.bedroom"):
         assert select(options, "conversation") == 17
         assert select({}, "conversation") == 90
         assert select({}, "ai_task") == 600
         assert select(options, "ai_task") == 32
-        with bind_request_satellite(None):
+        with bind_request_satellite(hass, None):
             assert select(options, "conversation") == 32
         assert select(options, "conversation") == 17
     assert select(options, "conversation") == 32

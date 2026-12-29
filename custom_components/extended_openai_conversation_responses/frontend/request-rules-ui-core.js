@@ -388,9 +388,9 @@ export function bindRequestRulesCore(panel,{openEditor,activateSafeTester,activa
     });
     // The listener belongs to this collection; replacing the route discards it.
     list.addEventListener("focusout", (event) => {
-      // activeElement can be null while focus transfers. Use the destination
-      // instead so Tab and pointer activation do not close the menu mid-transfer.
-      closeMoveMenus(event.relatedTarget?.closest?.(".rule-move-menu"));
+      // WebKit can blur the summary without focusing the clicked button.
+      // Let pointerdown dismiss outside clicks so the pending click still fires.
+      if (event.relatedTarget) closeMoveMenus(event.relatedTarget.closest?.(".rule-move-menu"));
     });
     if (!root.__eocRuleMoveDismissBound) {
       root.__eocRuleMoveDismissBound = true;

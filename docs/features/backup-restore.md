@@ -4,11 +4,32 @@ Open **Extended OpenAI → Usage & Maintenance → Backup & Restore** to create 
 
 An import or restore cannot turn off [Read-only assistant](read-only-assistant.md) for an existing protected destination. Older backups may lack this setting. Review the saved tools, local actions and rules before deliberately turning the switch off. To enable it through a restore, first finish or cancel any pending Scheduled Actions.
 
-A **Full Backup (private)** includes the selected agent’s saved configuration, Request Rules, memory, Knowledge, retained conversations, Guest Mode schedule, usage history and provider credentials. Use **Custom (private)** to choose sections. Each selected section replaces the corresponding saved data on the destination. Private exports are unencrypted. Keep them private, especially when Configuration is selected.
+A **Full Backup (private)** includes the selected agent’s saved configuration, Request Rules, memory, Knowledge, retained conversations, Guest Mode schedule, usage history and, unless the connection uses custom HTTP headers, provider credentials. Use **Custom (private)** to choose sections. Each selected section replaces the corresponding saved data on the destination. Private exports are unencrypted. Keep them private, especially when Configuration is selected.
 
 Private ZIP backups are limited to 160 MiB compressed and 320 MiB uncompressed. Legacy plain JSON imports are limited to 128 MiB of file data and 128 MiB of decoded source text. Imports also limit decoded document size, nesting, and individual values. If a Full Backup exceeds a limit, export smaller groups of sections with Custom.
 
 If a restore is interrupted, follow the panel’s recovery instructions and preserve the recovery files. If the result is uncertain, check the destination’s saved state before retrying. [Interrupted restore](#interrupted-restore-or-uncertain-result)
+
+## Before downgrading with custom HTTP headers
+
+**EOAI 7.0.0 and 7.0.2 can include saved header values in unencrypted
+private backups.** Replacing the integration files leaves the provider
+settings in Home Assistant. If you downgrade with headers still saved,
+those versions export them in **Full Backup (private)** and in **Custom
+(private)** when you select **Configuration**.
+
+Create your private export before downgrading, while the version that
+omits the connection is still running. If you have already downgraded,
+leave **Configuration** out of custom exports or return to a version
+that protects the headers before creating a full export.
+
+When importing such a private backup through Management, EOAI skips the entire
+provider connection, including the fallback key. You can still select valid
+assistant sections. Keep the original file private.
+
+Upgrading again does not change existing files. Keep those backups private.
+If you shared one with someone who should not have access, rotate the
+exposed credentials, including any API keys or session tokens.
 
 ## What a full backup includes
 
@@ -22,7 +43,7 @@ A full backup contains the selected agent's:
 - retained conversation archive sessions and turns
 - Guest Mode schedule
 - saved lifetime and daily usage totals, plus request and run details within their retention periods
-- the parent provider connection and credentials
+- the parent provider connection and credentials unless [custom HTTP headers](../getting-started/manage-connection.md#custom-http-headers) are configured. In that case EOAI omits the entire connection. Keep a separate secure copy.
 
 ## What it does not include
 
@@ -48,8 +69,8 @@ To move a custom setup privately, choose **Custom (private)** and select **Agent
 1. Select the destination conversation agent and choose **Choose file** under **Import / Restore**. The panel accepts Extended OpenAI JSON exports and ZIP backups.
 2. Select **Sections to replace**, then review the validated summary. The preview compares current and restored counts and calls out empty replacements that clear existing data. For Request Rules, it shows rule, wording group and rule group counts and flags changes to matching defaults. For Usage, it shows replacements to lifetime totals and daily history, plus request and run counts after retention. If restoring Configuration shortens retention while Usage is unselected, the preview shows how many destination detail records will expire. Retention preserves daily and lifetime Usage totals.
    If Conversation archive is selected, the preview shows how many imported conversations and turns will remain after retention and warns about immediate expiry. If it is unselected, Configuration restore preserves the destination's retention period when the incoming period would shorten it.
-3. If the backup needs user mappings, choose an eligible Home Assistant user for each source user. The preview warns when separate source users' personal data would become accessible to the same destination user.
-4. Choose whether to **Also restore the provider connection**, if the file contains one. This affects all agents sharing that connection.
+3. If the backup needs user mappings, choose an eligible Home Assistant user for each source user. If two users have the same name, check their Home Assistant user IDs in the list. Review each assignment in the confirmation. The preview warns when separate source users' personal data would become accessible to the same destination user. If a selected account becomes unavailable before confirmation, preview the backup again and choose an active account.
+4. Choose whether to **Also restore the provider connection**, if the file contains one. This affects all agents sharing that connection. If it has custom HTTP headers, you must confirm their removal. Leave the connection unselected to keep them.
 5. Review any unresolved destination references listed in the preview. Compatibility warnings can identify missing selected Skills, unavailable HA tool references, and missing literal service or entity references. The preview keeps reliable warnings when an advisory source is unavailable. Verification of Guest and Voice Identity privacy references is required. If the results indicate that guest access or ownership could change, acknowledge the warnings when confirming the restore.
 6. Choose **Restore selected sections** and confirm the replacement.
 

@@ -258,8 +258,8 @@ catalog with only the cases from a targeted collection.
 Backend PR checks exercise the existing Composite business-outcome and resource
 boundary stress cases. Frontend browser checks exercise delayed-read navigation
 once per PR, alongside the normal sharded smoke suite. SDK range changes run the
-required pinned SDK wire matrix, including its tested upper boundary; newer SDKs
-remain advisory until validated and deliberately admitted.
+required pinned SDK wire matrix. The manifest also accepts later 3.x versions.
+The development Core job checks its current SDK pin separately.
 
 Enhanced summaries and `certification-final.json` report their campaign and
 intensity scope. `passed` means the selected scope passed. Only a successful run

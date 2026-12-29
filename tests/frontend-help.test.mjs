@@ -20,6 +20,7 @@ const editorSource = (
   await Promise.all([
     "../custom_components/extended_openai_conversation_responses/frontend/agent-config-editor.js",
     "../custom_components/extended_openai_conversation_responses/frontend/agent-config-editor-base.js",
+    "../custom_components/extended_openai_conversation_responses/frontend/agent-config-tools-base.js",
   ].map((path) => readFile(new URL(path, import.meta.url), "utf8")))
 ).join("\n");
 
@@ -71,7 +72,8 @@ const root = "../custom_components/extended_openai_conversation_responses/fronte
 const manifest = JSON.parse(await readFile(new URL(root + "dist/manifest.json", import.meta.url), "utf8"));
 const helpContent = root + "agent-config-help-content.js";
 assert.equal(manifest[helpContent].isDynamicEntry, true);
-const startup = new Set([root + "management-panel.js"]);
+const bootstrap = root + "management-loader.js";
+const startup = new Set([bootstrap, ...manifest[bootstrap].dynamicImports]);
 for (const key of startup) {
   for (const dep of manifest[key].imports || []) startup.add(dep);
 }

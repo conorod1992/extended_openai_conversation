@@ -1,3 +1,4 @@
+import {codePointLength} from "./character-count.js";
 import {syncOverviewBroadcastDestination} from "./overview-destination.js";
 import {MANAGEMENT_THEME} from "./management-theme.js";
 import {setProseDirection} from "./prose-direction.js";
@@ -29,7 +30,7 @@ import {
 import {invalidateUsageWindows, cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline, dialogState} from "./management-dialogs.js";
 import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
-import {bindManagementNavigation, observeTable, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
+import {agentPickerState, bindManagementNavigation, observeTable, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
@@ -64,17 +65,6 @@ const KNOWLEDGE_DESCRIPTION_LIMIT = 500;
 // Python includes the four information separators in its Unicode whitespace.
 const KNOWLEDGE_SPACE = /[\p{White_Space}\x1c-\x1f]+/u;
 const KNOWLEDGE_SPACE_RUNS = new RegExp(KNOWLEDGE_SPACE, "gu");
-
-function knowledgeCharacterCount(value) {
-  let length = value.length;
-  for (let index = 0; index < value.length; index++) {
-    if (value.codePointAt(index) > 0xFFFF) {
-      length--;
-      index++;
-    }
-  }
-  return length;
-}
 
 function normalizedKnowledgeContent(value) {
   const normalized = value.replace(/\r\n?/g, "\n").replace(/[ \t]+/g, (spaces, offset, text) => {
@@ -157,13 +147,15 @@ const CRITICAL_STYLE = `${MANAGEMENT_THEME}
   input,select,textarea{width:100%;min-height:42px;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:9px;padding:10px 12px}
   button{min-height:42px;border:0;border-radius:9px;padding:9px 16px;cursor:pointer;background:var(--eoc-action-background,var(--primary-color));color:var(--eoc-action-text,var(--card-background-color))}
   .mobile-review,.mobile-destinations,.mobile-search-toggle,.mobile-product-title,[data-mobile-scope]{display:none}
+  .agent-picker[data-pending]{visibility:hidden}
+  .agent-picker[data-pending]::after{content:"\\00a0";font-size:smaller}
   .eoc-agent-context-row{display:flex;align-items:end;gap:12px;margin:0 0 14px}
   .eoc-agent-context-row .agent-picker{width:min(390px,100%);min-width:0;margin:0}
   .eoc-agent-context-row .agent-picker.eoc-agent-context{min-width:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
   .agent-picker.eoc-agent-context>span{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--eoc-muted-text)}
   .agent-picker.eoc-agent-context select{font-weight:700;font-size:15px}
   .eoc-agent-actions{display:grid;justify-items:end;gap:5px;margin-left:auto}
-  .top-nav{display:flex;overflow:visible;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
+  .top-nav{display:flex;flex-wrap:wrap;overflow:visible;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
   .header-navigation,.ha-sidebar-control,.ha-sidebar-control ha-menu-button:not(:defined),
   .ha-sidebar-control ha-menu-button:defined+button{display:none}
   :host([data-ha-sidebar]) .header-navigation{display:flex;align-items:center}
@@ -532,7 +524,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     bindManagementNavigation(this);
     // Home Assistant can assign properties before custom-element upgrade. Replay
     // own properties so the class setters receive the values after definition.
-    for (const name of ["hass", "route"]) {
+    for (const name of ["narrow", "hass", "route"]) {
       if (!Object.prototype.hasOwnProperty.call(this, name)) continue;
       const value = this[name];
       delete this[name];
@@ -600,6 +592,14 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const root = this.shadowRoot;
     if (!root || root.__eocSettingsSearchLazyBound) return;
     root.__eocSettingsSearchLazyBound = true;
+    // A newer interaction owns focus even if the old route is still loading
+    // or its destination focus has already been queued for the next frame.
+    const cancelFocus = () => {
+      this._pendingSettingFocus = this._eocNavigationFocus = null;
+    };
+    for (const type of ["pointerdown", "keydown", "input"]) {
+      root.addEventListener(type, cancelFocus, true);
+    }
     const load = (event) => {
       const input = event.target?.closest?.("#settings-search");
       if (!input) return;
@@ -957,12 +957,16 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       topNav.after(nav);
     }
     if (nav && nav._eocMarkup !== markup) {
+      const focused = nav.contains(root.activeElement) ? root.activeElement.dataset.subsection : null;
       nav.innerHTML = markup;
       nav._eocMarkup = markup;
       this._eocNavigationRevision = (this._eocNavigationRevision || 0) + 1;
       nav.hidden = !markup;
       nav.setAttribute("aria-label", `${pageMetadata(this._page).label} sections`);
       revealActiveSubsection(nav);
+      if (focused && focused === this._subsection) {
+        nav.querySelector('[aria-current="page"]')?.focus({preventScroll:true});
+      }
     }
   }
 
@@ -2305,7 +2309,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         </header>
         <div class="eoc-agent-context-row">
           <div data-mobile-scope>${mobileScopeMarkup(this)}</div>
-          <label class="agent-picker" ${(!agent && !(this._eocRemovedAssistant && this._data?.agents?.length)) || globalManagementView(this) ? "hidden" : ""}><span>Editing assistant</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
+          <label class="agent-picker" ${agentPickerState(this, agent)}><span>Editing assistant</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
           <div id="eoc-agent-actions-host" class="eoc-agent-actions" ${configurationActions ? "" : "hidden"}>${configurationActions}</div>
         </div>
         <nav class="top-nav" aria-label="Management sections">${navigation.map((item) => `<button type="button" data-page="${item.id}" class="${item.id === this._page ? "active" : ""}" ${item.id === this._page ? 'aria-current="page"' : ""}>${item.label}</button>`).join("")}</nav>
@@ -2624,13 +2628,15 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   _dialogs() {
     const owned = this._dialogOwnership();
     const view = this._viewKey();
+    const configDialogs = routeAssetKind(view) === "agent-config"
+      || (view === "data-memory/conversations" && this._data?.is_admin);
     const content = `${view === "data-memory/knowledge" && owned.has("knowledge-dialog") ? `<dialog id="knowledge-dialog" class="editor-dialog wide" aria-labelledby="knowledge-dialog-title"><form id="knowledge-form"><div class="dialog-header"><h2 id="knowledge-dialog-title">Add Knowledge source</h2><button type="button" class="icon close-editor" aria-label="Close">×</button></div><div class="dialog-body"><label>Title<input id="knowledge-title" required></label><label>Description<textarea id="knowledge-description" class="short-textarea" spellcheck="true"></textarea></label>${knowledgeSourceAvailabilityControl()}<label>Content<textarea id="knowledge-content" class="knowledge-editor" required spellcheck="true"></textarea></label><div id="knowledge-counter" class="counter">0 / ${KNOWLEDGE_LIMIT.toLocaleString()} characters</div><div id="knowledge-error" class="inline-error" role="alert"></div></div><div class="dialog-actions"><button type="button" id="knowledge-delete" class="danger" hidden>Delete</button><button type="button" class="secondary close-editor">Cancel</button><button type="submit" id="knowledge-save">Save</button></div></form></dialog>` : ""}
       ${view === "data-memory/memories" && owned.has("memory-dialog") ? `<dialog id="memory-dialog" class="editor-dialog" aria-labelledby="memory-dialog-title"><form id="memory-form"><div class="dialog-header"><h2 id="memory-dialog-title">Add memory</h2><button type="button" class="icon close-editor" aria-label="Close">×</button></div><div class="dialog-body"><label>Memory<textarea id="memory-content" required spellcheck="true" placeholder="What should the agent remember?"></textarea></label><div id="memory-metadata"></div><p id="memory-meta" class="meta"></p><div id="memory-error" class="inline-error" role="alert"></div></div><div class="dialog-actions"><button type="button" id="memory-delete" class="danger" hidden>Delete</button><button type="button" class="secondary close-editor">Cancel</button><button type="submit" id="memory-save">Save</button></div></form></dialog>` : ""}
       ${view === "data-memory/conversations" && owned.has("session-dialog") ? `<dialog id="session-dialog" class="editor-dialog wide" aria-labelledby="session-title"><div class="dialog-header"><h2 id="session-title">Conversation</h2><button type="button" class="icon close-session" aria-label="Close">×</button></div><div id="session-body" class="dialog-body session-body"></div><div class="dialog-actions"><button type="button" class="secondary close-session">Close</button></div></dialog>` : ""}
       ${view === "data-memory/memories" && this._memoryKind !== "temporary" && owned.has("reassign-dialog") ? `<dialog id="reassign-dialog" class="editor-dialog" aria-labelledby="reassign-title"><div class="dialog-header"><h2 id="reassign-title">Assign unowned memory</h2></div><div class="dialog-body"><p class="help">Choose the user or household that should be able to use this older memory.</p><label>Assign to<select id="reassign-scope"></select></label></div><div class="dialog-actions"><button type="button" class="secondary" id="reassign-cancel">Cancel</button><button type="button" id="reassign-save">Assign memory</button></div></dialog>` : ""}
       <dialog id="confirm-dialog" class="editor-dialog confirm-dialog" aria-labelledby="confirm-title"><div class="dialog-header"><h2 id="confirm-title">Confirm</h2></div><div class="dialog-body" role="region" aria-label="Confirmation details"><p id="confirm-message"></p></div><div class="dialog-actions"><button type="button" class="secondary" id="confirm-cancel" autofocus>Cancel</button><button type="button" class="danger" id="confirm-accept">Confirm</button></div></dialog>
-      ${this._viewKey() === "capabilities/request-rules" ? (getRouteFeature("capabilities/request-rules")?.requestRulesDialog(this) || "") : ""}${routeAssetKind(this._viewKey()) === "agent-config" ? getConfigurationEditor()?.configurationDialogs(this) || "" : this._viewKey() === "capabilities/functions" ? getConfigurationTools()?.configurationDialogs(this) || "" : ""}${this._viewKey() === "usage-maintenance/backup-restore" ? getRouteFeature("usage-maintenance/backup-restore")?.renderRestoreTransferDialog(this) || "" : ""}`;
-    const usageDialog = this._viewKey() === "usage-maintenance/usage"
+      ${view === "capabilities/request-rules" ? (getRouteFeature(view)?.requestRulesDialog(this) || "") : ""}${configDialogs ? getConfigurationEditor()?.configurationDialogs(this) || "" : view === "capabilities/functions" ? getConfigurationTools()?.configurationDialogs(this) || "" : ""}${view === "usage-maintenance/backup-restore" ? getRouteFeature("usage-maintenance/backup-restore")?.renderRestoreTransferDialog(this) || "" : ""}`;
+    const usageDialog = view === "usage-maintenance/usage"
       ? getRouteFeature("usage-maintenance/usage")?.requestDetailsDialog() || "" : "";
     const importDialog = owned.has("import-dialog") && this._data?.is_admin === true
       ? this._eocConfigurationImportDialog?.(this) || "" : "";
@@ -2998,7 +3004,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       ["Description", normalizedKnowledgeLine(values.description), KNOWLEDGE_DESCRIPTION_LIMIT],
       ["Content", normalizedKnowledgeContent(values.content), KNOWLEDGE_LIMIT],
     ]) {
-      if (knowledgeCharacterCount(value) > limit) {
+      if (codePointLength(value) > limit) {
         this._setDialogError("knowledge", `${label} must be at most ${formatUsageNumber(limit)} characters.`);
         return;
       }
@@ -3419,7 +3425,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
 
   _updateKnowledgeCounter() {
     const value = this.shadowRoot.querySelector("#knowledge-content")?.value || "";
-    const length = knowledgeCharacterCount(normalizedKnowledgeContent(value));
+    const length = codePointLength(normalizedKnowledgeContent(value));
     this.shadowRoot.querySelector("#knowledge-counter").textContent = `${formatUsageNumber(length)} / ${formatUsageNumber(KNOWLEDGE_LIMIT)} characters`;
   }
 

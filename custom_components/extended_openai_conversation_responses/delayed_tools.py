@@ -54,6 +54,7 @@ from .ha_permissions import (
     get_active_ha_context,
     require_active_ha_context,
     require_user_control_permission,
+    verified_active,
 )
 from .ha_tool_result_compat import tool_result_has_execution_error
 from .helpers import get_exposed_entities
@@ -80,7 +81,7 @@ from .record_timestamps import parse_datetime
 from .request_origin import (
     bind_request_satellite,
     get_request_satellite,
-    satellite_registry_identity,
+    get_request_satellite_identity,
 )
 from .scheduled_action_summary import (
     describe_native_action,
@@ -133,7 +134,7 @@ async def _async_origin_is_active(
     if user_id is None:
         return True
     user = await hass.auth.async_get_user(user_id)
-    if user is None or user.is_active is not True:
+    if user is None or not verified_active(user):
         return False
     if control_targets is not None:
         require_user_control_permission(user, control_targets)
@@ -1159,7 +1160,7 @@ class DelayedToolManager:
                 user_id=getattr(context, "user_id", None),
                 device_id=getattr(llm_context, "device_id", None),
                 satellite_id=satellite_id,
-                satellite_identity=satellite_registry_identity(self.hass, satellite_id),
+                satellite_identity=get_request_satellite_identity(),
                 native_plan=native_plan.plan if native_plan is not None else None,
             )
             if function_tool is not None:
@@ -2208,7 +2209,7 @@ class DelayedToolManager:
                 )
                 with (
                     bind_active_ha_context(execution_context),
-                    bind_request_satellite(satellite_id),
+                    bind_request_satellite(self.hass, satellite_id),
                     bind_delayed_origin(recheck_origin),
                     local_function_results(),
                 ):

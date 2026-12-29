@@ -341,8 +341,9 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
         (path.length ? '<button data-inspect="up">Parent field</button> ' : "") +
         (page.previous_offset != null ? '<button data-inspect="previous">Previous part</button> ' : "") +
         (page.next_offset != null ? '<button data-inspect="next">Next part</button>' : "") +
-        (page.entries ? "<ul>" + entries + "</ul>" : "<pre>" +
-          this._e(page.text ?? JSON.stringify(page.value)) + "</pre>");
+        (page.entries ? "<ul>" + entries + "</ul>" : "<pre></pre>");
+      // HTML parsing drops the first line feed immediately after a pre tag.
+      if (!page.entries) target.querySelector("pre").textContent = page.text ?? JSON.stringify(page.value);
       target.querySelector('[data-inspect="preview"]').onclick = () => this._viewRun(debugId, this._eocDebugProviderOffset);
       target.querySelector('[data-inspect="up"]')?.addEventListener("click", () => this._inspect(providerIndex, path.slice(0, -1)));
       for (const direction of ["previous", "next"]) {
@@ -390,6 +391,8 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       }
       const link = document.createElement("a");
       link.href = url.href;
+      // WebKit can close the new tab without saving an attachment unless download is explicit.
+      link.download = "";
       link.target = "_blank";
       link.rel = "noopener";
       link.referrerPolicy = "no-referrer";

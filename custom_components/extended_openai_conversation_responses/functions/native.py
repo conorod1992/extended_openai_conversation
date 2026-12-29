@@ -67,6 +67,8 @@ from ..public_errors import (
     AutomationValidationError,
     RecorderProblem,
     RecorderReadError,
+    RepeatProblem,
+    RepeatRefusal,
 )
 from ..recorder_budget import bounded_history, bounded_statistics
 from ..recorder_state_history import async_state_history
@@ -386,11 +388,11 @@ def _read_optional_text(path: Path) -> str | None:
 
 
 _AUTOMATION_CONFLICT = (
-    "automations.yaml changed while it was being updated. "
+    "{filename} changed while it was being updated. "
     "Review the saved automations and please retry only if yours is missing."
 )
 _AUTOMATION_RECOVERY = (
-    "An editor changed automations.yaml during the save. "
+    "An editor changed {filename} during the save. "
     "Compare the file with the hidden .eoai-recovery-* file beside it "
     "before reloading or retrying."
 )
@@ -399,30 +401,35 @@ _AUTOMATION_RECOVERY = (
 def _assert_automation_file_unchanged(path: Path, expected: str | None) -> None:
     """Compare contents, including line endings, before touching the destination."""
     if _read_optional_text(path) != expected:
-        raise HomeAssistantError(_AUTOMATION_CONFLICT)
+        raise HomeAssistantError(_AUTOMATION_CONFLICT.format(filename=path.name))
 
 
 def _link_automation_file(source: Path, destination: Path) -> None:
     """Pin one revision, or publish a new file without clobbering a creator."""
+    path = source if destination.name.startswith(".eoai-recovery-") else destination
     try:
         os.link(source, destination, follow_symlinks=False)
     except (FileExistsError, FileNotFoundError) as err:
-        raise HomeAssistantError(_AUTOMATION_CONFLICT) from err
+        raise HomeAssistantError(
+            _AUTOMATION_CONFLICT.format(filename=path.name)
+        ) from err
     except OSError as err:
         raise HomeAssistantError(
-            "Cannot protect automations.yaml on this filesystem. "
+            f"Cannot protect {path.name} on this filesystem. "
             "Check write access and hard link support, or use Home Assistant's editor."
         ) from err
 
 
-def _automation_revision(path: Path) -> tuple[int, ...]:
+def _automation_revision(path: Path, *, standalone: bool = False) -> tuple[int, ...]:
     """Identify a file and changes made during the final content check."""
     try:
         info = path.lstat()
     except FileNotFoundError as err:
-        raise HomeAssistantError(_AUTOMATION_CONFLICT) from err
-    if not stat.S_ISREG(info.st_mode):
-        raise HomeAssistantError(_AUTOMATION_CONFLICT)
+        raise HomeAssistantError(
+            _AUTOMATION_CONFLICT.format(filename=path.name)
+        ) from err
+    if not stat.S_ISREG(info.st_mode) or (standalone and info.st_nlink != 1):
+        raise HomeAssistantError(_AUTOMATION_CONFLICT.format(filename=path.name))
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
@@ -445,11 +452,11 @@ def _guard_automation_revision(
             _read_optional_text(pinned) != expected
             or _automation_revision(path) != revision
         ):
-            raise HomeAssistantError(_AUTOMATION_CONFLICT)
+            raise HomeAssistantError(_AUTOMATION_CONFLICT.format(filename=path.name))
         yield
         keep = True
         if _read_optional_text(pinned) != expected:
-            raise HomeAssistantError(_AUTOMATION_RECOVERY)
+            raise HomeAssistantError(_AUTOMATION_RECOVERY.format(filename=path.name))
         keep = recovery is not None
     finally:
         if not keep:
@@ -462,12 +469,12 @@ def _finish_automation_write(
     """Release the recovery link only after the written revision is confirmed."""
     if _read_optional_text(path) != expected:
         raise HomeAssistantError(
-            "automations.yaml changed during reload. Review the saved file "
+            f"{path.name} changed during reload. Review the saved file "
             "and any .eoai-recovery-* file beside it before retrying."
         )
     if previous is not None:
         if _read_optional_text(recovery) != previous:
-            raise HomeAssistantError(_AUTOMATION_RECOVERY)
+            raise HomeAssistantError(_AUTOMATION_RECOVERY.format(filename=path.name))
         recovery.unlink()
 
 
@@ -581,9 +588,14 @@ def _disambiguate_yaml_anchors(body: str, reserved: set[str]) -> str:
 
 
 def _append_automation_atomic(
-    path: Path, config: dict[str, Any], recovery: Path | None = None
+    path: Path,
+    config: dict[str, Any],
+    recovery: Path | None = None,
+    managed_revision: tuple[int, ...] | None = None,
 ) -> tuple[str | None, str, str]:
     """Validate a staged append and protect the source through publication."""
+    if managed_revision is not None:
+        _check_managed_revision(path, managed_revision)
     previous = _read_optional_text(path)
     existing_text = previous or ""
     try:
@@ -665,6 +677,8 @@ def _append_automation_atomic(
     ):
         raise HomeAssistantError("Unable to append to the automations YAML")
 
+    if managed_revision is not None:
+        _check_managed_revision(path, managed_revision)
     _atomic_write_text(path, updated, expected_previous=previous, recovery=recovery)
     return previous, raw_config, updated
 
@@ -688,6 +702,40 @@ def _recorder(hass: HomeAssistant) -> recorder.Recorder:
         raise RecorderReadError(RecorderProblem.UNAVAILABLE) from err
 
 
+_MANAGED_RELOAD_CONFLICT = (
+    "eoai_automations.yaml changed during the save or reload. Review the saved file "
+    "and any .eoai-recovery-* file beside it before retrying."
+)
+
+
+def _published_managed_revision(path: Path) -> tuple[int, ...]:
+    try:
+        return _automation_revision(path, standalone=True)
+    except OSError, HomeAssistantError:
+        raise HomeAssistantError(_MANAGED_RELOAD_CONFLICT) from None
+
+
+def _check_managed_revision(path: Path, expected: tuple[int, ...]) -> None:
+    try:
+        if _automation_revision(path, standalone=True) == expected:
+            return
+    except OSError, HomeAssistantError:
+        pass
+    raise HomeAssistantError(
+        "eoai_automations.yaml changed before saving. Check the file and retry."
+    )
+
+
+def _require_owned_file(path: Path) -> tuple[int, ...]:
+    try:
+        return _automation_revision(path, standalone=True)
+    except OSError, HomeAssistantError:
+        pass
+    raise HomeAssistantError(
+        "Create eoai_automations.yaml as a separate file containing [] and include it under automation eoai in configuration.yaml. Restart Home Assistant before using managed automations."
+    )
+
+
 class NativeFunction(Function):
     def __init__(self) -> None:
         """Initialize native tool."""
@@ -705,6 +753,9 @@ class NativeFunction(Function):
             vol.Schema(
                 {
                     vol.Required("name"): implementation,
+                    vol.Optional("automation_mode"): vol.In(
+                        ("propose", "managed", "shared")
+                    ),
                     vol.Optional("statistics_format"): vol.In(("rows", "measurements")),
                 }
             )
@@ -713,6 +764,10 @@ class NativeFunction(Function):
     def validate_schema(self, function_config: dict[str, Any]) -> dict[str, Any]:
         """Only the statistics implementation can select a result format."""
         result = super().validate_schema(function_config)
+        if "automation_mode" in result and result["name"] != "add_automation":
+            raise InvalidFunction("native") from vol.Invalid(
+                "automation_mode applies only to add_automation"
+            )
         if "statistics_format" in result and result["name"] != "get_statistics":
             raise InvalidFunction("native") from vol.Invalid(
                 "statistics_format applies only to get_statistics"
@@ -1103,7 +1158,14 @@ class NativeFunction(Function):
                 log_handled_failure(
                     _LOGGER, f"Native Function Tool action={domain}.{service} failed", e
                 )
-                return backend_failure(str(e), e)
+                failure = backend_failure(str(e), e)
+                if type(e) is RepeatRefusal and type(e.problem) is RepeatProblem:
+                    # Preserve strict propagation above. For model-visible results,
+                    # project only our fixed reason, never arbitrary backend prose.
+                    from ..ha_tool_result_compat import ExecutionFailure
+
+                    return ExecutionFailure(error=e.problem.value)
+                return failure
 
     async def execute_service(
         self,
@@ -1146,20 +1208,63 @@ class NativeFunction(Function):
         config, has_secrets = await hass.async_add_executor_job(
             _parse_automation_config, arguments["automation_config"]
         )
-        automation_path = Path(
-            os.path.join(hass.config.config_dir, AUTOMATION_CONFIG_PATH)
+        mode = function_config.get("automation_mode", "shared")
+        if mode not in ("shared", "managed", "propose"):
+            raise HomeAssistantError("Choose a valid automation file mode.")
+        filename = (
+            "eoai_automations.yaml" if mode == "managed" else AUTOMATION_CONFIG_PATH
         )
+        automation_path = Path(hass.config.config_dir, filename)
         await _async_validate_automation(
             hass, config, automation_path if has_secrets else None
         )
+        if mode == "propose":
+            # Never serialize HA's normalized copy or values resolved from secrets.
+            return (
+                "Proposal only. Nothing was saved or activated. Review this YAML in Home Assistant before applying it.\n"
+                + str(arguments["automation_config"])
+            )
         event_config = _automation_event_config(config) if has_secrets else config
         lock = hass.data.setdefault(_AUTOMATION_WRITE_LOCK_KEY, asyncio.Lock())
 
         async def update() -> str:
             recovery = automation_path.with_name(f".eoai-recovery-{uuid4().hex}")
-            previous, raw_config, written = await hass.async_add_executor_job(
-                _append_automation_atomic, automation_path, config, recovery
-            )
+
+            def publish() -> tuple[str | None, str, str, tuple[int, ...] | None]:
+                previous, raw, written = _append_automation_atomic(
+                    automation_path, config, recovery, managed_revision
+                )
+                revision = (
+                    _published_managed_revision(automation_path)
+                    if managed_revision is not None
+                    else None
+                )
+                return previous, raw, written, revision
+
+            (
+                previous,
+                raw_config,
+                written,
+                published,
+            ) = await hass.async_add_executor_job(publish)
+
+            def finish(rollback: bool) -> None:
+                # A replacement can contain the very same YAML. Check the
+                # published file before either rolling back or releasing recovery.
+                if (
+                    published is not None
+                    and _published_managed_revision(automation_path) != published
+                ):
+                    raise HomeAssistantError(_MANAGED_RELOAD_CONFLICT)
+                if rollback:
+                    _restore_automation_file(automation_path, previous, written)
+                _finish_automation_write(
+                    automation_path,
+                    previous if rollback else written,
+                    recovery,
+                    previous,
+                )
+
             rollback_failed = False
             try:
                 await hass.services.async_call(
@@ -1170,27 +1275,20 @@ class NativeFunction(Function):
                     entity.unique_id == config["id"] for entity in component.entities
                 ):
                     raise HomeAssistantError(
-                        "New automation was not loaded. Configure "
+                        "New automation was not loaded. Check the automation eoai include for eoai_automations.yaml and restart Home Assistant."
+                        if mode == "managed"
+                        else "New automation was not loaded. Configure "
                         "automation: !include automations.yaml in configuration.yaml "
                         "to enable automation creation, then retry."
                     )
             except Exception:
                 try:
-                    await hass.async_add_executor_job(
-                        _restore_automation_file, automation_path, previous, written
-                    )
-                    await hass.async_add_executor_job(
-                        _finish_automation_write,
-                        automation_path,
-                        previous,
-                        recovery,
-                        previous,
-                    )
+                    await hass.async_add_executor_job(finish, True)
                 except Exception as rollback_err:
                     if not has_secrets:
                         if isinstance(rollback_err, HomeAssistantError):
                             raise HomeAssistantError(
-                                "Automation reload failed and automations.yaml changed before "
+                                f"Automation reload failed and {filename} changed before "
                                 "rollback. Check the saved file and any .eoai-recovery-* "
                                 "file beside it before retrying."
                             ) from rollback_err
@@ -1211,13 +1309,7 @@ class NativeFunction(Function):
             else:
                 # A concurrent editor may have saved during HA's asynchronous reload.
                 # Never attempt a rollback over that save or announce stale success.
-                await hass.async_add_executor_job(
-                    _finish_automation_write,
-                    automation_path,
-                    written,
-                    recovery,
-                    previous,
-                )
+                await hass.async_add_executor_job(finish, False)
                 hass.bus.async_fire(
                     EVENT_AUTOMATION_REGISTERED,
                     {"automation_config": event_config, "raw_config": raw_config},
@@ -1237,12 +1329,21 @@ class NativeFunction(Function):
             # Pin the destination once for the complete transaction. Replacing
             # the configured symlink would detach HA from its shared file;
             # resolving again during rollback could target a different file.
-            automation_path = await hass.async_add_executor_job(automation_path.resolve)
+            if mode == "managed":
+                managed_revision = await hass.async_add_executor_job(
+                    _require_owned_file, automation_path
+                )
+            else:
+                managed_revision = None
+                automation_path = await hass.async_add_executor_job(
+                    automation_path.resolve
+                )
             from ..delayed_tools import DelayedExecutionContext
 
+            # Validation and waiting for another writer can outlast the admin
+            # grant for either an immediate or a scheduled action.
+            await _async_require_admin(hass, llm_context)
             if isinstance(llm_context, DelayedExecutionContext):
-                # YAML validation and the write lock may both outlast this grant.
-                await _async_require_admin(hass, llm_context)
                 llm_context.require_current_access()
                 if llm_context.function_type == "native":
                     llm_context.require_due()

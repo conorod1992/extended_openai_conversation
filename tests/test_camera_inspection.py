@@ -830,6 +830,60 @@ async def test_http_export_explicit_and_server_authorized(
     assert "camera_frame" not in json.loads(b"".join(normal.chunks))
 
 
+@pytest.mark.parametrize(
+    "change", ["cleared", "demoted", "inactive", "removed", "camera_only"]
+)
+async def test_debug_page_rechecks_access_after_camera_lookup(hass, still, change):
+    entity, chat, _, _ = _agent(hass, [_calls(_camera_call()), _answer()])
+    manager = debug.get_debug_manager(hass, "provider", "assistant")
+    manager.configure(enabled=True, capture_camera_frames=True)
+    with debug.request_debug_trace(entity, {}, None) as trace:
+        await entity._async_handle_chat_log(
+            chat, [], EXPOSED, camera_route_is_current=lambda: True
+        )
+    assert trace.camera_frame is not None
+
+    async def lookup(user_id):
+        assert user_id == still.user.id
+        if change == "cleared":
+            manager.clear()
+        elif change == "demoted":
+            still.user.is_admin = False
+        elif change == "inactive":
+            still.user.is_active = False
+        elif change == "removed":
+            return None
+        else:
+            still.user.permissions.check_entity.return_value = False
+        return still.user
+
+    hass.auth.async_get_user.side_effect = lookup
+    connection = Mock(user=still.user)
+    try:
+        await unwrap(debug_ui.websocket_request_debug)(
+            hass,
+            connection,
+            {
+                "id": 1,
+                "entry_id": "provider",
+                "subentry_id": "assistant",
+                "debug_id": trace.debug_id,
+                "action": "get",
+            },
+        )
+        if change == "camera_only":
+            result = connection.send_result.call_args.args[1]
+            assert "trace" in result and "camera_frame_available" not in result
+        else:
+            connection.send_result.assert_not_called()
+            connection.send_error.assert_called_once()
+            assert connection.send_error.call_args.args[1] == (
+                "invalid_request" if change == "cleared" else "unauthorized"
+            )
+    finally:
+        manager.clear()
+
+
 async def test_websocket_camera_links_require_current_frame_access(
     hass, still, monkeypatch, request
 ):

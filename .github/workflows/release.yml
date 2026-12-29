@@ -1,6 +1,8 @@
 name: Release
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       version:
@@ -9,7 +11,7 @@ on:
         type: string
 
 concurrency:
-  group: release
+  group: ${{ github.event_name == 'release' && 'published-guides' || 'release' }}
   cancel-in-progress: false
 
 permissions:
@@ -18,7 +20,7 @@ permissions:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/develop'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout exact release source
@@ -355,7 +357,32 @@ jobs:
             echo "Release tag $VERSION does not point to the tested release commit" >&2
             exit 1
           fi
+          # Only prepend the current upgrade notice while it is under Unreleased.
+          notes=()
+          warning=$(awk '/^## / {active = ($0 == "## Unreleased"); show = 0}
+            /^### / {show = active && $0 == "### Breaking change for provider-switching automations"}
+            show {print}' docs/release-notes.md)
+          if [[ -n "$warning" ]]; then
+            notes=(--notes "${warning/services.md#update-provider-settings/https:\/\/github.com\/$GITHUB_REPOSITORY\/blob\/$VERSION\/docs\/services.md#update-provider-settings}")
+          fi
           gh release create "$VERSION" \
             --verify-tag \
             --title "$VERSION" \
-            --generate-notes
+            --generate-notes "${notes[@]}"
+
+  # Releases created with GITHUB_TOKEN do not send a second release event.
+  # Manual publications skip the release job and use the same develop dispatch.
+  refresh-guides:
+    needs: release
+    if: >-
+      ${{ !cancelled() && (needs.release.result == 'success' ||
+      (github.event_name == 'release' && !github.event.release.prerelease)) }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Refresh both public guides after publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run docs.yml --ref develop -f publish_guides=true

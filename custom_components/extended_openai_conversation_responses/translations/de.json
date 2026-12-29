@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Die Aktualisierung konnte nicht bestätigt werden. Prüfe den Eintrag und führe vor einem erneuten Versuch die Diagnose aus.",
             "provider_updated": "Home Assistant hat die Verbindungseinstellungen übernommen. Prüfe nach der Einrichtung den Status des Eintrags und führe für jeden Assistenten die Diagnose aus. Der Modellzugriff wurde noch nicht geprüft.",
             "reauth_successful": "Home Assistant hat den Schlüssel übernommen. Prüfe, ob der Eintrag geladen wird, und teste den Zugriff mit der Diagnose.",
-            "reauth_failed": "Die Verbindung zum Anbieter wurde nicht gefunden. Öffne die Einstellungen erneut und versuche es noch einmal."
+            "reauth_failed": "Die Verbindung zum Anbieter wurde nicht gefunden. Öffne die Einstellungen erneut und versuche es noch einmal.",
+            "header_masks_key": "Ein Header ersetzt den API-Schlüssel. Unter Konfigurieren → Eigene HTTP-Header bearbeiten oder vor dem Schlüsselwechsel entfernen."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Prüfe Anbieter, vollständige HTTP- oder HTTPS-URL und Azure-API-Version. Wähle für Azure-Ressourcen Azure. Entferne Zugangsdaten und Fragmente aus der URL.",
@@ -30,7 +31,9 @@
             "setup_result_failed": "Der Testaufruf kam an, aber das Ergebnis des Modells war falsch. Prüfe das Format oder fahre nur mit Text fort.",
             "setup_timed_out": "Zeitüberschreitung beim Test. Es können trotzdem Kosten anfallen. Wähle ihn erneut oder fahre ohne Prüfung fort.",
             "setup_azure_environment": "Ein Azure-Endpunkt mit Datumsversion könnte AZURE_OPENAI_AD_TOKEN statt dieses Schlüssels verwenden. Prüfe die Einstellung oder nutze den v1-Endpunkt, falls unterstützt.",
-            "setup_pending": "Ein Test läuft bereits. Warte auf das Ergebnis. Es wurde kein zweiter Test gesendet."
+            "setup_pending": "Ein Test läuft bereits. Warte auf das Ergebnis. Es wurde kein zweiter Test gesendet.",
+            "header_destination": "Eigene HTTP-Header löschen. Bei der Prüfung auslassen und beim Speichern entfernen. Schlüssel für das Ziel eingeben.",
+            "header_masks_key": "Ein Header ersetzt den API-Schlüssel. Unter Konfigurieren → Eigene HTTP-Header bearbeiten oder vor dem Schlüsselwechsel entfernen."
         },
         "step": {
             "reconfigure": {
@@ -41,13 +44,15 @@
                     "base_url": "Basis-URL",
                     "api_version": "Azure-API-Version",
                     "organization": "Organisation",
-                    "skip_authentication": "Prüfung der Modellliste überspringen"
+                    "skip_authentication": "Prüfung der Modellliste überspringen",
+                    "clear_custom_headers": "Eigene HTTP-Header löschen"
                 },
                 "data_description": {
                     "base_url": "Gib den vollständigen Endpunkt mit Pfad ein. Für OpenAI direkt gilt `{openai_base_url}`. Lass Benutzernamen, Passwörter und URL-Fragmente weg.",
                     "api_version": "Gib für ältere Azure-Endpunkte eine Version an oder setze OPENAI_API_VERSION. Für /openai/v1/ leer lassen.",
                     "organization": "Leer lassen für die SDK-Vorgabe. Dabei wird die im Eintrag gespeicherte Organisation entfernt.",
-                    "skip_authentication": "Nur für Gateways ohne Modellliste. Anfragen verwenden weiterhin den Schlüssel."
+                    "skip_authentication": "Nur für Gateways ohne Modellliste. Anfragen verwenden weiterhin den Schlüssel.",
+                    "clear_custom_headers": "Bei der Prüfung auslassen und beim Speichern entfernen. Schlüssel für das Ziel eingeben."
                 }
             },
             "reconfigure_confirm": {
@@ -57,11 +62,13 @@
                     "api_key": "API-Schlüssel für dieses Ziel",
                     "confirm": "Schlüssel bei diesem Anbieter prüfen und Verbindung übernehmen",
                     "confirm_without_probe": "Verbindung ohne Schlüsselprüfung übernehmen",
-                    "compatible_replies": "Vollständige Antworten verwenden"
+                    "compatible_replies": "Vollständige Antworten verwenden",
+                    "connection_headers_only": "Nur Konto-Header dieser Verbindung verwenden"
                 },
                 "data_description": {
                     "api_key": "Gib den Schlüssel für das obige Ziel ein. Der bisherige Schlüssel wird nicht kopiert.",
-                    "compatible_replies": "Warte auf die vollständige Antwort und sende bei Chat-Werkzeugaufrufen leeren Text mit. Ausschalten, um bei unterstützten Modellen Streaming zu erlauben."
+                    "compatible_replies": "Warte auf die vollständige Antwort und sende bei Chat-Werkzeugaufrufen leeren Text mit. Ausschalten, um bei unterstützten Modellen Streaming zu erlauben.",
+                    "connection_headers_only": "Ignoriert geerbte Organisations-, Projekt- und eigene Header. Gewünschte Angaben eintragen und vor dem Speichern die Modellprüfung aktiviert lassen."
                 }
             },
             "user": {
@@ -346,12 +353,18 @@
                 "menu_options": {
                     "test_agent": "Agent testen",
                     "manage_memory": "Erinnerungen verwalten",
-                    "manage_knowledge": "Wissen verwalten"
+                    "manage_knowledge": "Wissen verwalten",
+                    "repeat_protection": "Wiederholungsschutz",
+                    "review_repeat": "Wiederholung prüfen",
+                    "custom_headers": "Eigene HTTP-Header"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Lokale Prüfungen ausführen und höchstens eine kurze Modellanfrage senden. Dafür kann der Anbieter Kosten berechnen.",
                     "manage_memory": "Verwaltung der Erinnerungen des aktuellen Benutzers öffnen.",
-                    "manage_knowledge": "Wissensbibliothek des jeweiligen Agenten verwalten."
+                    "manage_knowledge": "Wissensbibliothek des jeweiligen Agenten verwalten.",
+                    "repeat_protection": "Jede geschützte Aktion erfordert bereits beim ersten Mal einen angemeldeten Benutzer. Sprachgeräte ohne Benutzer können sie nicht ausführen. Hält wiederholte native Aktionen für denselben Nutzer, Assistenten und dieselben Ziele 60 Sekunden zurück. Ergebnis prüfen. Speichern lädt die Verbindung neu.",
+                    "review_repeat": "Assistent, Aktion, Ziele, Nutzer-ID und Restsekunden beim Öffnen prüfen. Freigabe erlaubt einen neuen Versuch ohne Ausführung.",
+                    "custom_headers": "Erweitert · Private Header für alle Assistenten und KI-Aufgaben dieser Verbindung. HTTP ist unverschlüsselt."
                 }
             },
             "test_agent": {
@@ -376,7 +389,112 @@
                 "data": {
                     "panel_path": "Pfad zur Erinnerungsverwaltung"
                 }
+            },
+            "repeat_protection": {
+                "title": "Wiederholungsschutz",
+                "description": "Jede geschützte Aktion erfordert bereits beim ersten Mal einen angemeldeten Benutzer. Sprachgeräte ohne Benutzer können sie nicht ausführen. Hält wiederholte native Aktionen für denselben Nutzer, Assistenten und dieselben Ziele 60 Sekunden zurück. Ergebnis prüfen. Speichern lädt die Verbindung neu.",
+                "data": {
+                    "lock_unlock": "Schloss entriegeln",
+                    "cover_open_cover": "Tür, Tor oder Rollladen öffnen",
+                    "script_turn_on": "Skript starten"
+                }
+            },
+            "review_repeat": {
+                "title": "Wiederholung prüfen",
+                "description": "Assistent, Aktion, Ziele, Nutzer-ID und Restsekunden beim Öffnen prüfen. Freigabe erlaubt einen neuen Versuch ohne Ausführung.",
+                "data": {
+                    "operation": "Zurückgehaltene Aktion",
+                    "approve": "Einen Versuch vor Ablauf erlauben"
+                }
+            },
+            "custom_headers": {
+                "title": "Eigene HTTP-Header",
+                "description": "Erweitert · Private Header für alle Assistenten und KI-Aufgaben dieser Verbindung. HTTP ist unverschlüsselt.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**",
+                "menu_options": {
+                    "header_add": "Header hinzufügen",
+                    "header_replace": "Wert ersetzen",
+                    "header_remove": "Aus Entwurf entfernen",
+                    "header_test": "Verbindung testen",
+                    "header_save": "Änderungen speichern",
+                    "header_discard": "Ohne Speichern schließen"
+                }
+            },
+            "header_value": {
+                "title": "Header hinzufügen / Wert ersetzen",
+                "description": "Für {origin} · Ersetzt **{name}**. Festen Wert eingeben. Nur bei der Eingabe sichtbar zu machen. Schließen verwirft den Entwurf. Alle Felder leeren und bestätigen, um zum Entwurf zurückzukehren.",
+                "data": {
+                    "name": "Header-Name",
+                    "value": "Privater Wert"
+                }
+            },
+            "header_replace": {
+                "title": "Wert ersetzen",
+                "data": {
+                    "name": "Header-Name"
+                }
+            },
+            "header_remove": {
+                "title": "Aus Entwurf entfernen",
+                "data": {
+                    "name": "Header-Name"
+                }
+            },
+            "header_override": {
+                "title": "Überschreiben erlauben",
+                "description": "**{name}** kann bei {origin} das Konto ändern oder den API-Schlüssel ersetzen. Zum Abbrechen ausgeschaltet lassen.",
+                "data": {
+                    "approve": "Überschreiben erlauben"
+                }
+            },
+            "header_test": {
+                "title": "Verbindung testen",
+                "description": "Modellliste auch bei deaktivierter Prüfung abrufen. Speichert nichts und prüft keine einzelnen Modelle.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**",
+                "data": {
+                    "confirm": "Verbindung testen"
+                }
+            },
+            "header_save": {
+                "title": "Änderungen speichern",
+                "description": "Lädt diese Verbindung mit den angezeigten Headern neu. Test optional. HA speichert Werte beim API-Schlüssel. Private EOAI-Exporte lassen die Verbindung aus.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**",
+                "data": {
+                    "confirm": "Änderungen speichern"
+                }
+            },
+            "header_discard": {
+                "title": "Ohne Speichern schließen",
+                "description": "Entwurf verwerfen? Zum Weiterbearbeiten ausgeschaltet lassen.",
+                "data": {
+                    "confirm": "Weiter"
+                }
+            },
+            "header_reset": {
+                "title": "Eigene HTTP-Header",
+                "description": "Ungültige Header oder neues Ziel. Leer beginnen? Speichern ersetzt alte Header.",
+                "data": {
+                    "confirm": "Weiter"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Freigegeben. Anfrage vor Ablauf wiederholen.",
+            "repeat_not_approved": "Nicht freigegeben oder abgelaufen. Ergebnis prüfen.",
+            "no_repeats": "Keine ausstehenden Wiederholungen.",
+            "options_changed": "Einstellungen geändert. Erneut öffnen und prüfen.",
+            "header_admin": "Aktives Administratorkonto erforderlich.",
+            "header_changed": "Zugriff oder Einstellungen geändert. Konfiguration erneut öffnen.",
+            "header_address": "Ziel bei der Neukonfiguration prüfen. Eigene HTTP-Header löschen.",
+            "header_saved": "Header gespeichert. Verbindung nach dem Neuladen prüfen.",
+            "header_uncertain": "Speichern unbestätigt. Konfiguration erneut öffnen.",
+            "header_closed": "Ohne Speichern geschlossen.",
+            "header_discarded": "Ohne Speichern geschlossen."
+        },
+        "error": {
+            "header_duplicate": "Name bereits vergeben. Wert ersetzen.",
+            "header_reserved": "Dieser Header wird vom HTTP-Client verwaltet. Anderen wählen.",
+            "header_name": "HTTP-Header-Name ohne Leerzeichen mit bis zu 128 Zeichen eingeben.",
+            "header_value": "1–8192 druckbare ASCII-Zeichen ohne äußere Leerzeichen verwenden.",
+            "header_limit": "Maximal 32 Header und insgesamt 16 KiB.",
+            "header_probe": "Modellliste nicht verfügbar. Ziel und Zugang prüfen oder deaktiviert lassen, um zurückzukehren."
         }
     },
     "selector": {
@@ -707,7 +825,7 @@
         },
         "change_config": {
             "name": "Konfiguration ändern",
-            "description": "Aktualisiert die gemeinsame Anbieterverbindung. Ohne neuen Schlüssel kann ein neuer Endpunkt den gespeicherten Schlüssel erhalten. Prüfe das Ziel vorher mit „Neu konfigurieren“.",
+            "description": "Neues Ziel? Anderen Schlüssel angeben oder die genaue Adresse bestätigen, auch ohne Modellprüfung.",
             "fields": {
                 "config_entry": {
                     "name": "Konfigurationseintrag",
@@ -736,6 +854,10 @@
                 "api_provider": {
                     "name": "API-Anbieter",
                     "description": "API-Anbieter (OpenAI oder Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Gespeicherten Schlüssel erneut verwenden für",
+                    "description": "Nur vertrauenswürdige Adresse mit Protokoll und ggf. Port eingeben. Bei neuem Schlüssel leer lassen."
                 }
             }
         },
@@ -798,6 +920,18 @@
         "retired_model": {
             "title": "Nicht mehr verfügbare Modelle eines Extended OpenAI-Assistenten",
             "description": "OpenAI hat **{model}** für **{assistant}** nach dem geplanten Abschaltdatum (**{shutdown_at}**) abgelehnt. Prüfe bei einem Gesprächsassistenten Assistant → Model & provider und die Modellvorgaben in Request Rules. Wähle bei einem Agenten für KI-Aufgaben in Home Assistant „Neu konfigurieren“."
+        },
+        "shared_assistant": {
+            "title": "Bestimmten Assistenten auswählen",
+            "description": "{connection} hat mehrere Assistenten. Prüfe {items} und Vorlagen. Wähle eine Konversationsentität statt der gemeinsamen ID. Prüfe die bevorzugte lokale Befehlsverarbeitung separat. Lade die Integration erneut."
+        },
+        "reselect_mcp": {
+            "title": "Serverwerkzeuge prüfen",
+            "description": "Die Serveridentität für {connection} fehlt oder hat sich geändert. Prüfe {items} und den Server. Entferne die alte Auswahl unter Funktionswerkzeuge und wähle die Werkzeuge erneut."
+        },
+        "header_auth": {
+            "title": "Anmeldung abgelehnt",
+            "description": "Ein Header ersetzt den API-Schlüssel für {connection}. Prüfe das Ziel und ändere oder entferne den Anmeldeheader unter Konfigurieren → Eigene HTTP-Header. Teste und speichere die Verbindung."
         }
     }
 }

@@ -1,3 +1,4 @@
+import {formatManagementTimestamp} from "./management-data-state.js";
 import {usageRetentionDeletionNotice} from "./retention-settings-ui.js";
 import {captureAuthentication} from "./authentication-presentation.js";
 import {restoreScopeMarkup} from "./management-decision-guidance.js";
@@ -315,11 +316,13 @@ function restoreRetentionNotice(preview) {
   ].filter(Boolean).join(" ");
 }
 
-function ownershipMergeNotice(preview) {
-  const count = preview?.user_scope_mapping?.merged_personal_data_destinations;
-  return count > 0
+function ownershipNoticeFor(preview) {
+  const plan = preview?.user_scope_mapping;
+  const count = plan?.merged_personal_data_destinations;
+  const merge = count > 0
     ? `These mappings combine personal data from different source users under ${count === 1 ? "one destination user" : `${count} destination users`}. Each destination user can access the data assigned to them.`
     : "";
+  return [plan?.assignment_summary, merge].filter(Boolean).join(" ");
 }
 
 function usageClearNotice(preview) {
@@ -328,6 +331,9 @@ function usageClearNotice(preview) {
     ? "Existing Usage will be cleared."
     : "";
 }
+
+const headerRemovalWarning = "This removes the custom HTTP headers for all agents sharing this connection. You may need to enter them again.";
+const excludedConnectionWarning = "This backup contains custom HTTP headers. Its entire provider connection is excluded. Keep the file private.";
 
 export function restorePreviewSummaryLines(preview = {}, panel) {
   if (preview.validation_complete === false) return [];
@@ -345,6 +351,7 @@ export function restorePreviewSummaryLines(preview = {}, panel) {
     ["guest_mode", `Guest Mode schedule ${preview.guest_mode_scheduled ? "included" : "inactive"}`],
   ];
   const summary = lines.filter(([section]) => sections.has(section)).map(([, line]) => line);
+  if (preview.removes_custom_headers) summary.unshift(headerRemovalWarning);
   const current = preview.replacement_impact?.current;
   if (current) {
     const cleared = new Set(preview.replacement_impact?.cleared_sections || []);
@@ -389,7 +396,7 @@ export function restorePreviewSummaryLines(preview = {}, panel) {
   if (retentionNotice) summary.push(retentionNotice);
   for (const issue of preview.destination_references?.issues || []) summary.push(issue.summary);
   for (const issue of preview.compatibility_warnings || []) summary.push(issue.summary);
-  const ownershipNotice = ownershipMergeNotice(preview);
+  const ownershipNotice = ownershipNoticeFor(preview);
   if (ownershipNotice) summary.push(ownershipNotice);
   const access = restoreAccessNotice(preview, panel);
   if (sections.has("configuration") && access) summary.push(access);
@@ -671,9 +678,9 @@ export function bindBackupTransfer(panel) {
       panel._backupTransferPreview = result.preview;
       panel._backupTransferPreviewToken = result.preview_token;
       root.querySelector("#restore-backup-name").textContent = result.title;
-      const created = result.summary?.created_at ? new Date(result.summary.created_at).toLocaleString() : "legacy export";
+      const created = result.summary?.created_at ? formatManagementTimestamp(result.summary.created_at, panel._hass?.config?.time_zone) : "legacy export";
       const version = result.summary?.integration_version ? ` · integration ${result.summary.integration_version}` : "";
-      root.querySelector("#restore-backup-meta").textContent = `${formatSourceKind(result.source_kind)} · ${created}${version}`;
+      root.querySelector("#restore-backup-meta").textContent = `${formatSourceKind(result.source_kind)} · ${created}${version}${result.summary?.excluded_header_connection ? " · " + excludedConnectionWarning : ""}`;
       // Header-only inspection has not decoded section contents yet. Do not
       // present its placeholder zeroes as the contents of a destructive restore.
       root.querySelector("#restore-summary").innerHTML = "";
@@ -729,18 +736,19 @@ export function bindBackupTransfer(panel) {
     const previewToken = panel._transferPreviewToken;
     const serverPreviewToken = panel._backupTransferPreviewToken;
     const referenceAcknowledgement = panel._backupTransferPreview?.destination_references?.warning;
-    if (!serverPreviewToken || (referenceAcknowledgement && !panel._confirm)) return;
+    const removesHeaders = panel._backupTransferPreview?.removes_custom_headers === true;
+    if (!serverPreviewToken || ((referenceAcknowledgement || removesHeaders) && !panel._confirm)) return;
     const restoredDraft = captureConfigurationSubmission(panel);
     const retentionNotice = restoreRetentionNotice(panel._backupTransferPreview);
-    const ownershipNotice = ownershipMergeNotice(panel._backupTransferPreview);
+    const ownershipNotice = ownershipNoticeFor(panel._backupTransferPreview);
     const usageNotice = usageClearNotice(panel._backupTransferPreview);
     const access = sections.includes("configuration") && restoreAccessNotice(panel._backupTransferPreview, panel);
     if (panel._confirm) {
       const losesDraft = panel._configDirty && panel._draftAgentId === panel._agentId && sections.includes("configuration");
       const confirmed = await panel._confirm(
         "Restore selected sections?",
-        [`Replace ${labels} for this agent.`, restoreProvider && "This replaces the provider connection and credentials for all its agents.", losesDraft && "Unsaved configuration changes will be lost.", usageNotice, retentionNotice, ownershipNotice, referenceAcknowledgement, access].filter(Boolean).join(" "),
-        referenceAcknowledgement ? "Acknowledge and restore" : retentionNotice ? "Restore and delete" : "Restore",
+        [`Replace ${labels} for this agent.`, restoreProvider && "This replaces the provider connection and credentials for all its agents.", removesHeaders && headerRemovalWarning, losesDraft && "Unsaved configuration changes will be lost.", usageNotice, retentionNotice, ownershipNotice, referenceAcknowledgement, access].filter(Boolean).join(" "),
+        removesHeaders ? "Remove headers and restore" : referenceAcknowledgement ? "Acknowledge and restore" : retentionNotice ? "Restore and delete" : "Restore",
       );
       if (!confirmed) return;
     }
@@ -759,7 +767,7 @@ export function bindBackupTransfer(panel) {
     const refreshOwner = {agentId: session.owner.subentry_id, entryId: session.owner.entry_id};
     panel._setSaving(button, true);
     try {
-      outcome = await callBackupTransfer(panel, "import_restore", {session_id: session.session_id, sections, preview_token: serverPreviewToken, ...(restoreProvider && {restore_provider_connection: true}), ...(retentionNotice && {confirm_retention: true}), ...(referenceAcknowledgement && {confirm_references: true})}, session.owner);
+      outcome = await callBackupTransfer(panel, "import_restore", {session_id: session.session_id, sections, preview_token: serverPreviewToken, ...(restoreProvider && {restore_provider_connection: true}), ...(removesHeaders && {confirm_header_removal: true}), ...(retentionNotice && {confirm_retention: true}), ...(referenceAcknowledgement && {confirm_references: true})}, session.owner);
       providerNotice = [
         outcome?.provider_connection_message,
         outcome?.cleanup_pending ? "Cleanup of the private staged backup is still pending on the server." : "",

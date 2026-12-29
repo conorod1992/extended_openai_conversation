@@ -83,9 +83,13 @@ def core_mcp_source(api: llm.API) -> MCPSource | None:
 
 
 def still_bound(
-    api: llm.API, wrapper: llm.Tool, original: llm.Tool, reference: dict[str, str]
+    instance: llm.APIInstance,
+    wrapper: llm.Tool,
+    original: llm.Tool,
+    reference: dict[str, str],
 ) -> bool:
     """Reject an unload, refresh, retarget or replacement during a provider turn."""
+    api = instance.api
     if not any(current is api for current in llm.async_get_apis(api.hass)):
         return False
     source = core_mcp_source(api)
@@ -95,4 +99,5 @@ def still_bound(
         and source.source_id == reference["source_id"]
         and original.name == reference["tool_name"]
         and source.original(wrapper) is original
+        and sum(source.original(tool) is original for tool in instance.tools) == 1
     )

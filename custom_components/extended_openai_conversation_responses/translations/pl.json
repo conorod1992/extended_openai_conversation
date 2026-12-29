@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Nie udało się potwierdzić aktualizacji. Przed kolejną próbą sprawdź wpis i uruchom diagnostykę.",
             "provider_updated": "Home Assistant zaakceptował ustawienia połączenia. Po konfiguracji sprawdź stan wpisu i uruchom diagnostykę każdego asystenta. Nie zweryfikowano dostępu do modelu.",
             "reauth_successful": "Home Assistant zaakceptował klucz. Sprawdź, czy wpis się ładuje, i uruchom diagnostykę, aby potwierdzić dostęp.",
-            "reauth_failed": "Nie znaleziono połączenia z dostawcą. Otwórz ponownie jego ustawienia i spróbuj jeszcze raz."
+            "reauth_failed": "Nie znaleziono połączenia z dostawcą. Otwórz ponownie jego ustawienia i spróbuj jeszcze raz.",
+            "header_masks_key": "Nagłówek zastępuje klucz API. Edytuj go w Konfiguruj → Własne nagłówki HTTP lub usuń przed zmianą klucza."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Sprawdź dostawcę, pełny adres HTTP lub HTTPS i wersję API Azure. Dla zasobów Azure wybierz Azure. Usuń z adresu dane logowania i fragmenty.",
@@ -30,7 +31,9 @@
             "setup_result_failed": "Odebrano wywołanie testowe, ale model zwrócił nieprawidłowy wynik. Sprawdź format lub kontynuuj tylko z tekstem.",
             "setup_timed_out": "Upłynął limit czasu testu. Opłata nadal może zostać naliczona. Zaznacz go ponownie lub kontynuuj bez weryfikacji.",
             "setup_azure_environment": "Punkt końcowy Azure z wersją oznaczoną datą może użyć AZURE_OPENAI_AD_TOKEN zamiast tego klucza. Sprawdź to ustawienie lub użyj punktu v1, jeśli wdrożenie go obsługuje.",
-            "setup_pending": "Test już trwa. Poczekaj na wynik. Nie wysłano drugiego testu."
+            "setup_pending": "Test już trwa. Poczekaj na wynik. Nie wysłano drugiego testu.",
+            "header_destination": "Wyczyść własne nagłówki HTTP. Pomiń te nagłówki podczas sprawdzania i usuń przy zapisie. Wpisz klucz dla celu.",
+            "header_masks_key": "Nagłówek zastępuje klucz API. Edytuj go w Konfiguruj → Własne nagłówki HTTP lub usuń przed zmianą klucza."
         },
         "step": {
             "reconfigure": {
@@ -41,13 +44,15 @@
                     "base_url": "Bazowy URL",
                     "api_version": "Wersja API Azure",
                     "organization": "Organizacja",
-                    "skip_authentication": "Pomiń sprawdzanie listy modeli"
+                    "skip_authentication": "Pomiń sprawdzanie listy modeli",
+                    "clear_custom_headers": "Wyczyść własne nagłówki HTTP"
                 },
                 "data_description": {
                     "base_url": "Podaj pełny punkt końcowy ze ścieżką. Dla bezpośredniego połączenia z OpenAI użyj `{openai_base_url}`. Pomiń nazwy użytkowników, hasła i fragmenty adresu.",
                     "api_version": "Dla starszych punktów końcowych Azure podaj wersję lub ustaw OPENAI_API_VERSION. Dla /openai/v1/ zostaw puste.",
                     "organization": "Pozostaw puste, aby użyć wartości domyślnej SDK. Spowoduje to usunięcie organizacji zapisanej we wpisie.",
-                    "skip_authentication": "Tylko dla bram bez listy modeli. Żądania nadal używają klucza."
+                    "skip_authentication": "Tylko dla bram bez listy modeli. Żądania nadal używają klucza.",
+                    "clear_custom_headers": "Pomiń te nagłówki podczas sprawdzania i usuń przy zapisie. Wpisz klucz dla celu."
                 }
             },
             "reconfigure_confirm": {
@@ -57,11 +62,13 @@
                     "api_key": "Klucz API dla tego adresu",
                     "confirm": "Sprawdź klucz u tego dostawcy i zastosuj połączenie",
                     "confirm_without_probe": "Zastosuj połączenie bez sprawdzania klucza",
-                    "compatible_replies": "Używaj pełnych odpowiedzi"
+                    "compatible_replies": "Używaj pełnych odpowiedzi",
+                    "connection_headers_only": "Użyj tylko nagłówków konta tego połączenia"
                 },
                 "data_description": {
                     "api_key": "Podaj klucz dla powyższego adresu. Poprzedni klucz nie zostanie skopiowany.",
-                    "compatible_replies": "Czekaj na pełną odpowiedź i dołączaj pusty tekst do wywołań narzędzi Chat. Wyłącz, aby zezwolić na przesyłanie strumieniowe w obsługiwanych modelach."
+                    "compatible_replies": "Czekaj na pełną odpowiedź i dołączaj pusty tekst do wywołań narzędzi Chat. Wyłącz, aby zezwolić na przesyłanie strumieniowe w obsługiwanych modelach.",
+                    "connection_headers_only": "Pomija odziedziczone nagłówki organizacji, projektu i własne. Wpisz ustawienia i pozostaw sprawdzanie modeli włączone przed zapisem."
                 }
             },
             "user": {
@@ -346,12 +353,18 @@
                 "menu_options": {
                     "test_agent": "Przetestuj agenta",
                     "manage_memory": "Zarządzaj wspomnieniami",
-                    "manage_knowledge": "Zarządzaj wiedzą"
+                    "manage_knowledge": "Zarządzaj wiedzą",
+                    "repeat_protection": "Ochrona przed powtórzeniami",
+                    "review_repeat": "Sprawdź powtórzoną akcję",
+                    "custom_headers": "Własne nagłówki HTTP"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Wykonaj testy lokalne i wyślij najwyżej jedno krótkie żądanie do modelu. Dostawca może naliczyć opłatę.",
                     "manage_memory": "Otwórz panel zarządzania pamięcią bieżącego użytkownika.",
-                    "manage_knowledge": "Otwórz panel biblioteki wiedzy danego agenta."
+                    "manage_knowledge": "Otwórz panel biblioteki wiedzy danego agenta.",
+                    "repeat_protection": "Każda chroniona akcja wymaga zalogowanego użytkownika już przy pierwszej próbie. Głośniki bez użytkownika nie mogą jej wykonać. Wstrzymuje powtórzenie natywnej akcji przez 60 sekund dla tego samego użytkownika, asystenta i celów. Sprawdź wynik. Zapis przeładuje połączenie.",
+                    "review_repeat": "Sprawdź asystenta, akcję, cele, ID użytkownika i sekundy pozostałe przy otwarciu. Zgoda pozwala na jedną próbę bez uruchamiania akcji.",
+                    "custom_headers": "Zaawansowane · Prywatne nagłówki dla wszystkich asystentów i zadań AI tego połączenia. HTTP nie szyfruje danych."
                 }
             },
             "test_agent": {
@@ -376,7 +389,112 @@
                 "data": {
                     "panel_path": "Ścieżka do panelu pamięci"
                 }
+            },
+            "repeat_protection": {
+                "title": "Ochrona przed powtórzeniami",
+                "description": "Każda chroniona akcja wymaga zalogowanego użytkownika już przy pierwszej próbie. Głośniki bez użytkownika nie mogą jej wykonać. Wstrzymuje powtórzenie natywnej akcji przez 60 sekund dla tego samego użytkownika, asystenta i celów. Sprawdź wynik. Zapis przeładuje połączenie.",
+                "data": {
+                    "lock_unlock": "Odblokuj zamek",
+                    "cover_open_cover": "Otwórz drzwi, bramę lub roletę",
+                    "script_turn_on": "Uruchom skrypt"
+                }
+            },
+            "review_repeat": {
+                "title": "Sprawdź powtórzoną akcję",
+                "description": "Sprawdź asystenta, akcję, cele, ID użytkownika i sekundy pozostałe przy otwarciu. Zgoda pozwala na jedną próbę bez uruchamiania akcji.",
+                "data": {
+                    "operation": "Wstrzymana akcja",
+                    "approve": "Zezwól na jedną próbę przed upływem czasu"
+                }
+            },
+            "custom_headers": {
+                "title": "Własne nagłówki HTTP",
+                "description": "Zaawansowane · Prywatne nagłówki dla wszystkich asystentów i zadań AI tego połączenia. HTTP nie szyfruje danych.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**",
+                "menu_options": {
+                    "header_add": "Dodaj nagłówek",
+                    "header_replace": "Zastąp wartość",
+                    "header_remove": "Usuń ze szkicu",
+                    "header_test": "Sprawdź połączenie",
+                    "header_save": "Zapisz zmiany",
+                    "header_discard": "Zamknij bez zapisu"
+                }
+            },
+            "header_value": {
+                "title": "Dodaj nagłówek / Zastąp wartość",
+                "description": "Dla {origin} · Zastępuje **{name}**. Wpisz stałą wartość. Możesz ją ujawnić tylko podczas wpisywania. Zamknięcie usuwa szkic. Wyczyść pola i zatwierdź, aby wrócić do szkicu.",
+                "data": {
+                    "name": "Nazwa nagłówka",
+                    "value": "Wartość prywatna"
+                }
+            },
+            "header_replace": {
+                "title": "Zastąp wartość",
+                "data": {
+                    "name": "Nazwa nagłówka"
+                }
+            },
+            "header_remove": {
+                "title": "Usuń ze szkicu",
+                "data": {
+                    "name": "Nazwa nagłówka"
+                }
+            },
+            "header_override": {
+                "title": "Zezwól na zastąpienie",
+                "description": "**{name}** może zmienić konto lub zastąpić klucz API dla {origin}. Pozostaw wyłączone, aby anulować.",
+                "data": {
+                    "approve": "Zezwól na zastąpienie"
+                }
+            },
+            "header_test": {
+                "title": "Sprawdź połączenie",
+                "description": "Pobierz listę mimo wyłączonej weryfikacji. Nie zapisuje zmian ani nie sprawdza poszczególnych modeli.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**",
+                "data": {
+                    "confirm": "Sprawdź połączenie"
+                }
+            },
+            "header_save": {
+                "title": "Zapisz zmiany",
+                "description": "Przeładuj połączenie z tymi nagłówkami. Test opcjonalny. HA zapisuje wartości razem z kluczem API. EOAI pomija to połączenie w eksportach prywatnych.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**",
+                "data": {
+                    "confirm": "Zapisz zmiany"
+                }
+            },
+            "header_discard": {
+                "title": "Zamknij bez zapisu",
+                "description": "Odrzucić szkic? Pozostaw wyłączone, aby kontynuować edycję.",
+                "data": {
+                    "confirm": "Kontynuuj"
+                }
+            },
+            "header_reset": {
+                "title": "Własne nagłówki HTTP",
+                "description": "Błędne nagłówki lub zmieniony cel. Zacząć od zera? Zapis zastąpi stare nagłówki.",
+                "data": {
+                    "confirm": "Kontynuuj"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Zatwierdzono. Powtórz przed upływem czasu.",
+            "repeat_not_approved": "Brak zgody lub minął czas. Sprawdź wynik.",
+            "no_repeats": "Brak oczekujących powtórzeń.",
+            "options_changed": "Ustawienia zmienione. Otwórz ponownie i sprawdź.",
+            "header_admin": "Wymagane aktywne konto administratora.",
+            "header_changed": "Zmiana dostępu lub ustawień. Otwórz ponownie konfigurację.",
+            "header_address": "Sprawdź adres podczas ponownej konfiguracji. Wyczyść własne nagłówki HTTP.",
+            "header_saved": "Nagłówki zapisane. Sprawdź połączenie po przeładowaniu.",
+            "header_uncertain": "Zapis niepewny. Otwórz ponownie konfigurację.",
+            "header_closed": "Zamknięto bez zapisu.",
+            "header_discarded": "Zamknięto bez zapisu."
+        },
+        "error": {
+            "header_duplicate": "Nazwa zajęta. Zastąp wartość.",
+            "header_reserved": "Nagłówek obsługiwany przez klienta HTTP. Wybierz inny.",
+            "header_name": "Nazwa nagłówka HTTP bez spacji, do 128 znaków.",
+            "header_value": "1–8192 drukowalnych znaków ASCII bez spacji na końcach.",
+            "header_limit": "Maksymalnie 32 nagłówki i łącznie 16 KiB.",
+            "header_probe": "Lista niedostępna. Sprawdź cel i dane dostępu lub pozostaw wyłączone, aby wrócić."
         }
     },
     "selector": {
@@ -707,7 +825,7 @@
         },
         "change_config": {
             "name": "Zmień konfigurację",
-            "description": "Aktualizuje wspólne połączenie z dostawcą. Jeśli pominiesz klucz, nowy punkt końcowy może otrzymać zapisany klucz. Użyj ponownej konfiguracji, aby najpierw sprawdzić adres docelowy.",
+            "description": "Nowy adres? Podaj inny klucz lub potwierdź dokładny adres, nawet gdy pomijasz sprawdzanie modeli.",
             "fields": {
                 "config_entry": {
                     "name": "Wpis konfiguracji",
@@ -736,6 +854,10 @@
                 "api_provider": {
                     "name": "Dostawca API",
                     "description": "Dostawca API (OpenAI lub Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Użyj zapisanego klucza dla",
+                    "description": "Wprowadź tylko zaufany adres z protokołem i ewentualnym portem. Pozostaw puste dla nowego klucza."
                 }
             }
         },
@@ -798,6 +920,18 @@
         "retired_model": {
             "title": "Wycofane modele asystenta Extended OpenAI",
             "description": "OpenAI odrzuciło **{model}** dla **{assistant}** po planowanej dacie wyłączenia (**{shutdown_at}**). Dla asystenta rozmowy sprawdź Assistant → Model & provider oraz nadpisania modelu w Request Rules. Dla agenta zadań AI wybierz jego ponowną konfigurację w Home Assistant."
+        },
+        "shared_assistant": {
+            "title": "Wybierz konkretnego asystenta",
+            "description": "Połączenie {connection} ma wielu asystentów. Sprawdź {items} i szablony. Wybierz encję rozmowy zamiast wspólnego ID. Osobno sprawdź pierwszeństwo lokalnej obsługi poleceń i przeładuj integrację."
+        },
+        "reselect_mcp": {
+            "title": "Sprawdź narzędzia serwera",
+            "description": "Tożsamość serwera dla {connection} zmieniła się lub jest niedostępna. Sprawdź {items} i serwer. Usuń i ponownie wybierz odpowiednie narzędzia funkcji."
+        },
+        "header_auth": {
+            "title": "Odrzucono uwierzytelnienie",
+            "description": "Nagłówek zastępuje klucz API dla {connection}. Sprawdź adres i zmień lub usuń nagłówek w Konfiguruj → Niestandardowe nagłówki HTTP. Przetestuj i zapisz."
         }
     }
 }

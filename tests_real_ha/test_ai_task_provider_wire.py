@@ -1241,7 +1241,7 @@ async def test_nested_task_owns_its_provider_deadline(hass, monkeypatch, mode, l
     expected = options.get("provider_timeout", 600)
     clock = asyncio.get_running_loop().time
     for origin in ("assist_satellite.room", None):
-        with bind_request_satellite(origin):
+        with bind_request_satellite(hass, origin):
             started = clock()
             result = await ai_task.async_generate_data(
                 hass,

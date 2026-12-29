@@ -213,3 +213,16 @@ async def test_public_conversation_owns_authority_from_genuinely_unbound_task(
         with pytest.raises(HomeAssistantError):
             await task
     assert writes == (["light off"] if allowed else [])
+
+
+def test_unknown_account_status_denies_and_explains(caplog):
+    from types import SimpleNamespace
+    from custom_components.extended_openai_conversation_responses import ha_permissions as hp
+
+    hp._warn_status.cache_clear()
+    for user in (SimpleNamespace(), SimpleNamespace(is_active=None), SimpleNamespace(is_active=1), SimpleNamespace(is_active="yes")):
+        assert not hp.verified_active(user)
+        with pytest.raises(hp.ActionAuthorizationError):
+            hp.require_user_control_permission(user, {"light.room"})
+    assert caplog.text.count("boolean account status") == 1
+    assert hp.verified_active(SimpleNamespace(is_active=True))

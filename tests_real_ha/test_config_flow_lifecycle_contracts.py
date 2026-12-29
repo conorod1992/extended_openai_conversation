@@ -356,6 +356,7 @@ async def test_reconfigure_reviews_before_probing_and_preserves_identity(hass):
         organization=None,
         api_version=None,
         skip_authentication=False,
+        connection_headers_only=True,
     )
     assert hass.config_entries.async_entries(DOMAIN) == [entry]
     assert dict(entry.data) == {
@@ -365,6 +366,7 @@ async def test_reconfigure_reviews_before_probing_and_preserves_identity(hass):
         CONF_BASE_URL: url,
         CONF_API_KEY: "replacement-key",
         CONF_SKIP_AUTHENTICATION: False,
+        "connection_headers_only": True,
     }
     assert entry.options == {"custom": True}
     assert entry.subentries == children
@@ -869,3 +871,26 @@ async def test_reconfigure_requires_current_dependants_at_commit(hass, concurren
         assert result["reason"] == "provider_changed"
         assert entry.data == original
         schedule.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_opt_in_isolation_probes_and_saves_only_after_consent(hass):
+    entry = _shared_connection(hass)
+    with (
+        patch(f"{CONFIG_FLOW_MODULE}.get_authenticated_client", AsyncMock()) as probe,
+        patch.object(hass.config_entries, "async_schedule_reload"),
+    ):
+        review = await _review(hass, entry, base_url="https://old.example/v1")
+        probe.assert_not_awaited()
+        retained = await _confirm(hass, review, confirm=True)
+        assert retained["reason"] == "provider_updated"
+        assert "connection_headers_only" not in probe.await_args.kwargs
+        assert "connection_headers_only" not in entry.data
+
+        probe.reset_mock()
+        review = await _review(hass, entry, base_url="https://old.example/v1")
+        probe.assert_not_awaited()
+        result = await _confirm(hass, review, confirm=True, connection_headers_only=True)
+        assert result["reason"] == "provider_updated"
+        assert probe.await_args.kwargs["connection_headers_only"] is True
+        assert entry.data["connection_headers_only"] is True

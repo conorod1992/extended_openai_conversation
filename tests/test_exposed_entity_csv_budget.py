@@ -11,6 +11,8 @@ import pytest
 from custom_components.extended_openai_conversation_responses import exposed_attributes
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_EXPOSED_ENTITIES_ENABLED,
+    CONF_EXPOSED_ENTITIES_TEMPLATE,
+    DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE,
 )
 from custom_components.extended_openai_conversation_responses.exposed_attributes import (
     CONF_EXPOSED_ENTITY_ATTRIBUTES,
@@ -210,6 +212,59 @@ def test_default_device_table_drops_only_aliases_matching_original_name(
         )
         == "[Bedroom/ Bedroom /bedroom/ Lamp ]"
     )
+
+
+@pytest.mark.parametrize("with_attributes", [False, True])
+def test_saved_legacy_device_template_uses_csv_in_effective_prompt(
+    hass, monkeypatch, with_attributes
+):
+    from custom_components.extended_openai_conversation_responses.prompt import (
+        render_effective_prompt,
+    )
+
+    monkeypatch.setattr(exposed_attributes, "resolve_area_id", lambda *_: "study")
+    sensor = {
+        "entity_id": "sensor.air",
+        "name": 'Conservatory, "Wall"',
+        "state": "Air,quality",
+        "aliases": ["Terrace, west"],
+    }
+    if with_attributes:
+        sensor["attributes"] = {"reading": "fresh, dry"}
+
+    def render(template):
+        prompt = render_effective_prompt(
+            hass,
+            {
+                "prompt": "Hello",
+                CONF_EXPOSED_ENTITIES_ENABLED: True,
+                CONF_EXPOSED_ENTITIES_TEMPLATE: template,
+            },
+            exposed_entities=[sensor],
+            current_device_id=None,
+            user_input=None,
+            skills=[],
+        )
+        return next(
+            s.text for s in prompt.sections if s.key == "exposed_entities_context"
+        )
+
+    for template in (
+        DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE,
+        DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE.strip(),
+    ):
+        header, row = list(csv.reader(render(template).splitlines()[2:4]))
+        assert header == ["entity_id", "name", "state", "area_id", "aliases"] + (
+            ["attributes"] if with_attributes else []
+        )
+        assert row == [
+            "sensor.air",
+            sensor["name"],
+            sensor["state"],
+            "study",
+            "Terrace, west",
+        ] + (['{"reading":"fresh, dry"}'] if with_attributes else [])
+    assert render("Custom: {{ exposed_entities[0].state }}") == "Custom: Air,quality"
 
 
 def test_legacy_default_quotes_fields_and_passes_raw_json_to_writer(

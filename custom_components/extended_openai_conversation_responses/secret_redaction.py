@@ -311,6 +311,10 @@ def _has_basic_credential(value: str) -> bool:
     return False
 
 
+class MaskedHeaderValue(str):
+    """Complete simple header value that can be masked inside ordinary prose."""
+
+
 def redact_debug_text(
     value: str, credentials: tuple[str, ...], *, partial: bool = False
 ) -> str:
@@ -319,10 +323,25 @@ def redact_debug_text(
     Opaque authorization or credential assignments can contain arbitrary syntax.
     Redact the whole string when the value cannot be separated with confidence.
     """
-    if ("sk-" in value and _LIKELY_SECRET.search(value)) or any(
-        secret in value for secret in credentials
-    ):
+    if "sk-" in value and _LIKELY_SECRET.search(value):
         return DEBUG_REDACTED_CREDENTIAL
+    mask = None
+    for secret in credentials:
+        if secret not in value:
+            continue
+        # Keep whole-field suppression for keys, opaque tokens, overlapping
+        # matches, encoded data and credentials that may extend past a cutoff.
+        if (
+            not isinstance(secret, MaskedHeaderValue)
+            or mask is not None
+            or partial
+            or value == secret
+            or "://" in value
+            or "bearer " in value.lower()
+            or "basic " in value.lower()
+        ):
+            return DEBUG_REDACTED_CREDENTIAL
+        mask = secret
     lower = value.lower()
     if (
         ("bearer" in lower and _DEBUG_AUTH_VALUE.search(value))
@@ -334,6 +353,8 @@ def redact_debug_text(
         or ("basic" in lower and _has_basic_credential(value))
     ):
         return DEBUG_REDACTED_CREDENTIAL
+    if mask is not None:
+        return value.replace(mask, "•" * len(mask))
     if "http://" not in lower and "https://" not in lower:
         return value
 

@@ -68,6 +68,54 @@ function:
 
 Keep the existing schema and tool name when editing, importing, or restoring one of these tools. A pending action runs only if its current tool definition still matches the one used to schedule it. Check [Scheduled Actions](../features/delayed-function-tools.md#review-and-cancel-pending-actions) after changing a tool and reschedule affected actions if needed.
 
+## Read prices or recipes without an entity target
+
+Only enable these tools on an agent you trust with the selected account.
+The tool schema includes the integration entry ID, and the provider can
+receive the lookup results. Use a separate Function Tool for each service
+and connection. The standard Execute services preset does not grant this access.
+
+Choose one of these Home Assistant actions and pin the domain, service and
+entry ID with single-value `enum` lists. Replace the example ID with the
+ID of your Mealie configuration entry.
+
+```yaml
+spec:
+  name: find_recipes
+  description: Search my Mealie recipes by name.
+  strict: false
+  parameters:
+    type: object
+    required: [domain, service, service_data]
+    properties:
+      domain: {type: string, enum: [mealie]}
+      service: {type: string, enum: [get_recipes]}
+      service_data:
+        type: object
+        additionalProperties: false
+        required: [config_entry_id]
+        properties:
+          config_entry_id: {type: string, enum: ["REPLACE_WITH_ENTRY_ID"]}
+          search_terms: {type: string}
+          result_limit: {type: integer, minimum: 1, maximum: 100}
+function:
+  type: native
+  name: execute_service_single
+```
+
+| Home Assistant action | Pinned field in `service_data` | Other fields |
+|---|---|---|
+| `mealie.get_recipes` | `config_entry_id` | Optional `search_terms` (up to 256 characters) and `result_limit` (1–100) |
+| `mealie.get_recipe` | `config_entry_id` | Required `recipe_id` (letters, digits, underscores and hyphens, up to 128 characters) |
+| `nordpool.get_prices_for_date` | `config_entry` | Required `date` and optional `areas` and `currency` |
+| `nordpool.get_price_indices_for_date` | `config_entry` | The same price fields plus optional `resolution` |
+
+The conversation must have an active Home Assistant administrator as its
+caller and Guest Mode must be off. A voice request without a user ID cannot
+use these tools. Each lookup must run immediately on its own. For
+`execute_service`, put the same restrictions on the list item schema and
+send exactly one item. Scheduled actions and generic targetless calls are blocked.
+
 ## History and statistics
 
 `get_history` requires `entity_ids` and accepts optional `start_time`, `end_time`, `include_start_time_state`, `significant_changes_only`, `minimal_response`, and `no_attributes`. Defaults and maximum entity counts are defined by the active preset/runtime. Only request data needed for the answer.
@@ -131,7 +179,29 @@ Explicit windows are limited to 31 elapsed days. A query reads up to 4,096 in-wi
 
 `add_automation` can create real Home Assistant automations, but **requires an active, authenticated Home Assistant administrator** as the request's user. A userless request (including a typical satellite request without a linked HA user), an unauthenticated request or a non-administrator cannot use this function, even when the tool is configured. Restrict access to a trusted agent, use a complete valid configuration, and review what was registered. Do not grant this capability casually.
 
-Home Assistant resolves `!secret` values from the configured `automations.yaml` location. The written YAML and automation-registration event retain the references.
+In the built-in Function Tool picker, choose how to handle automation YAML.
+An existing tool keeps its current mode. To change it, edit the tool YAML,
+set `automation_mode` under `function` and review the description before saving.
+
+- **Propose an automation for review** (`propose`) validates the YAML and returns
+  the proposal as a tool result. It does not write or reload automations. Use
+  this when another editor manages the file. Check triggers, conditions and
+  actions before applying the proposal yourself. Tool results may reach the
+  provider. Keep secrets out of the request.
+- **Create an automation in eoai_automations.yaml** (`managed`) uses a dedicated
+  file. Back up your configuration. Create a regular file named
+  `eoai_automations.yaml` containing `[]` beside `configuration.yaml`. Add
+  `automation eoai: !include eoai_automations.yaml` as a separate top-level
+  entry in `configuration.yaml`. Keep your existing automation include.
+  Check the configuration and restart Home Assistant. Reserve this file for
+  EOAI. It rejects symlinks and files with multiple hard links. If EOAI
+  detects a replacement during reload, even one with identical contents,
+  it keeps the recovery file and stops before confirming success or rolling
+  back the change. No existing automations are moved.
+- **Create an automation in shared automations.yaml** (`shared`, also used
+  when the field is omitted) retains the original write behaviour.
+
+Home Assistant resolves `!secret` references for validation. Written YAML and the automation-registration event retain the references.
 
 **Before enabling Add automation**, make sure one editor can own the file while the assistant saves and Home Assistant reloads. Avoid simultaneous edits in Home Assistant, scripts and file editors. EOAI serializes its own writes, checks for intervening edits and refuses to replace a file another writer just created. Its lock does not cover an independent program that renames a file over the same path. A replacement at the final instant can still be lost.
 

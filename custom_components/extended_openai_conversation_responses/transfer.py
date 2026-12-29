@@ -73,6 +73,7 @@ from .restore_references import (
 )
 from .scope import (
     normalized_voice_user_id,
+    recipient_labels,
     valid_voice_identifier,
     valid_voice_user_id,
     voice_mapping_user_id,
@@ -190,6 +191,9 @@ class PreparedTransfer:
     security: dict[str, Any] | None = None
     private: bool = False
     provider_connection: dict[str, Any] | None = None
+    excluded_header_connection: bool = False
+    # Keep explicit assignments distinct from same-home retained owners.
+    reassigned_user_ids: frozenset[str] = frozenset()
 
     def summary(self) -> dict[str, Any]:
         """Return a bounded, frontend-friendly description of available content."""
@@ -231,6 +235,7 @@ class PreparedTransfer:
             "security": self.security,
             "private_backup": self.private,
             "provider_connection_available": bool(self.provider_connection),
+            "excluded_header_connection": self.excluded_header_connection,
         }
 
 
@@ -445,16 +450,32 @@ async def async_user_scope_mapping_plan(
                 personal_owner_counts.get(destination_id, 0) + 1
             )
     merged_destinations = sum(count > 1 for count in personal_owner_counts.values())
+    labels = recipient_labels(
+        {
+            user_id: name
+            for user_id, name in destinations.items()
+            if user_id not in ineligible_destinations
+        }
+    )
+    # Repeat the exact preview assignment at confirmation, including the ID
+    # even when the displayed name was unique at preview time.
+    assignments = [
+        f"Source user {source} → {destinations[resolved[source]]} "
+        f"(HA user ID {resolved[source]})."
+        for source in required
+        if source in resolved
+    ]
     return {
         "required_source_user_ids": required,
         "missing_source_user_ids": missing,
         "destination_users": [
-            {"user_id": user_id, "name": name}
+            {"user_id": user_id, "name": labels[user_id]}
             for user_id, name in sorted(
                 destinations.items(), key=lambda item: (item[1].casefold(), item[0])
             )
             if user_id not in ineligible_destinations
         ],
+        **({"assignment_summary": " ".join(assignments)} if assignments else {}),
         "resolved": {source_id: resolved[source_id] for source_id in sorted(resolved)},
         **(
             {"shortcut_source_user_ids": sorted(shortcut_sources)}
@@ -565,6 +586,9 @@ def apply_user_scope_mappings(
             mapped.raw_configuration, mapping
         )
 
+    mapped.reassigned_user_ids = frozenset(
+        destination for source, destination in mapping.items() if source != destination
+    )
     return _map_transfer_data_owners(mapped, selected_set, mapping)
 
 
@@ -1082,6 +1106,7 @@ def _validate_transfer_document(
         integration_version=integration_version,
         security=value.get("security"),
         private=private,
+        excluded_header_connection=getattr(value, "excluded_header_connection", False),
         provider_connection=deepcopy(value.get("provider_connection"))
         if private
         else None,
@@ -1239,6 +1264,9 @@ def _inspect_full_backup(
     }
     prepared = _validate_transfer_document(
         portable, target_agent_id, selected, validated_categories=validated_categories
+    )
+    prepared.excluded_header_connection = getattr(
+        value, "excluded_header_connection", False
     )
     prepared.source_kind, prepared.mode = "full_backup", "full"
     return prepared
@@ -1978,6 +2006,7 @@ async def async_materialize_restore(
         raise backup.BackupError(
             "Cannot safely restore unavailable secrets: " + ", ".join(missing[:50])
         )
+    target.reassigned_user_ids = prepared.reassigned_user_ids
     target.retains_configuration = SECTION_CONFIGURATION not in selected
     if not target.retains_configuration:
         validate_voice_device_assignment_changes(hass, current.config, target.config)
@@ -2279,6 +2308,9 @@ async def async_restore_transfer(
             **restore_options,
         )
         if provider_connection is not None:
+            from .provider_errors import forget_superseded_rejection
+
+            forget_superseded_rejection(hass, entry)
             result["provider_connection_restored"] = True
         return {**result, "transfer": preview}
 

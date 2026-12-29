@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Nem sikerült megerősíteni a frissítést. Újrapróbálkozás előtt ellenőrizze a bejegyzést, és futtassa a diagnosztikát.",
             "provider_updated": "A Home Assistant elfogadta a kapcsolat beállításait. A beállítás után ellenőrizze a bejegyzés állapotát, és futtassa a diagnosztikát minden asszisztensnél. A modell elérése még nincs ellenőrizve.",
             "reauth_successful": "A Home Assistant elfogadta a kulcsot. Ellenőrizze, hogy betöltődik-e a bejegyzés, és futtassa a diagnosztikát a hozzáférés ellenőrzéséhez.",
-            "reauth_failed": "A szolgáltatói kapcsolat nem található. Nyissa meg újra a beállításait, majd próbálja újra."
+            "reauth_failed": "A szolgáltatói kapcsolat nem található. Nyissa meg újra a beállításait, majd próbálja újra.",
+            "header_masks_key": "Egy fejléc helyettesíti az API-kulcsot. Szerkessze a Beállítások → Egyéni HTTP-fejlécek alatt vagy törölje a kulcscsere előtt."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Ellenőrizze a szolgáltatót, a teljes HTTP- vagy HTTPS-címet és az Azure API verzióját. Azure-erőforrásokhoz válassza az Azure-t. Törölje az URL-ből a hitelesítési adatokat és a töredékazonosítót.",
@@ -30,7 +31,9 @@
             "setup_result_failed": "A próbahívás megérkezett, de a modell hibás eredményt adott. Ellenőrizze a formátumot, vagy folytassa csak szöveggel.",
             "setup_timed_out": "A teszt túllépte az időkorlátot, de díjat számíthatnak fel érte. Jelölje be újra, vagy folytassa ellenőrzés nélkül.",
             "setup_azure_environment": "A dátummal verziózott Azure-végpont a kulcs helyett az AZURE_OPENAI_AD_TOKEN értékét használhatja. Ellenőrizze ezt a beállítást, vagy használja a v1 végpontot, ha a telepítés támogatja.",
-            "setup_pending": "Már folyik egy ellenőrzés. Várja meg az eredményt. Nem indult újabb ellenőrzés."
+            "setup_pending": "Már folyik egy ellenőrzés. Várja meg az eredményt. Nem indult újabb ellenőrzés.",
+            "header_destination": "Egyéni HTTP-fejlécek törlése. Kihagyás ellenőrzéskor, törlés mentéskor. Adjon meg kulcsot a célhoz.",
+            "header_masks_key": "Egy fejléc helyettesíti az API-kulcsot. Szerkessze a Beállítások → Egyéni HTTP-fejlécek alatt vagy törölje a kulcscsere előtt."
         },
         "step": {
             "reconfigure": {
@@ -41,13 +44,15 @@
                     "base_url": "Alap-URL",
                     "api_version": "Az Azure API verziója",
                     "organization": "Szervezet",
-                    "skip_authentication": "A modelllista ellenőrzésének kihagyása"
+                    "skip_authentication": "A modelllista ellenőrzésének kihagyása",
+                    "clear_custom_headers": "Egyéni HTTP-fejlécek törlése"
                 },
                 "data_description": {
                     "base_url": "Adja meg a teljes végpontot az útvonallal együtt. Közvetlen OpenAI-kapcsolathoz használja ezt: `{openai_base_url}`. Hagyja ki a felhasználónevet, a jelszót és a töredékazonosítót.",
                     "api_version": "Régi Azure-végpontoknál adjon meg verziót, vagy állítsa be az OPENAI_API_VERSION értékét. Az /openai/v1/ esetén hagyja üresen.",
                     "organization": "Hagyja üresen az SDK alapértékéhez. Ezzel törli a bejegyzésben mentett szervezetet.",
-                    "skip_authentication": "Csak a modellek listázására nem képes átjárókhoz. A kérések továbbra is használják a kulcsot."
+                    "skip_authentication": "Csak a modellek listázására nem képes átjárókhoz. A kérések továbbra is használják a kulcsot.",
+                    "clear_custom_headers": "Kihagyás ellenőrzéskor, törlés mentéskor. Adjon meg kulcsot a célhoz."
                 }
             },
             "reconfigure_confirm": {
@@ -57,11 +62,13 @@
                     "api_key": "API-kulcs ehhez a célhoz",
                     "confirm": "Kulcs ellenőrzése ennél a szolgáltatónál és a kapcsolat alkalmazása",
                     "confirm_without_probe": "Kapcsolat alkalmazása a kulcs ellenőrzése nélkül",
-                    "compatible_replies": "Teljes válaszok használata"
+                    "compatible_replies": "Teljes válaszok használata",
+                    "connection_headers_only": "Csak a kapcsolat saját fiókfejlécei"
                 },
                 "data_description": {
                     "api_key": "Adja meg a fenti cél kulcsát. A korábbi kulcs nem lesz átmásolva.",
-                    "compatible_replies": "Megvárja a teljes választ, és üres szöveget mellékel a Chat eszközhívásaihoz. Kapcsolja ki a folyamatos átvitel engedélyezéséhez a támogatott modelleken."
+                    "compatible_replies": "Megvárja a teljes választ, és üres szöveget mellékel a Chat eszközhívásaihoz. Kapcsolja ki a folyamatos átvitel engedélyezéséhez a támogatott modelleken.",
+                    "connection_headers_only": "Figyelmen kívül hagyja az örökölt szervezeti, projekt- és egyéni fejléceket. Adja meg a kívánt beállításokat, és mentés előtt hagyja bekapcsolva a modellellenőrzést."
                 }
             },
             "user": {
@@ -346,12 +353,18 @@
                 "menu_options": {
                     "test_agent": "Ügynök tesztelése",
                     "manage_memory": "Emlékek kezelése",
-                    "manage_knowledge": "Tudástár kezelése"
+                    "manage_knowledge": "Tudástár kezelése",
+                    "repeat_protection": "Ismétlésvédelem",
+                    "review_repeat": "Ismételt művelet ellenőrzése",
+                    "custom_headers": "Egyéni HTTP-fejlécek"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Helyi ellenőrzéseket végez, és legfeljebb egy rövid kérést küld a modellnek. A szolgáltató ezért díjat számíthat fel.",
                     "manage_memory": "Aktuális felhasználó emlékeinek kezelése.",
-                    "manage_knowledge": "Ügynökönkénti tudástár kezelése."
+                    "manage_knowledge": "Ügynökönkénti tudástár kezelése.",
+                    "repeat_protection": "Minden védett művelethez már első alkalommal bejelentkezett felhasználó kell. Felhasználó nélküli hangszóró nem hajthatja végre. Azonos felhasználó, asszisztens és célok esetén 60 másodpercig visszatartja az ismételt natív műveletet. Ellenőrizze az eredményt. Mentéskor újratöltődik a kapcsolat.",
+                    "review_repeat": "Ellenőrizze az asszisztenst, a műveletet, a célokat, a felhasználóazonosítót és a megnyitáskor hátralévő másodperceket. A jóváhagyás egy próbát engedélyez végrehajtás nélkül.",
+                    "custom_headers": "Haladó · Privát fejlécek a kapcsolat összes asszisztenséhez és MI-feladatához. A HTTP titkosítatlan."
                 }
             },
             "test_agent": {
@@ -376,7 +389,112 @@
                 "data": {
                     "panel_path": "Memóriapanel elérési útja"
                 }
+            },
+            "repeat_protection": {
+                "title": "Ismétlésvédelem",
+                "description": "Minden védett művelethez már első alkalommal bejelentkezett felhasználó kell. Felhasználó nélküli hangszóró nem hajthatja végre. Azonos felhasználó, asszisztens és célok esetén 60 másodpercig visszatartja az ismételt natív műveletet. Ellenőrizze az eredményt. Mentéskor újratöltődik a kapcsolat.",
+                "data": {
+                    "lock_unlock": "Zár nyitása",
+                    "cover_open_cover": "Ajtó, kapu vagy redőny nyitása",
+                    "script_turn_on": "Parancsfájl indítása"
+                }
+            },
+            "review_repeat": {
+                "title": "Ismételt művelet ellenőrzése",
+                "description": "Ellenőrizze az asszisztenst, a műveletet, a célokat, a felhasználóazonosítót és a megnyitáskor hátralévő másodperceket. A jóváhagyás egy próbát engedélyez végrehajtás nélkül.",
+                "data": {
+                    "operation": "Visszatartott művelet",
+                    "approve": "Egy próba engedélyezése lejárat előtt"
+                }
+            },
+            "custom_headers": {
+                "title": "Egyéni HTTP-fejlécek",
+                "description": "Haladó · Privát fejlécek a kapcsolat összes asszisztenséhez és MI-feladatához. A HTTP titkosítatlan.\n\nCél **{origin}** · Fejlécek **{names}** · Fiókfelülírások **{auth}** · Nem mentett módosítások **{count}** · Modelllista lekérve **{test}**",
+                "menu_options": {
+                    "header_add": "Fejléc hozzáadása",
+                    "header_replace": "Érték cseréje",
+                    "header_remove": "Eltávolítás a piszkozatból",
+                    "header_test": "Kapcsolat tesztelése",
+                    "header_save": "Módosítások mentése",
+                    "header_discard": "Bezárás mentés nélkül"
+                }
+            },
+            "header_value": {
+                "title": "Fejléc hozzáadása / Érték cseréje",
+                "description": "Cél {origin} · Csere **{name}**. Adjon meg állandó értéket. Csak bevitel közben jeleníthető meg. Bezáráskor a piszkozat törlődik. A piszkozathoz ürítse ki és küldje el az űrlapot.",
+                "data": {
+                    "name": "Fejléc neve",
+                    "value": "Privát érték"
+                }
+            },
+            "header_replace": {
+                "title": "Érték cseréje",
+                "data": {
+                    "name": "Fejléc neve"
+                }
+            },
+            "header_remove": {
+                "title": "Eltávolítás a piszkozatból",
+                "data": {
+                    "name": "Fejléc neve"
+                }
+            },
+            "header_override": {
+                "title": "Felülírás engedélyezése",
+                "description": "A(z) **{name}** módosíthatja a fiókot vagy felülírhatja az API-kulcsot itt: {origin}. Megszakításhoz hagyja kikapcsolva.",
+                "data": {
+                    "approve": "Felülírás engedélyezése"
+                }
+            },
+            "header_test": {
+                "title": "Kapcsolat tesztelése",
+                "description": "Modelllista lekérése kikapcsolt ellenőrzés esetén is. Nem ment és nem ellenőrzi az egyes modelleket.\n\nCél **{origin}** · Fejlécek **{names}** · Fiókfelülírások **{auth}** · Nem mentett módosítások **{count}** · Modelllista lekérve **{test}**",
+                "data": {
+                    "confirm": "Kapcsolat tesztelése"
+                }
+            },
+            "header_save": {
+                "title": "Módosítások mentése",
+                "description": "Kapcsolat újratöltése ezekkel a fejlécekkel. A teszt választható. A HA az API-kulccsal tárolja az értékeket. Az EOAI kihagyja a kapcsolatot a privát exportból.\n\nCél **{origin}** · Fejlécek **{names}** · Fiókfelülírások **{auth}** · Nem mentett módosítások **{count}** · Modelllista lekérve **{test}**",
+                "data": {
+                    "confirm": "Módosítások mentése"
+                }
+            },
+            "header_discard": {
+                "title": "Bezárás mentés nélkül",
+                "description": "Eldobja a piszkozatot? Szerkesztéshez hagyja kikapcsolva.",
+                "data": {
+                    "confirm": "Folytatás"
+                }
+            },
+            "header_reset": {
+                "title": "Egyéni HTTP-fejlécek",
+                "description": "Érvénytelen fejlécek vagy új cél. Üres piszkozatot kezd? A mentés lecseréli a régi fejléceket.",
+                "data": {
+                    "confirm": "Folytatás"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Jóváhagyva. Ismételje meg lejárat előtt.",
+            "repeat_not_approved": "Elutasítva vagy lejárt. Ellenőrizze az eredményt.",
+            "no_repeats": "Nincs függő ismétlés.",
+            "options_changed": "A beállítások módosultak. Nyissa meg újra.",
+            "header_admin": "Aktív rendszergazda szükséges.",
+            "header_changed": "A hozzáférés vagy a beállítások módosultak. Nyissa meg újra a beállításokat.",
+            "header_address": "Ellenőrizze a címet az újrakonfiguráláskor. Egyéni HTTP-fejlécek törlése.",
+            "header_saved": "Fejlécek mentve. Újratöltés után ellenőrizze a kapcsolatot.",
+            "header_uncertain": "A mentés bizonytalan. Nyissa meg újra a beállításokat.",
+            "header_closed": "Bezárva mentés nélkül.",
+            "header_discarded": "Bezárva mentés nélkül."
+        },
+        "error": {
+            "header_duplicate": "A név foglalt. Cserélje le az értékét.",
+            "header_reserved": "A fejlécet a HTTP-kliens kezeli. Válasszon másikat.",
+            "header_name": "Legfeljebb 128 karakteres HTTP-fejlécnév szóköz nélkül.",
+            "header_value": "1–8192 nyomtatható ASCII-karakter külső szóközök nélkül.",
+            "header_limit": "Legfeljebb 32 fejléc, összesen 16 KiB.",
+            "header_probe": "A lista nem érhető el. Ellenőrizze a célt és a hitelesítést vagy a visszatéréshez hagyja kikapcsolva."
         }
     },
     "selector": {
@@ -707,7 +825,7 @@
         },
         "change_config": {
             "name": "Konfiguráció módosítása",
-            "description": "Módosítja a megosztott szolgáltatói kapcsolatot. Ha nem ad meg kulcsot, az új végpont megkaphatja a mentett kulcsot. Először ellenőrizze a célt az Újrakonfigurálás funkcióval.",
+            "description": "Új cél? Adjon meg másik kulcsot, vagy erősítse meg a pontos címet a modellellenőrzés kihagyásakor is.",
             "fields": {
                 "config_entry": {
                     "name": "Konfigurációs bejegyzés",
@@ -736,6 +854,10 @@
                 "api_provider": {
                     "name": "API-szolgáltató",
                     "description": "Az API-szolgáltató (OpenAI vagy Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Mentett kulcs újbóli használata itt",
+                    "description": "Csak megbízható címet adjon meg protokollal és szükség esetén porttal. Új kulcshoz hagyja üresen."
                 }
             }
         },
@@ -798,6 +920,18 @@
         "retired_model": {
             "title": "Kivezetett modellek egy Extended OpenAI-asszisztensnél",
             "description": "Az OpenAI a tervezett leállítás (**{shutdown_at}**) után elutasította a(z) **{model}** modellt a(z) **{assistant}** asszisztensnél. Beszélgetési asszisztensnél ellenőrizze az Assistant → Model & provider lapot és a Request Rules modellfelülírásait. MI-feladatügynöknél válassza az Újrakonfigurálás lehetőséget az ügynöknél a Home Assistantban."
+        },
+        "shared_assistant": {
+            "title": "Válasszon konkrét asszisztenst",
+            "description": "A(z) {connection} több asszisztenst használ. Ellenőrizze a következőket és a sablonokat: {items}. Közös azonosító helyett válasszon beszélgetési entitást. Külön ellenőrizze a helyi parancsok elsőbbségét, majd töltse újra az integrációt."
+        },
+        "reselect_mcp": {
+            "title": "Kiszolgáló eszközeinek ellenőrzése",
+            "description": "A(z) {connection} kiszolgálóazonosítója megváltozott vagy hiányzik. Ellenőrizze a kiszolgálót és ezeket: {items}. Távolítsa el, majd válassza ki újra az érintett függvényeszközöket."
+        },
+        "header_auth": {
+            "title": "Sikertelen hitelesítés",
+            "description": "Egy fejléc felülírja az API-kulcsot ennél a kapcsolatnál: {connection}. Ellenőrizze a célt, majd módosítsa vagy távolítsa el a fejlécet az egyéni HTTP-fejlécek beállításainál. Tesztelje és mentse."
         }
     }
 }

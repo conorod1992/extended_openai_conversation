@@ -11,7 +11,7 @@
     "APIPathError:o3-pro does not support Web Search through the Responses API. Disable Web Search": 1,
     "APIPathError:o3-pro does not support chat_completions.": 11,
     "APIPathError:o3-pro-2025-06-10 does not support chat_completions.": 11,
-    "AgentConfigError:service_tier": 158,
+    "AgentConfigError:service_tier": 156,
     "ModelCapabilityError:Invalid reasoning_effort 'low' for gpt-5-pro through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'low' for gpt-5-pro-2025-10-06 through responses; allow": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'low' for gpt-5.2-pro through responses; allowed": 1,
@@ -245,6 +245,6 @@
     "ModelCapabilityError:o3-pro-2025-06-10 does not support reasoning_effort; omit the setting.": 7,
     "ModelCapabilityError:o3-pro-2025-06-10 has no supported API path for function/tool calling.": 14
   },
-  "obligation_count": 9074,
-  "obligation_digest": "ae0ddb720179c6773f2874eb6f1e9f88e2d64571fb5e0c68ebf1a8aed45d1701"
+  "obligation_count": 9076,
+  "obligation_digest": "7b465aac411825ac31c9b7ce3c330c44a731d3b210e7a144eae24e6bcb5529e5"
 }

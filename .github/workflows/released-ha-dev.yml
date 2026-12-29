@@ -1,0 +1,72 @@
+name: Published EOAI on Home Assistant dev
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  published:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the current test harness
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve the latest stable release and one Core snapshot
+        id: versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source ci/ha_core_metadata.sh
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          git check-ref-format "refs/tags/$tag"
+          core=$(python3 ci/ha_dev_snapshot.py)
+          python_version=$(read_ha_core_file home-assistant/core "$core" .python-version)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "core=$core" >> "$GITHUB_OUTPUT"
+          echo "python=$python_version" >> "$GITHUB_OUTPUT"
+          echo "Testing EOAI $tag against Home Assistant Core $core" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out released code and its own tests separately
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ steps.versions.outputs.tag }}
+          path: published
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ steps.versions.outputs.python }}
+          allow-prereleases: true
+
+      - name: Install Core and resolve the published manifest under its constraints
+        env:
+          CORE_SHA: ${{ steps.versions.outputs.core }}
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "git+https://github.com/home-assistant/core.git@$CORE_SHA"
+          bash ci/reconcile_ha_dev_environment.sh published/requirements_test.txt \
+            published/custom_components/extended_openai_conversation_responses/manifest.json
+
+      - name: Run the release's regression tests with matching Core fixtures
+        working-directory: published
+        env:
+          CORE_SHA: ${{ steps.versions.outputs.core }}
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD"
+          python ../ci/run_ha_dev_pytest.py --core-sha "$CORE_SHA" \
+            tests/test_strict_store.py tests/test_memory.py tests/test_knowledge.py \
+            tests/test_guest_mode_persistence.py tests/test_broadcast_permissions.py \
+            tests/test_delayed_tools_persistence.py tests/test_request_rules_runtime.py \
+            tests/test_usage.py tests/test_energy_filtering.py tests/test_responses_api.py \
+            tests/test_conversation_orchestration.py tests/test_speech.py \
+            --asyncio-mode=auto --timeout=45 --tb=short -q

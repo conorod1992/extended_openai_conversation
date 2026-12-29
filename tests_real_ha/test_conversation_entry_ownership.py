@@ -262,7 +262,7 @@ async def test_snapshot_boundary_precedes_maintenance_and_restores_failed_entrie
     with (
         tool_snapshot_scope(parent),
         ha_permissions.bind_active_ha_context(outer_context),
-        bind_request_satellite("assist_satellite.parent"),
+        bind_request_satellite(hass, "assist_satellite.parent"),
     ):
         task = asyncio.create_task(invoke())
         await entered.wait()

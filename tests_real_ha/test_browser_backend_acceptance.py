@@ -630,6 +630,8 @@ async def real_ha_shell(
     )
 
     assert await async_setup_component(hass, "websocket_api", {})
+    # The HA shell requests recorder/info during startup.
+    assert await async_setup_component(hass, "recorder", {})
     assert await async_setup_component(hass, "frontend", {})
 
     entry = _entry("Browser Frontend Shell Acceptance")

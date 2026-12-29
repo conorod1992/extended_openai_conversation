@@ -63,7 +63,7 @@ When model processing is needed, relevant request text, prompts/context, tool de
 
 **Keyword + meaning** can send eligible memory text and search queries to your configured embedding provider. Choose **Keyword matching** to search saved memories locally. Eligible recent Short-term memories can also be included automatically in a model request, even when unrelated to the question.
 
-Memories, Knowledge Library content, Request Rules, optional archived conversations, usage data and related integration state are stored locally in Home Assistant. Private full backups include provider connection settings and API credentials alongside sensitive retained data. They are not encrypted. Keep them private and store them securely.
+Memories, Knowledge Library content, Request Rules, optional archived conversations, usage data and related integration state are stored locally in Home Assistant. Private full backups include provider connection settings and API credentials alongside sensitive retained data unless the connection has [custom HTTP headers](getting-started/manage-connection.md#custom-http-headers). In that case the provider connection is omitted. They are not encrypted. Keep them private and store them securely.
 
 ## Reliability
 

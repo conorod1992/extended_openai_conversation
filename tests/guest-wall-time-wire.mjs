@@ -12,9 +12,15 @@ let bundlePanel;
 if (process.argv[3] === "bundle") {
   const dist = new URL("../custom_components/extended_openai_conversation_responses/frontend/dist/", import.meta.url);
   const manifest = JSON.parse(await readFile(new URL("manifest.json", dist), "utf8"));
-  globalThis.customElements.define = (name, constructor) => {if (name === "extended-openai-management-panel") bundlePanel = constructor;};
+  globalThis.Element = class {replaceChildren() {}};
+  const registered = new Promise(resolve => {
+    globalThis.customElements.define = (name, constructor) => {
+      if (name === "extended-openai-management-panel") resolve(constructor);
+    };
+  });
   globalThis.document = {querySelector:() => null, getElementsByTagName:() => [], createElement:() => ({relList:{supports:() => true}}), head:{appendChild() {}}};
   await import(new URL(Object.values(manifest).find(entry => entry.isEntry).file, dist));
+  bundlePanel = await registered;
   if (!bundlePanel) throw new Error("Production management panel did not register");
 }
 const results=[];

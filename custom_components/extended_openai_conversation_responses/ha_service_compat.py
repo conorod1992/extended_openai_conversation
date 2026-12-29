@@ -32,7 +32,7 @@ from homeassistant.helpers import (
 from .delayed_authorization import async_recheck_dispatch_access
 from .execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from .execution_outcomes import execution_refused
-from .ha_permissions import ActionAuthorizationError
+from .ha_permissions import ActionAuthorizationError, verified_active
 from .ha_schema import schema_for_ha
 from .schema_errors import SCHEMA_ERRORS
 
@@ -471,7 +471,7 @@ async def _entity_target_identity(
                     "Home Assistant user is unavailable or inactive"
                 )
             return object(), {}  # Unknown ownership cannot establish a distinct effect.
-        if not user.is_active:
+        if not verified_active(user):
             raise ActionAuthorizationError(
                 "Home Assistant user is unavailable or inactive"
             )

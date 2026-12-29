@@ -455,6 +455,15 @@ async def test_function_tool_yaml_management_operations(hass) -> None:
         for item in catalog["functions"]
         if item["implementation"] == "execute_service"
     )
+    for mode in ("propose", "managed"):
+        item = next(row for row in catalog["functions"] if row["implementation"] == f"add_automation_{mode}")
+        assert f"automation_mode: {mode}" in item["yaml"]
+        assert item["name"] == "add_automation"
+        review = await async_management_command(
+            hass, "admin", True, {**base, "action":"validate_yaml","yaml":item["yaml"]}
+        )
+        assert review["valid"], review
+        assert review["config"]["function"]["automation_mode"] == mode
     assert execute_service["already_configured"] is True
     assert execute_service["yaml"].startswith("spec:\n")
 

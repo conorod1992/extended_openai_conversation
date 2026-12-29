@@ -324,6 +324,14 @@ def execution_started(
         )
         if check_alias:
             check_effect_replay(attempt.entity, check_alias)
+        if (
+            kind == "ha_service"
+            and native_service_effect_pending()
+            and not execution_is_detached()
+        ):
+            from .repeat_protection import check_repeat
+
+            check_repeat(attempt.entity, prepared, signature)
         receipt = EffectReceipt(
             attempt.invocation_id,
             len(attempt.receipts),

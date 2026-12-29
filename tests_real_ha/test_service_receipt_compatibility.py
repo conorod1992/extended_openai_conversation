@@ -1064,3 +1064,137 @@ async def test_staged_arguments_cannot_reach_a_replacement_service(hass):
     assert effects == []
     await hass.services.async_call("probe", "apply", raw, blocking=True)
     assert effects == ["007"]
+
+
+async def test_repeat_guard_stops_second_native_dispatch_across_calls(hass):
+    from types import SimpleNamespace
+    from homeassistant.helpers import llm
+    from custom_components.extended_openai_conversation_responses import repeat_protection as rp
+    observed = []
+
+    async def apply(call):
+        observed.append(call.context.user_id)
+
+    hass.services.async_register("lock", "unlock", apply)
+    entity, _, _ = exchange_owner(hass, {"type":"native", "name":"execute_service_single"})
+    entity.entry = SimpleNamespace(entry_id="entry", options={"lock_unlock":True})
+    entity.subentry = SimpleNamespace(subentry_id="agent")
+    context = Context(user_id="receipt-user")
+
+    async def invoke(identifier):
+        call = llm.ToolInput(tool_name="probe", tool_args={}, id=identifier)
+        data = {"entity_id": "lock.front"}
+        with execution_attempt(entity, call, {"function":{"type":"native","name":"execute_service_single"}}):
+            with outcomes.execution_operation("ha_service",data):
+                await _async_call_ha_action_unchecked(
+                    hass,"lock","unlock",data=data,blocking=True,context=context
+                )
+
+    await invoke("first")
+    with pytest.raises(HomeAssistantError, match="Repeat held"):
+        await invoke("second")
+    assert observed == ["receipt-user"]
+    token = rp.pending(hass,"entry")[0].token
+    assert rp.approve(hass,"entry",token)
+    await invoke("third")
+    assert observed == ["receipt-user","receipt-user"]
+    rp.forget(hass,"entry")
+
+
+@pytest.mark.parametrize("stage", ["first", "pending", "approved"])
+async def test_repeat_approval_does_not_follow_reused_entity_id(hass, stage):
+    from types import SimpleNamespace
+    from homeassistant.helpers import entity_registry as er
+    from custom_components.extended_openai_conversation_responses import repeat_protection as rp
+
+    registry = er.async_get(hass)
+    target = registry.async_get_or_create("lock", "test", "original", suggested_object_id="front")
+    agent = SimpleNamespace(
+        hass=hass,
+        entry=SimpleNamespace(entry_id="entry", options={"lock_unlock": True}),
+        subentry=SimpleNamespace(subentry_id="agent"),
+    )
+    effect = {"domain": "lock", "service": "unlock", "user_id": "user",
+              "data": {"entity_id": [target.entity_id]}}
+    try:
+        rp.check_repeat(agent, effect, "A")
+        if stage != "first":
+            with pytest.raises(HomeAssistantError, match="Repeat held"):
+                rp.check_repeat(agent, effect, "A")
+            token = rp.pending(hass, "entry")[0].token
+            if stage == "approved":
+                assert rp.approve(hass, "entry", token)
+        registry.async_remove(target.entity_id)
+        replacement = registry.async_get_or_create("lock", "test", "new", suggested_object_id="front")
+        assert replacement.entity_id == target.entity_id
+        if stage == "pending":
+            assert not rp.approve(hass, "entry", token)
+        with pytest.raises(HomeAssistantError, match="target changed"):
+            rp.check_repeat(agent, effect, "A")
+        assert not rp.pending(hass, "entry")
+    finally:
+        rp.forget(hass, "entry")
+
+
+async def test_script_repeat_explains_holds_and_accepts_reordered_retry(hass):
+    from types import SimpleNamespace
+    from pytest_homeassistant_custom_component.common import MockUser
+    from homeassistant.components import conversation
+    from homeassistant.setup import async_setup_component
+    from custom_components.extended_openai_conversation_responses import repeat_protection as rp
+
+    calls = []
+    hass.bus.async_listen("repeat_probe", lambda event: calls.append(event.data["id"]))
+    scripts = {
+        key: {"sequence": [{"event": "repeat_probe", "event_data": {"id": key}}]}
+        for key in ("first", "second")
+    }
+    assert await async_setup_component(hass, "script", {"script": scripts})
+    user = MockUser(id="repeat-owner", is_owner=True)
+    user.add_to_hass(hass)
+    ids = ["script.first", "script.second"]
+    context = SimpleNamespace(context=Context(user_id=user.id), device_id=None)
+    owner, _, exchange = exchange_owner(
+        hass, {"type": "native", "name": "execute_service_single"}, context,
+        exposed=[{"entity_id": name} for name in ids],
+    )
+    owner.entry = SimpleNamespace(entry_id="entry", options={"script_turn_on": True})
+    owner.subentry = SimpleNamespace(subentry_id="agent")
+
+    async def invoke(targets, **extra):
+        from uuid import uuid4
+        from custom_components.extended_openai_conversation_responses.model_tool_results import (
+            serialize_model_tool_result,
+        )
+
+        log = conversation.ChatLog(hass, uuid4().hex)
+        await exchange(
+            {"domain": "script", "service": "turn_on",
+             "service_data": {"entity_id": targets, **extra}},
+            chat_log=log,
+        )
+        await hass.async_block_till_done()
+        return serialize_model_tool_result(log.content[-1])
+
+    try:
+        await invoke(ids)
+        assert sorted(calls) == ["first", "second"]
+        held = await invoke(ids)
+        assert "Repeat held" in held and "Review repeated action" in held
+        assert "wait one minute" in held
+        original = rp.pending(hass, "entry")[0].token
+        assert rp.approve(hass, "entry", original)
+        extra = await invoke(ids, variables={"note": "private-token"})
+        assert "additional arguments" in extra and "wait one minute" in extra
+        assert "Review repeated action" not in extra and "private-token" not in extra
+        assert len(calls) == 2
+        await invoke(ids[::-1])
+        assert sorted(calls) == ["first", "first", "second", "second"]
+        assert "Repeat held" in await invoke(ids)
+        assert not rp.approve(hass, "entry", original)
+        context.context = Context()
+        unsigned = await invoke(ids)
+        assert "signed-in caller" in unsigned and "Review repeated action" not in unsigned
+        assert len(calls) == 4
+    finally:
+        rp.forget(hass, "entry")

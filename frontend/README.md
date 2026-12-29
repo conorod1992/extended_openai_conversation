@@ -17,7 +17,12 @@ npm run build
 
 `npm run build` writes the tracked production bundle under
 `custom_components/extended_openai_conversation_responses/frontend/dist/`.
-The Vite entry point is the production `management-panel.js` module.
+Home Assistant loads `management-loader.js` first. The entry and Vite's
+generated helper must parse in Chromium 67. Keep static imports out of this
+entry. It checks browser capabilities before importing `management-panel.js`.
+All panel chunks target Chrome 93, Firefox 98 and Safari 15.4. Older engines
+lack APIs such as `Object.hasOwn` and `replaceChildren` and layout features
+such as flex gap and logical spacing. Lowering syntax alone is insufficient.
 
 ## Loading and recovering a section
 
@@ -28,8 +33,8 @@ to infrequent editors behind `import()` so other pages do not download them.
 Check both the entry and its dependencies when reviewing a size change.
 
 Run `python ci/check_frontend_bundle.py` from the repository root after
-building. It verifies the compressed copies, counts the entry's static scripts
-and styles once, and measures that total plus the largest single dynamic
+building. It verifies the compressed copies, counts the bootstrap, panel and their
+static dependencies once, and measures that total plus the largest single dynamic
 import and its static dependencies. This last number is a comparison across
 builds. Opening a page can trigger several dynamic imports. Use the
 `ci/frontend_latency` browser runs for actual route downloads and timings.

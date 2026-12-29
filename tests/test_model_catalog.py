@@ -349,8 +349,8 @@ def test_current_models_have_exact_non_streaming_exceptions():
 
 def test_bundled_service_tiers_match_current_openai_support() -> None:
     expected_latest = {
-        "gpt-6-astra": ["auto", "default", "flex", "fast", "priority"],
-        "gpt-6.1-sol": ["auto", "default", "flex", "fast", "priority"],
+        "gpt-6-astra": ["auto", "default", "flex", "fast", "priority", "ultrafast"],
+        "gpt-6.1-sol": ["auto", "default", "flex", "fast", "priority", "ultrafast"],
         "gpt-6-sol": ["auto", "default", "flex", "fast", "priority"],
         "gpt-6-luna": ["auto", "default", "flex", "fast", "priority"],
         "gpt-5.6": ["auto", "default", "flex", "fast", "priority", "ultrafast"],

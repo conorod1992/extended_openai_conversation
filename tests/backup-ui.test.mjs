@@ -31,5 +31,6 @@ assert.match(BACKUP_CREDENTIAL_WARNING, /redacted/i);
 assert.match(BACKUP_CREDENTIAL_WARNING, /re-entry/i);
 assert.match(BACKUP_CREDENTIAL_WARNING, /preserve credentials exactly/i);
 assert.match(BACKUP_CREDENTIAL_WARNING, /not encrypted/i);
+assert.match(BACKUP_CREDENTIAL_WARNING, /custom HTTP headers are omitted/i);
 assert.deepEqual(transferSummaryLines(summary), lines);
 assert.deepEqual(baseBackupSummaryLines(summary), lines.slice(0, -1));

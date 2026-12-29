@@ -54,6 +54,7 @@ for (const topic of backupPrivacyTopics) {
   const text = topic.body.map(block => block.text || "").join(" ");
   assert.match(text, /include provider (?:connection settings and API |API )credentials/i);
   assert.match(text, /not encrypted/);
+  assert.match(text, /Connections with custom HTTP headers are omitted/);
   assert.doesNotMatch(text, /credentials.*(?:are excluded|are not included)/);
 }
 

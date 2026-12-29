@@ -25,6 +25,7 @@ from custom_components.extended_openai_conversation_responses.usage import (
 )
 from homeassistant.components.sensor import SensorStateClass
 from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from tests.ha_store_test_helpers import invalidate_store_cache
 from tests_real_ha.test_acceptance_lifecycle import _registry_entries
@@ -34,6 +35,7 @@ from tests_stress.test_os_storage_faults import real_store_io  # noqa: F401
 
 async def _sensor_agent(hass, **options):
     """Keep native lifecycle coverage independent of newer schema-only tests."""
+    assert await async_setup_component(hass, "recorder", {})
     return await _agent(
         hass,
         **normalize_agent_config(

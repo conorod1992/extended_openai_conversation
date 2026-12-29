@@ -20,6 +20,13 @@ export const phraseEditorValues = (text, original = []) => text === phraseEditor
 export const ruleResponseValue = (text, original) => typeof original === "string"
   && text === original.replace(/\r\n?/g, "\n") ? original : text;
 
+// HTML maxlength counts UTF-16 units and can truncate a valid paste. Match
+// Python's character count on the submitted text, keeping the draft intact.
+export function validateRuleText(name, custom) {
+  if (Array.from(name.trim()).length > 120) throw new Error("Rule name must be 120 characters or fewer.");
+  if (custom !== undefined && Array.from(custom).length > 2048) throw new Error("Custom request must be 2048 characters or fewer.");
+}
+
 const requiresFunctionResponseReview = diagnostic => diagnostic?.startsWith("Function response format changed.");
 
 export function applySentencePatternHelper(value, selectionStart, selectionEnd, kind) {
@@ -66,7 +73,7 @@ export function requestRulesDialog() {
 <div class="dialog-body">
 <div id="rule-action-repair" class="notice warning" hidden><strong>Review this rule</strong><p id="rule-action-repair-message"></p><label id="rule-native-response-repair" hidden><input id="rule-native-response-reviewed" type="checkbox">I reviewed how the rule uses Function responses</label></div>
 <div id="rule-matching-repair" class="notice" hidden><strong>This rule used Continue matching</strong><p>Combine the steps you still need in this rule.</p><label><input id="rule-matching-repair-confirm" type="checkbox">Save this as a first-match rule</label></div>
-<label>Rule name<input id="rule-name" required maxlength="120" placeholder="Shopping list"></label>
+<label>Rule name<input id="rule-name" required placeholder="Shopping list"></label>
 <label>Group<select id="rule-group"><option value="">Ungrouped</option></select></label>
 <section>
 <h3>What will you say?</h3>
@@ -84,7 +91,7 @@ export function requestRulesDialog() {
 <div id="rule-action-sequence-host"></div>
 <p class="help">To generate a reply using action results or templates, add a <strong>Set conversation response</strong> action.</p>
 <p id="rule-action-slot-help" class="help" hidden>Capture variables in actions <code id="rule-action-slot-list"></code></p>
-<label class="matching-setting"><span class="matching-copy"><span class="matching-title" id="rule-handoff-title">Continue to AI</span><small id="rule-handoff-help" role="status">Send the request after actions complete normally. Leave off for a local reply.</small></span><span class="switch-control"><input id="rule-local-continue-to-ai" type="checkbox" role="switch" aria-labelledby="rule-handoff-title" aria-describedby="rule-handoff-help"><span class="switch-track" aria-hidden="true"></span></span></label>
+<label class="matching-setting"><span class="matching-copy"><span class="matching-title" id="rule-handoff-title">Continue to AI</span><small id="rule-handoff-help" role="status">Leave off for a local reply. Turn on to choose an answer only or allow tools.</small></span><span class="switch-control"><input id="rule-local-continue-to-ai" type="checkbox" role="switch" aria-labelledby="rule-handoff-title" aria-describedby="rule-handoff-help"><span class="switch-track" aria-hidden="true"></span></span></label>
 </div>
 <div id="rule-routing-config" hidden>
 <p class="help" id="rule-routing-scope-help" hidden>The assistant acknowledges the change locally. These settings apply for the rest of this conversation.</p>
@@ -99,7 +106,7 @@ export function requestRulesDialog() {
 <label>What should be sent to AI?<select id="rule-ai-input-mode"><option value="original">Original request</option><option value="capture">Send only a captured value</option><option value="custom">Send a custom request</option></select></label>
 <label id="rule-ai-capture-label" hidden>Captured value<select id="rule-ai-input-capture" aria-describedby="rule-ai-input-help"></select></label>
 <p id="rule-ai-input-help" class="help" hidden></p>
-<label id="rule-ai-custom-label" hidden><span id="rule-ai-custom-title">Custom request</span><textarea id="rule-ai-input-custom" rows="4" maxlength="2048" aria-labelledby="rule-ai-custom-title" aria-describedby="rule-ai-custom-help"></textarea><small id="rule-ai-custom-help"></small></label>
+<label id="rule-ai-custom-label" hidden><span id="rule-ai-custom-title">Custom request</span><textarea id="rule-ai-input-custom" rows="4" aria-labelledby="rule-ai-custom-title" aria-describedby="rule-ai-custom-help"></textarea><small id="rule-ai-custom-help"></small></label>
 <h4>Context and tools for this request only</h4>
 <p class="help">These settings do not change assistant permissions or remove information already shared in this conversation.</p>
 <p class="help">For questions about current device states, leave one or both of the first two settings at the assistant default.</p>
@@ -319,8 +326,14 @@ async function labelConditionAddControl(panel, selector) {
   control.shadowRoot?.querySelector("button")?.setAttribute("aria-label", label);
 }
 
+// Selector drafts come from the HA WebSocket as JSON. Older WebViews lack
+// structuredClone, but editing must still leave nested saved values untouched.
+function cloneRuleDraft(value) {
+  return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+}
+
 export function loadRequestRuleActions(actionSelector, rule) {
-  actionSelector.value = structuredClone(rule?.action?.actions || []);
+  actionSelector.value = cloneRuleDraft(rule?.action?.actions || []);
 }
 
 export function readRequestRuleActions(actionSelector) {
@@ -384,9 +397,9 @@ function captureRuleEditorOwner(panel) {
 function describeHandoff(root) {
   const help = root.querySelector("#rule-handoff-help");
   const message = !root.querySelector("#rule-local-continue-to-ai").checked
-    ? "Send the request after actions complete normally. Leave off for a local reply."
+    ? "Leave off for a local reply. Turn on to choose an answer only or allow tools."
     : root.querySelector("#rule-skip-function_tools").value === "skip"
-      ? "AI can reply after the actions finish. It cannot run Function Tools for this request."
+      ? "Answer only. AI can reply after the actions finish. It cannot run Function Tools for this request."
       : "AI could repeat a local action. If you only need a reply, choose Skip under Function Tools below.";
   if (help.textContent !== message) help.textContent = message;
 }
@@ -405,6 +418,16 @@ function refreshEditor(panel) {
   if (patternLimit) phrases.setAttribute("aria-invalid","true");
   else phrases.removeAttribute("aria-invalid");
   q("#rule-local-config").hidden=!local;
+  const functionChoice = q("#rule-skip-function_tools");
+  const toolModes = editorState(panel);
+  if (toolModes.local !== local) {
+    if (toolModes.local) toolModes.after = functionChoice.value;
+    else toolModes.route = functionChoice.value;
+    functionChoice.value = local ? toolModes.after : toolModes.route;
+    toolModes.local = local;
+  }
+  functionChoice.options[0].textContent = local ? "Allow tools" : "Use assistant default";
+  functionChoice.options[1].textContent = local ? "Skip · Answer only" : "Skip";
   if (local) describeHandoff(root);
   q("#rule-routing-config").hidden=local;
   q("#rule-routing-scope-help").hidden=!settingsOnly;
@@ -463,20 +486,24 @@ function showRuleConditions(panel, visible = true, focus = false) {
   }
 }
 
+function createRuleSelectors(panel, state, q) {
+  state.actionSelector=createRequestRuleActionSelector(panel,q("#rule-action-sequence-host"));
+  state.conditionSelector=createRequestRuleConditionSelector(panel,q("#rule-condition-host"));
+}
+
 export function bindRequestRuleEditor(panel) {
   const root=panel.shadowRoot, dialog=ensureDialog(panel), state=editorState(panel);
   if(state.dialog===dialog)return dialog;
   state.dialog=dialog;
   const q=(selector)=>root.querySelector(selector);
-  state.actionSelector=createRequestRuleActionSelector(panel,q("#rule-action-sequence-host"));
-  state.conditionSelector=createRequestRuleConditionSelector(panel,q("#rule-condition-host"));
+  createRuleSelectors(panel, state, q);
   q("#rule-add-conditions").addEventListener("click", () => showRuleConditions(panel, true, true));
   q("#rule-form").addEventListener("invalid", (event) => {
     if (q("#rule-conditions-body").contains(event.target)) showRuleConditions(panel);
   }, true);
-  q("#rule-action-type")?.addEventListener("change",()=>refreshEditor(panel));
-  q("#rule-match")?.addEventListener("change",()=>refreshEditor(panel));
-  q("#rule-local-continue-to-ai")?.addEventListener("change",()=>refreshEditor(panel));
+  for (const id of ["action-type", "match", "local-continue-to-ai", "ai-input-mode", "ai-input-capture", "reset", "matching-behavior"]) {
+    q("#rule-" + id)?.addEventListener("change", () => refreshEditor(panel));
+  }
   q("#rule-skip-function_tools")?.addEventListener("change",()=>describeHandoff(panel.shadowRoot));
   const routingModelChanged = () => {
     editorState(panel).retainSavedRoutingEffort = false;
@@ -484,17 +511,13 @@ export function bindRequestRuleEditor(panel) {
   };
   q("#rule-model")?.addEventListener("input",routingModelChanged);
   q("#rule-azure-model")?.addEventListener("input",routingModelChanged);
-  q("#rule-ai-input-mode")?.addEventListener("change",()=>refreshEditor(panel));
-  q("#rule-ai-input-capture")?.addEventListener("change",()=>refreshEditor(panel));
   q("#rule-reasoning")?.addEventListener("change",()=>syncRequestRuleRoutingControls(root));
-  q("#rule-reset")?.addEventListener("change",()=>refreshEditor(panel));
   root.querySelectorAll(".pattern-helper").forEach((button)=>button.addEventListener("click",()=>{
     const textarea=q("#rule-phrases");
     const result=applySentencePatternHelper(textarea.value,textarea.selectionStart,textarea.selectionEnd,button.dataset.patternHelper);
     textarea.value=result.value;textarea.focus();textarea.setSelectionRange(result.selectionStart,result.selectionEnd);refreshEditor(panel);
   }));
   q("#rule-phrases")?.addEventListener("input",()=>refreshEditor(panel));
-  q("#rule-matching-behavior")?.addEventListener("change",()=>refreshEditor(panel));
   root.querySelectorAll(".rule-close").forEach((button)=>button.addEventListener("click",()=>dialog.close()));
   q("#rule-form")?.addEventListener("submit",async(event)=>{
     event.preventDefault();
@@ -518,7 +541,9 @@ export function bindRequestRuleEditor(panel) {
       const previous=(panel._result?.rules||[]).find((item)=>item.id===panel._editingRuleId);
       const rules=panel._result?.rules||[];
       const inputMode = handoff ? q("#rule-ai-input-mode").value : "original";
-      const custom = q("#rule-ai-input-custom").value;
+      const name = q("#rule-name").value;
+      const custom = inputMode === "custom" ? ruleResponseValue(q("#rule-ai-input-custom").value, previous?.ai_input_custom) : undefined;
+      validateRuleText(name, custom);
       if(inputMode==="capture" && q("#rule-ai-input-capture").getAttribute("aria-invalid")==="true") throw new Error(q("#rule-ai-input-help").textContent);
       if(inputMode==="custom" && !custom.trim()) throw new Error("Enter a custom request.");
       if(!q("#rule-matching-repair").hidden && !q("#rule-matching-repair-confirm").checked) {
@@ -547,8 +572,8 @@ export function bindRequestRuleEditor(panel) {
         ...(skips.length ? {request_skips:skips} : {}),
         ai_input_mode:inputMode,
         ai_input_capture:inputMode==="capture"?q("#rule-ai-input-capture").value:null,
-        ...(inputMode==="custom" ? {ai_input_custom:ruleResponseValue(custom,previous?.ai_input_custom)} : {}),
-        name:q("#rule-name").value,enabled:previous?.enabled??true,
+        ...(inputMode==="custom" ? {ai_input_custom:custom} : {}),
+        name,enabled:previous?.enabled??true,
         phrases:phraseEditorValues(q("#rule-phrases").value,state.originalPhrases),match_type:q("#rule-match").value,
         action_type:local?"local_action":"model_routing",
         action:local?{actions,success_response:ruleResponseValue(q("#rule-success").value,previous?.action?.success_response),failure_response:ruleResponseValue(q("#rule-failure").value,previous?.action?.failure_response),continue_to_ai:handoff}:routingAction,
@@ -616,8 +641,7 @@ export function openRequestRuleEditor(panel,id=null) {
   panel._setSaving(q("#rule-save"),false);
   // Native YAML children retain their own draft and mode. Each opening owns
   // fresh selectors, so Cancel cannot leak an unsaved child draft into saved data.
-  state.actionSelector=createRequestRuleActionSelector(panel,q("#rule-action-sequence-host"));
-  state.conditionSelector=createRequestRuleConditionSelector(panel,q("#rule-condition-host"));
+  createRuleSelectors(panel, state, q);
   void ensureRequestRuleTranslations(panel);
   state.revision=panel._result?.revision;
   const rule=(panel._result?.rules||[]).find((item)=>item.id===id);
@@ -646,8 +670,14 @@ export function openRequestRuleEditor(panel,id=null) {
     : "local_action";
   q("#rule-success").value=rule?.action?.success_response||"Done";
   q("#rule-failure").value=rule?.action?.failure_response||"Sorry, that did not work";
+  const toolChoice = q("#rule-skip-function_tools");
+  const toolModes = editorState(panel);
+  toolModes.local = rule?.action_type !== "model_routing";
+  toolModes.after = rule?.action_type === "local_action" && rule.action?.continue_to_ai ? toolChoice.value : "skip";
+  toolModes.route = rule?.action_type === "model_routing" ? toolChoice.value : "default";
+  toolChoice.value = toolModes.local ? toolModes.after : toolModes.route;
   q("#rule-local-continue-to-ai").checked=rule?.action_type==="local_action" ? Boolean(rule?.action?.continue_to_ai) : false;
-  state.conditionSelector.value=structuredClone(rule?.conditions||[]);
+  state.conditionSelector.value=cloneRuleDraft(rule?.conditions||[]);
   showRuleConditions(panel, hasRuleConditions(state.conditionSelector.value));
   const groupSelect=q("#rule-group");
   groupSelect.replaceChildren(...[{id:"",name:"Ungrouped"},...(panel._result?.groups||[])].map((group)=>{const option=groupSelect.ownerDocument.createElement("option");option.value=group.id;option.textContent=group.name;return option;}));

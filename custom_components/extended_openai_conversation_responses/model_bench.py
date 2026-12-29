@@ -27,12 +27,15 @@ from .prompt_cache import (
 from .provider_content import valid_tool_call_id
 from .provider_credentials import require_provider_restore_complete
 from .provider_errors import (
+    clear_provider_authentication_rejection,
+    current_authentication_rejection,
     ensure_successful_responses_result,
     normalize_provider_transport,
     provider_authentication_snapshot,
     provider_user_message,
     request_reauthentication,
 )
+from .provider_transport_logging import protect_provider_transport_logging
 from .request import build_provider_request_snapshot
 from .strict_json import strict_json_loads
 from .usage import async_get_usage
@@ -277,7 +280,12 @@ async def async_bench_trial(
     if client is None:
         raise HomeAssistantError("API client is unavailable")
     measurements = RequestTokenMeasurements()
-    endpoint = client.with_options(max_retries=0).responses
+    rejection = current_authentication_rejection(hass, entry)
+    trial = client.with_options(max_retries=0)
+    # SDK copies have their own request method. A response can reflect a
+    # private header in its request ID, including on rejected trials.
+    protect_provider_transport_logging(trial)
+    endpoint = trial.responses
     started = time.monotonic()
     successful = False
     try:
@@ -313,6 +321,7 @@ async def async_bench_trial(
             affects_run_success=False,
         )
     require_current()
+    clear_provider_authentication_rejection(hass, entry, rejection)
     actual = getattr(response, "service_tier", None)
     if actual == "priority":
         actual = "fast"

@@ -54,11 +54,15 @@ async def test_token_limit_consumes_trailing_usage():
     from custom_components.extended_openai_conversation_responses.exceptions import TokenLengthExceededError
 
     usage = RequestTokenMeasurements()
-    stream = FakeStream([_chat_chunk(content="partial", finish_reason="length"),
+    heard = []
+    stream = FakeStream([_chat_chunk(content="The light "),
+        _chat_chunk(content="is on. This part is incom", finish_reason="length"),
         SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=1200, completion_tokens=500, total_tokens=1700))])
-    with pytest.raises(TokenLengthExceededError):
-        async for _ in _entity()._transform_chat_stream(SimpleNamespace(async_trace=lambda _value: None), stream, usage):
-            pass
+    with pytest.raises(TokenLengthExceededError) as raised:
+        async for delta in _entity()._transform_chat_stream(SimpleNamespace(async_trace=lambda _value: None), stream, usage):
+            heard.append(delta.get("content", ""))
+    assert "".join(heard) == "The light "
+    assert raised.value.partial_answer == "The light is on."
     assert usage.reported.input_tokens == 1200
     assert usage.reported.output_tokens == 500
 

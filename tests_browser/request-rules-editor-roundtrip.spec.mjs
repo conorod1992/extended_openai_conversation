@@ -3,6 +3,35 @@ import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers
 
 const panelFor = (page) => page.locator("extended-openai-management-panel");
 
+test("Unicode rule limits keep the suffix and reject overflow without saving", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("capabilities/request-rules", "&bundle=1"));
+  const panel = panelFor(page);
+  await panel.locator("#rule-add").click();
+  await panel.locator("#rule-phrases").fill("explain the forecast");
+  await panel.locator("#rule-action-type").selectOption("model_routing");
+  await panel.locator("#rule-ai-input-mode").selectOption("custom");
+  const name = panel.locator("#rule-name"), text = panel.locator("#rule-ai-input-custom");
+  const title = "\u{1F34E}" + "n".repeat(116) + "END";
+  const request = "\u{1F34E}" + "x".repeat(2044) + "END";
+  await name.fill(title + "!");
+  await text.fill(request + "!");
+  const save = panel.locator("#rule-save");
+  await save.click();
+  await expect(panel.locator("#rule-error")).toContainText("120 characters");
+  await expect(name).toHaveValue(title + "!");
+  await name.fill(title);
+  await save.click();
+  await expect(panel.locator("#rule-error")).toContainText("2048 characters");
+  await expect(text).toHaveValue(request + "!");
+  await text.fill(request);
+  await save.click();
+  await expect(panel.locator("#rule-dialog")).toBeHidden();
+  const saved = await page.evaluate(() => browserHarness.getState().requestRules.rules);
+  expect(saved.filter(rule => rule.name === title)).toMatchObject([{ai_input_custom:request}]);
+  await expectHarnessClean(page, errors);
+});
+
 for (const bundled of [false, true]) test(`AI-only custom input is editable and preview shows the resolved text (${bundled})`, async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("capabilities/request-rules", bundled ? "&bundle=1" : ""));
@@ -274,6 +303,7 @@ test("Request Rule editor round-trips local and routing forms through reopen and
   await setHaSelector(panel.locator("#rule-condition-host ha-selector"), conditions);
   await panel.locator("#rule-advanced summary").click();
   await panel.locator("#rule-local-continue-to-ai").check();
+  await expect(panel.locator("#rule-skip-function_tools")).toHaveValue("skip");
   await panel.locator("#rule-matching-behavior").selectOption("custom");
   await panel.locator("#rule-word-forms").uncheck();
   await panel.locator("#rule-wording").uncheck();

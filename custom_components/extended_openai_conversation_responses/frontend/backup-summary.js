@@ -1,4 +1,4 @@
-export const BACKUP_CREDENTIAL_WARNING = "New private backups preserve credentials exactly and are not encrypted. Keep them private. Older redacted backups may require credential re-entry. Restoring a shared provider connection requires a separate explicit choice.";
+export const BACKUP_CREDENTIAL_WARNING = "Private backups preserve credentials exactly where included and are not encrypted. Connections with custom HTTP headers are omitted. Keep files private. Older redacted backups may need credential re-entry. Restore shared connections separately.";
 
 export function unassignedTemporaryMemoryNotice(summary = {}) {
   const count = Number(summary.unassigned_legacy_temporary_memories || 0);

@@ -1,4 +1,4 @@
-import {defineConfig} from "vite";
+import {defineConfig, transformWithOxc} from "vite";
 import {managementCoreChunk, parallelStaticImports} from "./parallel-imports.ts";
 
 const productionFrontend =
@@ -7,14 +7,30 @@ const productionFrontend =
 export default defineConfig({
   // HA serves this directory below its integration URL, not at the site root.
   base: "./",
-  plugins: [parallelStaticImports],
+  plugins: [
+    parallelStaticImports,
+    {
+      name: "compatible-management-loader",
+      enforce: "post",
+      renderChunk: {
+        order: "post",
+        async handler(code, chunk) {
+          if (!chunk.isEntry) return;
+          // Lower the final entry including Vite's generated preload helper.
+          return transformWithOxc(code, chunk.fileName, {target: "chrome67"});
+        },
+      },
+    },
+  ],
   build: {
     modulePreload: false,
     rolldownOptions: {
       input: {
-        management: `${productionFrontend}/management-panel.js`,
+        management: `${productionFrontend}/management-loader.js`,
       },
       output: {
+        // Prevent the final compressor from reintroducing optional chaining.
+        minify: {compress: {target: "chrome67"}},
         entryFileNames: "assets/[name]-[hash].js",
         chunkFileNames: "assets/[name]-[hash].js",
         codeSplitting: {
@@ -25,7 +41,7 @@ export default defineConfig({
     outDir: `${productionFrontend}/dist`,
     emptyOutDir: true,
     manifest: "manifest.json",
-    target: "es2022",
+    target: ["chrome93", "firefox98", "safari15.4"],
     minify: "oxc",
     sourcemap: false,
   },

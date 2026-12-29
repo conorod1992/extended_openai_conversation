@@ -1,5 +1,42 @@
 # Release notes
 
+## Unreleased
+
+### Breaking change for provider-switching automations
+
+Review scripts and automations that call `extended_openai_conversation_responses.change_config`.
+Changing the scheme, host or effective port now requires a different API key
+or explicit approval to reuse the saved key for the exact trusted origin.
+Skipping model-list validation does not bypass this check. Remove custom HTTP
+headers before switching origins. See the [connection update instructions](services.md#update-provider-settings).
+
+### Assistants sharing a connection
+
+Older pipelines and automations that use a connection ID now select the last
+available assistant in saved order. Previously, startup timing could change
+which assistant answered. To keep the same assistant and permissions when
+others are added or disabled, [select its conversation entity](troubleshooting.md#a-shared-connection-or-tool-needs-review).
+
+### Downgrading with custom HTTP headers
+
+If you keep custom HTTP headers saved when returning to 7.0.0 or 7.0.2,
+those versions can include their values in private backups. Review the
+[backup precautions](features/backup-restore.md#before-downgrading-with-custom-http-headers)
+before downgrading.
+
+### Evaluate state and look up prices or recipes
+
+- [AI Task evaluation](features/ai-task.md#evaluate-state-or-images) can return probabilities for yes/no, choice and score questions about text, structured state or images. It requires Home Assistant 2026.11 or later, native OpenAI with `gpt-6-luna` and Decisions support.
+- Administrators can [configure dedicated Mealie and Nord Pool tools](functions/native-details.md#read-prices-or-recipes-without-an-entity-target) for immediate lookups outside Guest Mode. Each tool must specify one service and one connection.
+
+### When Assist starts speaking
+
+If your assistant offers tools, ordinary replies can take longer to start
+speaking. With Chat Completions, Assist waits until the model finishes the
+round so it does not read out a progress update or announce success before
+an action runs. Responses can still stream speech when the provider marks
+text as the final answer. [Speech settings](configuration.md)
+
 ## 7.0.0
 
 These notes cover the changes since 6.8.3.

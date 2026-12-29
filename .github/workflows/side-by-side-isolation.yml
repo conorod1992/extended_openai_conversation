@@ -43,13 +43,20 @@ jobs:
       - name: Trust mounted checkout for Git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Reconcile stable Home Assistant test environment
+      - name: Resolve stable test versions
+        id: download
         run: |
-          VERSION="$(python -c 'import json; from urllib.request import urlopen; print(json.load(urlopen("https://pypi.org/pypi/homeassistant/json"))["info"]["version"])')"
+          VERSION="$(python ci/resolve_ha_test_plugin.py --stable-version)"
           PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$VERSION")"
-          export EOAI_EXPECTED_HA_VERSION="$VERSION"
-          export EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION="$PLUGIN_VERSION"
-          bash ci/reconcile_stable_environment.sh
+          echo "EOAI_EXPECTED_HA_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION=$PLUGIN_VERSION" >> "$GITHUB_ENV"
+
+      - name: Confirm transient setup read failure
+        if: failure() && steps.download.outputs.transient_read == 'true'
+        run: echo "Transient setup read failed after bounded retries."
+
+      - name: Reconcile stable Home Assistant test environment
+        run: bash ci/reconcile_stable_environment.sh
 
       - name: Stage both immutable original integrations
         run: |

@@ -25,6 +25,7 @@ from .const import (
     CONF_BASE_URL,
     CONF_COMPATIBLE_REPLIES,
     CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CUSTOM_HTTP_HEADERS,
     CONF_EXPLICIT_OPENAI_APIM,
     CONF_ORGANIZATION,
     CONF_SETUP_CHECK,
@@ -34,6 +35,7 @@ from .const import (
     DEFAULT_SKIP_AUTHENTICATION,
     DOMAIN,
 )
+from .custom_headers import masks_api_key, require_visible_key
 from .ha_schema import websocket_command as ha_websocket_command
 from .helpers import (
     configured_api_provider,
@@ -70,6 +72,11 @@ _VALIDATION_MESSAGES: dict[ConfigProviderFailure, str] = {
 }
 
 
+def provider_key_overridden(entry: ConfigEntry) -> bool:
+    """Expose only whether the shared key editor can change authentication."""
+    return masks_api_key(entry.data)
+
+
 def provider_revision(entry: ConfigEntry) -> str:
     """Bind the key editor to the exact settings behind the displayed row."""
     data = entry.data
@@ -84,6 +91,7 @@ def provider_revision(entry: ConfigEntry) -> str:
         data.get(CONF_EXPLICIT_OPENAI_APIM),
         data.get(CONF_COMPATIBLE_REPLIES),
         data.get(CONF_CONNECTION_HEADERS_ONLY),
+        data.get(CONF_CUSTOM_HTTP_HEADERS),
     )
     return hmac.digest(_REVISION_KEY, repr(fields).encode(), "sha256").hex()
 
@@ -478,6 +486,7 @@ async def async_replace_api_key(
 
     original_data = dict(entry.data)
     require_current_provider(hass, entry, entry.entry_id, original_data)
+    require_visible_key(original_data)
     candidate = dict(original_data)
     candidate[CONF_API_KEY] = api_key
     skip_authentication = bool(

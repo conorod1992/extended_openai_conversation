@@ -230,6 +230,57 @@ def test_loaded_group_state_is_discarded_when_its_last_member_becomes_unavailabl
     assert [item["spec"]["name"] for item in restored.tools] == ["remind"]
 
 
+async def test_catalogue_gap_forgets_idle_skill_only_groups(hass, monkeypatch):
+    from custom_components.extended_openai_conversation_responses.skill_availability import (
+        CANONICAL_SKILL_LOADER_PATH,
+    )
+    from custom_components.extended_openai_conversation_responses.skill_runtime_availability import (
+        effective_tool_runtime_scope,
+    )
+    from custom_components.extended_openai_conversation_responses.skills import SkillManager
+
+    manager = SkillManager(hass)
+    installed = {"orchard": SimpleNamespace(name="orchard")}
+
+    async def discover():
+        return installed.copy()
+
+    monkeypatch.setattr(manager, "_async_discover_skills_locked", discover)
+    await manager.async_load_skills()
+    loader = _tool("load_skill")
+    loader["function"] = {"type": "read_file", "path": CANONICAL_SKILL_LOADER_PATH}
+    loader["spec"].pop("parameters")
+
+    def loaded(agent, key, selected, siblings):
+        runtime = get_function_group_runtime(hass, "entry", agent)
+        if runtime is None:
+            runtime = reset_function_group_runtime(hass, "entry", agent)
+        session = runtime.begin(key, 10)
+        tools = [loader, *siblings]
+        groups = [_group("guide", [t["spec"]["name"] for t in tools])]
+        with effective_tool_runtime_scope(
+            {"skills": selected}, tools, manager, groups, session=session
+        ) as skills:
+            assert [s.name for s in skills] == ["orchard"]
+            load_function_groups(session, ["guide"], groups, tools)
+        assert session.loaded_group_ids == {"guide"}
+        return session
+
+    first = loaded("one", "first", ["orchard"], [])
+    idle = loaded("one", "idle", ["orchard"], [])
+    sibling = loaded("two", "idle", ["orchard"], [_tool("echo")])
+    alternate = loaded("three", "idle", ["orchard", "pear"], [])
+    installed["pear"] = SimpleNamespace(name="pear")
+    await manager.async_load_skills()
+    assert idle.loaded_group_ids == {"guide"}
+    orchard = installed.pop("orchard")
+    await manager.async_load_skills()
+    installed["orchard"] = orchard
+    await manager.async_load_skills()
+    assert first.loaded_group_ids == idle.loaded_group_ids == set()
+    assert sibling.loaded_group_ids == alternate.loaded_group_ids == {"guide"}
+
+
 def test_runtime_support_controls_group_and_loader_availability() -> None:
     tool = _tool("remind")
     groups = [_group("reminders", ["remind"])]

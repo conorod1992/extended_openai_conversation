@@ -103,6 +103,46 @@ async def test_busy_satellite_is_queued_without_announce(hass, monkeypatch) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["replacement", "device", "removed", "round_trip"])
+async def test_queued_delivery_checks_registered_recipient(hass, monkeypatch, change):
+    manager = IntercomManager(hass)
+    manager._enabled = True
+    key = "assist_satellite.kitchen"
+    kitchen = SimpleNamespace(id="original", device_id="kitchen")
+    entries = {key: kitchen}
+    monkeypatch.setattr(
+        intercom.er, "async_get", lambda _: SimpleNamespace(async_get=entries.get)
+    )
+    monkeypatch.setattr(manager, "resolve_targets", lambda **kwargs: [key])
+    monkeypatch.setattr(manager, "_schedule_drain", lambda _: None)
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    announce = AsyncMock()
+    monkeypatch.setattr(hass.services, "async_call", announce)
+    state = SimpleNamespace(state="responding", attributes={"supported_features": 1})
+    hass.states.get.return_value = state
+    await manager.async_send(
+        "Kitchen only", entity_ids=[key], origin_device_id="desk", context=Context()
+    )
+    entries.pop(key)
+    if change == "replacement":
+        entries[key] = SimpleNamespace(id="different", device_id="kitchen")
+    elif change == "device":
+        entries[key] = SimpleNamespace(id="original", device_id="desk")
+    elif change == "round_trip":
+        entries[key] = kitchen
+    state.state = "idle"
+    await manager._async_drain(key)
+    result = manager.history()[0]["deliveries"][key]
+    if change == "round_trip":
+        announce.assert_awaited_once()
+        assert result["status"] == "delivered"
+    else:
+        announce.assert_not_awaited()
+        assert result["status"] == "failed"
+        assert result["detail"] == "satellite_changed"
+
+
+@pytest.mark.asyncio
 async def test_idle_satellite_delivers_after_stability_check(hass, monkeypatch) -> None:
     manager = IntercomManager(hass)
     manager._enabled = True

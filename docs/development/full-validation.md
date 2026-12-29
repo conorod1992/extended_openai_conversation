@@ -95,8 +95,25 @@ automatic completion callbacks. Use the dispatch run ID to recover a missing res
 gh workflow run full-validation-collect.yml -f parent_run_id=DISPATCH_RUN_ID
 ```
 
-Rerunning a child changes its provenance. Dispatch a new cohort instead of
-silently replacing a recorded attempt.
+## Recovering from transient setup failures
+
+Leave the parent running. In both modes it retries transient GitHub reads,
+and the fixture and HA OS resolvers retry temporary network failures. The
+HA OS image download also retries rate limits before disk preparation.
+
+If the stable test version lookup for side-by-side isolation, HA OS release
+lookup or HA OS image download still reports a transient failure, the
+parent can request **one more attempt of that child**. It checks the
+first attempt for a single failed job, the specific setup step and a
+successful transient-failure marker. Other children keep their results.
+The summary links both attempts and the cohort records the exact attempt
+used for certification.
+
+Test failures, cancellations, missing evidence and unexpected attempts
+do not qualify. If the parent finishes red, inspect the failed step and
+start a new cohort after resolving the cause. Do not manually rerun
+children or combine results across cohorts. A manual rerun changes the
+recorded provenance.
 
 ## Test ownership and cadence
 

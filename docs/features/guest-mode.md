@@ -22,6 +22,9 @@ normal Assist exposure and subtracts every matching entity, domain,
 area, or label exclusion. A match in any category denies the entity from prompt
 context, discovery, reads, history, controls, and entity-scoped native tools.
 
+Label exclusions also cover entities on child devices when the parent device
+has the excluded label. This does not extend legacy allow-lists.
+
 Optional separate control restrictions add another exclusion layer. When they
 are off, control exactly matches read access; when on, control can only become
 narrower. Home Assistant entity, area, label, and option selectors are used so

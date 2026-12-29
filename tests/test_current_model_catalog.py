@@ -26,7 +26,7 @@ from homeassistant.exceptions import HomeAssistantError
 @pytest.mark.parametrize(
     ("model", "provider_default", "tiers"),
     [
-        ("gpt-6.1-sol", "medium", ["auto", "default", "flex", "fast", "priority"]),
+        ("gpt-6.1-sol", "medium", ["auto", "default", "flex", "fast", "priority", "ultrafast"]),
         ("gpt-6.3-astra", None, ["auto", "default", "fast", "priority"]),
     ],
 )
@@ -309,6 +309,14 @@ def test_pro_records_and_exact_output_ceiling(
     )
     assert snapshot.api_kwargs["stream"] is stream
     assert snapshot.structured_outputs is structured
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6.1-sol"])
+def test_ultrafast_aliases_use_responses(model):
+    options = {"chat_model": model, "service_tier": "ultrafast"}
+    request = build_provider_request_snapshot({**options, "api_mode": "responses"}, {})
+    assert request.api_kwargs["service_tier"] == "ultrafast"
+    assert "ultrafast" in frontend_capabilities(model)["service_tier_options"]
 
 
 def test_gpt_63_astra_profile_and_tier_limits():

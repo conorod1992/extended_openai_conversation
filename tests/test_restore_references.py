@@ -73,11 +73,16 @@ async def test_destination_device_references_work_across_registry_shapes(
     hass, monkeypatch, legacy_mapping
 ) -> None:
     device = SimpleNamespace(id="present-device")
-    devices = {device.id: device} if legacy_mapping else (device,)
+    child = SimpleNamespace(id="child")
+    registry = (
+        SimpleNamespace(devices={device.id: device})
+        if legacy_mapping
+        else SimpleNamespace(devices=(device,), child_devices=(child,))
+    )
     monkeypatch.setattr(
         restore_references.dr,
         "async_get",
-        lambda _hass: SimpleNamespace(devices=devices),
+        lambda _hass: registry,
     )
     monkeypatch.setattr(
         restore_references.er, "async_get", lambda _hass: SimpleNamespace(entities={})
@@ -87,12 +92,17 @@ async def test_destination_device_references_work_across_registry_shapes(
         hass,
         {
             "voice_scope_policy": "device_mapping",
-            "voice_device_mappings": {device.id: "unretained", "missing": "unretained"},
+            "voice_device_mappings": {
+                device.id: "unretained",
+                child.id: "unretained",
+                "missing": "unretained",
+            },
         },
     )
     assert report is not None
     assert report["requires_acknowledgement"] is True
-    assert [issue["ids"] for issue in report["issues"]] == [["missing"]]
+    expected = ["child", "missing"] if legacy_mapping else ["missing"]
+    assert [issue["ids"] for issue in report["issues"]] == [expected]
 
 
 @pytest.mark.parametrize(

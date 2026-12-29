@@ -2,6 +2,13 @@
 
 Start with the simplest possible conversation-agent configuration, confirm it works, then enable advanced features one at a time.
 
+## Management asks me to update my browser
+
+Home Assistant can open in some older browsers that lack features Management uses.
+Update your browser or Android System WebView, then reload Home Assistant. On a
+device that cannot be updated, open Management in a current Chrome, Firefox or
+Safari on another device. Your saved settings stay in Home Assistant.
+
 ## The integration does not appear after installation
 
 Check that the folder is exactly:
@@ -295,8 +302,56 @@ When reporting an issue, include the smallest relevant log excerpt and redact cr
 | Log or status | Where to investigate |
 | --- | --- |
 | Provider authentication, model, or API format | Check **Chat model** and **Provider API format** in **Assistant → Model & provider**. Use **Usage & Maintenance → Diagnostics → Run diagnostics** to test the connection. |
-| Provider response limit or rejected parameter | Review **Model parameters** and **Maximum response length** for the effective model. |
+| Provider response limit or rejected parameter | Check **Maximum response length (tokens)** in **Assistant → General**. Review the model parameters in **Assistant → Model & provider**. |
 | Function Tool or Request Rule failure | Open its editor. Check the Home Assistant trace and verify the actual outcome before repeating an action that may have taken effect. |
 | Speech regex worker or replacement failure | Use **Preview spoken text** in **Assistant → Spoken response**. If a custom replacement fails, speech uses the text from before custom replacements. |
 | Store needs repair or restore recovery is pending | Preserve the files and consult [Backup & Restore](features/backup-restore.md). Restart Home Assistant if the warning says it can resume a saved transaction. |
 | Scheduled Action abandoned | Check the assistant, Function Tool and due time in the warning before rescheduling. |
+
+## A shared connection or tool needs review
+
+Check **Settings → System → Repairs**. If multiple assistants share a connection,
+the legacy connection ID selects the last available assistant in saved order.
+Adding, disabling or removing an assistant can change that selection. In each
+listed Assist pipeline or automation, select the intended `conversation.*`
+entity. Check templated IDs, scripts and external callers yourself. EOAI checks
+loaded pipelines and literal `agent_id` fields in loaded automations. It does
+not rewrite them. Review **Prefer handling commands locally** separately.
+Home Assistant may execute matching commands before a read-only assistant
+receives the request. Reload the integration to recheck the selections.
+
+If a selected MCP server was removed or replaced, verify the server and its
+permissions. For each affected assistant open **Function Tools**, remove the
+old selection and select the intended tool again. Reusing the application
+name does not transfer a grant to a different installation.
+
+If Home Assistant cannot confirm that a user account is active, EOAI blocks
+the affected user access. Check the account and Home Assistant version, then
+update the integration and retry. A system request has separate permissions.
+
+## A repeated action was held
+
+Under **Settings → Devices & services → Extended OpenAI Conversation
+(Responses) → Configure → Repeat protection**, enable the actions to guard on
+this connection. Saving reloads the connection. The choices apply to live
+native service tools calling `lock.unlock`, `cover.open_cover` and
+`script.turn_on`. They require a signed-in caller and specific targets.
+Protection is off by default.
+
+For 60 seconds from dispatch, another matching operation for the same caller,
+assistant and target set is held, even in a new conversation. Check the actual
+result before retrying. For a request with just entity targets an administrator
+can open **Configure → Review repeated action**, check the assistant, caller,
+targets and time remaining, and allow one matching retry. Listing the same
+entities in another order within one service call still matches. Separate
+actions keep their original sequence. Approval does not run
+anything. The caller must retry before the original window ends. Permissions
+still apply. If a target's registry entry or device changes, the approval
+cannot be used for the replacement. For entities without a registry entry,
+EOAI can only compare entity IDs. If additional arguments are present, wait
+for the window to end.
+
+Records are temporary and cleared on unload. This cannot identify the person
+speaking through a shared device. It does not cover local Home Assistant
+handling, separate script services, scheduled jobs, overlapping groups or
+other tools that can perform the same physical action.

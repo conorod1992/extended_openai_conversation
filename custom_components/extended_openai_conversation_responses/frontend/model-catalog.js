@@ -1,3 +1,4 @@
+import {captureActionFocus} from "./management-focus.js";
 import {callMutation, mutationResponseError, processMutationResponse, requireMutationAcknowledgement} from "./mutation-response.js";
 import {captureAuthentication} from "./authentication-presentation.js";
 
@@ -262,6 +263,7 @@ export function bindModelDataControls(panel, onUpdated = () => {}) {
   buttons.forEach((button) => button.addEventListener("click", async () => {
     const operation = modelDataOperationState(panel);
     if (operation.pending || panel._data?.is_admin === false) return;
+    const restore = captureActionFocus(panel, button);
     buttons.forEach((item) => { item.disabled = true; });
     const status = root.querySelector("[data-model-data-status]");
     const agentId = panel._agentId;
@@ -320,7 +322,7 @@ export function bindModelDataControls(panel, onUpdated = () => {}) {
       } else if (button.dataset.modelData === "check") {
         const actionable = err?.code === "model_catalog_check_failed" || err?.code?.startsWith?.("eoai_mutation_");
         status.textContent = actionable && err.message ? err.message
-          : "Unable to check for model data updates. The existing model data is still in use. Try again from Model & provider.";
+          : "Unable to check for model data updates. The existing model data is still in use. Retry in Model & provider.";
       } else if (button.dataset.modelData === "apply") {
         status.textContent = `Unable to apply the model data update: ${err.message || String(err)}`;
       } else {
@@ -337,6 +339,10 @@ export function bindModelDataControls(panel, onUpdated = () => {}) {
           else item.disabled = false;
         });
       }
+      // Publishing the catalogue can replace the whole editor, including Check.
+      const currentButton = ownsControls() && [...root.querySelectorAll("[data-model-data]")]
+        .find(item => item.dataset.modelData === button.dataset.modelData && !item.disabled);
+      restore(currentButton);
     }
   }));
 }

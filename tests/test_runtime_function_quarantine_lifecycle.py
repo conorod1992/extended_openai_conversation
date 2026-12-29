@@ -66,7 +66,7 @@ def test_runtime_quarantine_belongs_to_the_matching_configuration(monkeypatch) -
     assert [tool["spec"]["name"] for tool in first_tools] == ["healthy"]
     logger.warning.assert_called_once()
     log_args = logger.warning.call_args.args
-    assert "Extended OpenAI > Functions" in log_args[0]
+    assert "Extended OpenAI > Capabilities > Function Tools" in log_args[0]
     assert log_args[1] == "invalid_phone_tool"
 
     second = {"functions": yaml.safe_dump([healthy], sort_keys=False)}

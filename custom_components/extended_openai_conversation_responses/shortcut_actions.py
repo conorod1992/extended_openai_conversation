@@ -19,7 +19,7 @@ from .guest_mode import (
     GuestModeDenied,
     guest_arguments_allowed_runtime,
 )
-from .ha_permissions import cached_ha_user
+from .ha_permissions import cached_ha_user, verified_active
 from .native_action_plan import (
     PreparedNativePlan,
     async_authorize_prepared_action,
@@ -110,6 +110,30 @@ def require_shortcut_exposure(hass: HomeAssistant, targets: set[str]) -> None:
         raise HomeAssistantError("Each target must be exposed to Assist")
 
 
+class UnsupportedBrightness(HomeAssistantError):
+    """A fixed target explicitly reports on/off-only operation."""
+
+
+def require_shortcut_capabilities(
+    hass: HomeAssistant, records: list[dict[str, Any]]
+) -> None:
+    """Reject explicit capability mismatches, leaving unknown modes to HA."""
+    for record in records:
+        data = record["service_data"]
+        if "brightness_pct" not in data:
+            continue
+        state = hass.states.get(data["entity_id"])
+        modes = state.attributes.get("supported_color_modes") if state else None
+        if (
+            isinstance(modes, (list, tuple, set, frozenset))
+            and modes
+            and all(mode == "onoff" for mode in modes)
+        ):
+            raise UnsupportedBrightness(
+                "A selected light only supports on/off. Remove the brightness setting."
+            )
+
+
 async def async_prepare_shortcut(
     hass: HomeAssistant, context: Context, records: list[dict[str, Any]]
 ) -> PreparedNativePlan:
@@ -132,6 +156,7 @@ async def async_prepare_shortcut(
                 "Each action must resolve to its one concrete target"
             )
     require_shortcut_exposure(hass, targets)
+    require_shortcut_capabilities(hass, records)
     return plan
 
 
@@ -176,7 +201,7 @@ async def async_run_shortcut(
                 user = cached_ha_user(hass, context.user_id)
                 if (
                     user is None
-                    or not user.is_active
+                    or not verified_active(user)
                     or any(
                         not user.permissions.check_entity(entity_id, POLICY_CONTROL)
                         for entity_id in ids
@@ -192,10 +217,12 @@ async def async_run_shortcut(
                 for step in plan.actions:
                     require_current_action(hass, step)
                 check_access(targets)
+                require_shortcut_capabilities(hass, records)
                 if commit_execution_snapshot is not None:
                     commit_execution_snapshot()
             else:
                 check_access(ids)
+                require_shortcut_capabilities(hass, [records[completed]])
             dispatching = True
 
         check_access(targets)
@@ -223,6 +250,8 @@ async def async_run_shortcut(
         )
         if dispatching:
             return f"{prefix}I couldn't confirm action {completed + 1}. Check the devices before trying again."
+        if isinstance(err, UnsupportedBrightness):
+            return prefix + str(err)
         if isinstance(err, GuestModeDenied):
             return prefix + GUEST_MODE_UNAVAILABLE
         return (

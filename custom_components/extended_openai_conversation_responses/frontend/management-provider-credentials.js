@@ -2,6 +2,8 @@ import {callMutation, captureConfigurationOwner, presentAcknowledgedMutation, re
 import {retireDiagnostics} from "./management-feature-status.js";
 const CREDENTIAL_COMMAND = "extended_openai_conversation_responses/management/update_api_key";
 
+const headerRecovery = "A custom header overrides the API key. In Settings → Devices & services, open this connection and choose Configure → Custom HTTP headers.";
+
 export function providerCredentialScope(agent = {}) {
   const entryTitle = String(agent.entry_title || "").trim();
   const owner = entryTitle ? `“${entryTitle}”` : "the parent provider connection";
@@ -31,6 +33,7 @@ export async function updateProviderApiKey(panel, agent, apiKey) {
   const connection = panel?._hass;
   if (!connection?.callWS) throw new Error("Home Assistant connection is unavailable.");
   if (!agent?.entry_id) throw new Error("Provider connection is unavailable.");
+  if (agent.provider_key_overridden) throw new Error(headerRecovery);
   if (!agent.provider_revision) throw new Error("Refresh the page and check the provider before replacing the key.");
   return callMutation(() => connection.callWS({
     type: CREDENTIAL_COMMAND,
@@ -61,7 +64,7 @@ function setDialogBusy(dialog, busy) {
 
 function openApiKeyDialog(panel) {
   const agent = panel._selectedAgent?.();
-  if (!agent?.entry_id || !panel._data?.is_admin) return;
+  if (!agent?.entry_id || agent.provider_key_overridden || !panel._data?.is_admin) return;
   // Import and other editors may have refreshed the shared dialog host.
   ensureApiKeyDialog(panel, agent);
   const dialog = panel.shadowRoot?.querySelector("#eoc-api-key-dialog");
@@ -184,6 +187,12 @@ function ensureProviderCard(panel, agent) {
   const card = document.createElement("section");
   card.id = "eoc-provider-credentials";
   card.className = "content-card";
+  if (agent.provider_key_overridden) {
+    card.innerHTML = '<h2>Provider credentials</h2><p id="eoc-change-api-key" tabindex="-1"></p>';
+    card.querySelector("#eoc-change-api-key").textContent = headerRecovery;
+    config.insertAdjacentElement("afterend", card);
+    return;
+  }
   card.innerHTML = `
     <div class="section-heading"><div><h2>Provider credentials</h2><p>To change the provider or endpoint, choose Reconfigure on the entry in Settings → Devices &amp; services.</p></div></div>
     <div class="eoc-provider-credential-row"><span><strong>${panel._e(providerLabel(agent?.provider))}</strong><small>Shared API key</small></span><button type="button" class="secondary" id="eoc-change-api-key">Change API key</button></div>
@@ -200,6 +209,11 @@ function showAuthenticationRecovery(panel) {
   const notice = document.createElement("div");
   notice.id = "eoc-auth-recovery";
   notice.className = "notice eoc-auth-recovery";
+  if (panel._selectedAgent?.()?.provider_key_overridden) {
+    notice.textContent = headerRecovery;
+    testCard.append(notice);
+    return;
+  }
   notice.innerHTML = `<strong>Provider authentication was rejected</strong><p>Replace the shared API key here, or complete Home Assistant's reauthentication flow if it is offered.</p><div class="section-actions"><button type="button" class="secondary" id="eoc-auth-replace-api-key">Replace API key</button></div>`;
   testCard.append(notice);
   notice.querySelector("#eoc-auth-replace-api-key")?.addEventListener("click", () => openApiKeyDialog(panel));
@@ -237,7 +251,7 @@ export function enhanceDiagnostics(panel) {
   ) return;
   const agent = panel._selectedAgent?.();
   if (!agent?.entry_id || !panel.shadowRoot) return;
-  ensureApiKeyDialog(panel, agent);
+  if (!agent.provider_key_overridden) ensureApiKeyDialog(panel, agent);
   bindDiagnosticsResult(panel);
   const test = panel.shadowRoot.querySelector("#test-agent");
   if (test && !panel.shadowRoot.querySelector("#eoc-credentials-recovery")) {
@@ -248,6 +262,6 @@ export function enhanceDiagnostics(panel) {
 export function enhanceProviderSettings(panel) {
   const agent = panel._selectedAgent?.();
   if (!agent?.entry_id || panel._data?.is_admin !== true) return;
-  ensureApiKeyDialog(panel, agent);
+  if (!agent.provider_key_overridden) ensureApiKeyDialog(panel, agent);
   ensureProviderCard(panel, agent);
 }

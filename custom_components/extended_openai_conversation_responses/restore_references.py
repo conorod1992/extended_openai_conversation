@@ -107,10 +107,13 @@ async def async_restore_destination_references(
                 item.label_id for item in lr.async_get(hass).async_list_labels()
             }
         if "device" in kinds:
-            devices = dr.async_get(hass).devices
+            registry = dr.async_get(hass)
+            devices = registry.devices
             # Older HA versions expose a mapping. Current HA exposes device entries.
             entries = devices.values() if isinstance(devices, Mapping) else devices
-            inventory["device"] = {item.id for item in entries}
+            inventory["device"] = {item.id for item in entries} | {
+                item.id for item in getattr(registry, "child_devices", ())
+            }
     except Exception as err:
         log_handled_failure(
             _LOGGER, "Restore destination privacy inventory unavailable", err

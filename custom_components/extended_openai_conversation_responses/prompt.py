@@ -139,7 +139,12 @@ def _render_template(
     """Render a prompt template without reparsing stable/static templates."""
     if not _template_requires_render(raw):
         return raw
-    if raw == DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE:
+    # The device-context setting is stripped before rendering. The shipped
+    # legacy template ends with a newline, including in older saved entries.
+    if raw == DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE or (
+        field == CONF_EXPOSED_ENTITIES_TEMPLATE
+        and raw == DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE.strip()
+    ):
         return _render_legacy_default(
             hass,
             exposed_entities,
@@ -657,6 +662,9 @@ def render_effective_prompt(
 
     # Missing keys are treated as legacy/migrated data and remain off. New and
     # reset configurations persist the explicit integration default of True.
+    # Keep the generated device list in the reusable prefix. Preserve the
+    # established order when either block uses a user-authored template.
+    default_clock = False
     if options.get(CONF_CURRENT_DATETIME_ENABLED, False):
         configured_datetime = options.get(
             CONF_CURRENT_DATETIME_TEMPLATE, DEFAULT_CURRENT_DATETIME_TEMPLATE
@@ -665,6 +673,7 @@ def render_effective_prompt(
             raise AssistantPromptError(
                 CONF_CURRENT_DATETIME_TEMPLATE, invalid_type=True
             )
+        default_clock = not configured_datetime.strip()
         sections.append(
             PromptSection(
                 "current_datetime_context",
@@ -713,6 +722,8 @@ def render_effective_prompt(
                 "volatile",
             )
         )
+        if default_clock and not configured_entities:
+            sections[-2], sections[-1] = sections[-1], sections[-2]
 
     if (
         capabilities.persistent_memory

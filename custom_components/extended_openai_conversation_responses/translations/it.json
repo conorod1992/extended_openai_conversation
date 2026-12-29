@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Impossibile confermare l’aggiornamento. Controlla la voce ed esegui la diagnostica prima di riprovare.",
             "provider_updated": "Home Assistant ha accettato le impostazioni di connessione. Dopo la configurazione, verifica lo stato della voce ed esegui la diagnostica per ciascun assistente. L’accesso al modello non è stato verificato.",
             "reauth_successful": "Home Assistant ha accettato la chiave. Verifica che la voce si carichi ed esegui la diagnostica per controllare l’accesso.",
-            "reauth_failed": "Connessione al fornitore non trovata. Riapri le impostazioni e riprova."
+            "reauth_failed": "Connessione al fornitore non trovata. Riapri le impostazioni e riprova.",
+            "header_masks_key": "Un’intestazione sostituisce la chiave API. Modificala in Configura → Intestazioni HTTP personalizzate o eliminala prima di cambiare chiave."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Controlla il fornitore, l’URL HTTP o HTTPS completo e la versione dell’API Azure. Seleziona Azure per le risorse Azure. Rimuovi credenziali e frammenti dall’URL.",
@@ -30,7 +31,9 @@
             "setup_result_failed": "Chiamata di prova ricevuta, ma il modello ha restituito un risultato errato. Controlla il formato o continua solo con il testo.",
             "setup_timed_out": "Tempo scaduto. Il test potrebbe comunque essere addebitato. Riselezionalo per riprovare o continua senza verifica.",
             "setup_azure_environment": "Un endpoint Azure con versione datata potrebbe usare AZURE_OPENAI_AD_TOKEN al posto di questa chiave. Verifica l’impostazione o usa l’endpoint v1 se la distribuzione lo supporta.",
-            "setup_pending": "Un test è già in corso. Attendi il risultato. Non è stato inviato un secondo test."
+            "setup_pending": "Un test è già in corso. Attendi il risultato. Non è stato inviato un secondo test.",
+            "header_destination": "Elimina intestazioni HTTP personalizzate. Ignora queste intestazioni nella verifica e rimuovile al salvataggio. Inserisci una chiave per la destinazione.",
+            "header_masks_key": "Un’intestazione sostituisce la chiave API. Modificala in Configura → Intestazioni HTTP personalizzate o eliminala prima di cambiare chiave."
         },
         "step": {
             "reconfigure": {
@@ -41,13 +44,15 @@
                     "base_url": "URL di base",
                     "api_version": "Versione API Azure",
                     "organization": "Organizzazione",
-                    "skip_authentication": "Salta il controllo dell’elenco dei modelli"
+                    "skip_authentication": "Salta il controllo dell’elenco dei modelli",
+                    "clear_custom_headers": "Elimina intestazioni HTTP personalizzate"
                 },
                 "data_description": {
                     "base_url": "Inserisci l’endpoint completo di percorso. Per OpenAI diretto usa `{openai_base_url}`. Ometti nomi utente, password e frammenti di URL.",
                     "api_version": "Per gli endpoint Azure precedenti indica una versione o imposta OPENAI_API_VERSION. Lascia vuoto per /openai/v1/.",
                     "organization": "Lascia vuoto per usare il valore predefinito dell’SDK. L’organizzazione salvata nella voce verrà rimossa.",
-                    "skip_authentication": "Solo per gateway che non possono elencare i modelli. Le richieste usano comunque la chiave."
+                    "skip_authentication": "Solo per gateway che non possono elencare i modelli. Le richieste usano comunque la chiave.",
+                    "clear_custom_headers": "Ignora queste intestazioni nella verifica e rimuovile al salvataggio. Inserisci una chiave per la destinazione."
                 }
             },
             "reconfigure_confirm": {
@@ -57,11 +62,13 @@
                     "api_key": "Chiave API per questa destinazione",
                     "confirm": "Verifica la chiave con questo fornitore e applica la connessione",
                     "confirm_without_probe": "Applica la connessione senza verificare la chiave",
-                    "compatible_replies": "Usa risposte complete"
+                    "compatible_replies": "Usa risposte complete",
+                    "connection_headers_only": "Usa solo le intestazioni dell’account di questa connessione"
                 },
                 "data_description": {
                     "api_key": "Inserisci la chiave per la destinazione indicata sopra. La chiave precedente non verrà copiata.",
-                    "compatible_replies": "Attendi la risposta completa e includi testo vuoto nelle chiamate agli strumenti di Chat. Disattiva per consentire lo streaming sui modelli supportati."
+                    "compatible_replies": "Attendi la risposta completa e includi testo vuoto nelle chiamate agli strumenti di Chat. Disattiva per consentire lo streaming sui modelli supportati.",
+                    "connection_headers_only": "Ignora le intestazioni ereditate di organizzazione, progetto e personalizzate. Inserisci i dati desiderati e mantieni il controllo dei modelli prima di salvare."
                 }
             },
             "user": {
@@ -346,12 +353,18 @@
                 "menu_options": {
                     "test_agent": "Prova agente",
                     "manage_memory": "Gestisci ricordi",
-                    "manage_knowledge": "Gestisci conoscenze"
+                    "manage_knowledge": "Gestisci conoscenze",
+                    "repeat_protection": "Protezione dalle ripetizioni",
+                    "review_repeat": "Verifica azione ripetuta",
+                    "custom_headers": "Intestazioni HTTP personalizzate"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Esegui controlli locali e invia al massimo una breve richiesta al modello. Il fornitore potrebbe addebitarla.",
                     "manage_memory": "Apri la gestione dei ricordi dell’utente corrente.",
-                    "manage_knowledge": "Apri la gestione della raccolta di conoscenze per agente."
+                    "manage_knowledge": "Apri la gestione della raccolta di conoscenze per agente.",
+                    "repeat_protection": "Ogni azione protetta richiede un utente autenticato fin dal primo tentativo. Gli altoparlanti senza utente non possono eseguirla. Sospende per 60 secondi le azioni native ripetute con stesso utente, assistente e destinatari. Verifica il risultato. Il salvataggio ricarica la connessione.",
+                    "review_repeat": "Controlla assistente, azione, destinatari, ID utente e secondi rimasti all’apertura. L’approvazione consente un solo nuovo tentativo senza eseguire l’azione.",
+                    "custom_headers": "Avanzate · Intestazioni private per tutti gli assistenti e le attività IA di questa connessione. HTTP non è cifrato."
                 }
             },
             "test_agent": {
@@ -376,7 +389,112 @@
                 "data": {
                     "panel_path": "Percorso del pannello memoria"
                 }
+            },
+            "repeat_protection": {
+                "title": "Protezione dalle ripetizioni",
+                "description": "Ogni azione protetta richiede un utente autenticato fin dal primo tentativo. Gli altoparlanti senza utente non possono eseguirla. Sospende per 60 secondi le azioni native ripetute con stesso utente, assistente e destinatari. Verifica il risultato. Il salvataggio ricarica la connessione.",
+                "data": {
+                    "lock_unlock": "Sblocca serratura",
+                    "cover_open_cover": "Apri porta, cancello o tapparella",
+                    "script_turn_on": "Avvia script"
+                }
+            },
+            "review_repeat": {
+                "title": "Verifica azione ripetuta",
+                "description": "Controlla assistente, azione, destinatari, ID utente e secondi rimasti all’apertura. L’approvazione consente un solo nuovo tentativo senza eseguire l’azione.",
+                "data": {
+                    "operation": "Azione sospesa",
+                    "approve": "Consenti un tentativo prima della scadenza"
+                }
+            },
+            "custom_headers": {
+                "title": "Intestazioni HTTP personalizzate",
+                "description": "Avanzate · Intestazioni private per tutti gli assistenti e le attività IA di questa connessione. HTTP non è cifrato.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**",
+                "menu_options": {
+                    "header_add": "Aggiungi intestazione",
+                    "header_replace": "Sostituisci valore",
+                    "header_remove": "Rimuovi dalla bozza",
+                    "header_test": "Prova connessione",
+                    "header_save": "Salva modifiche",
+                    "header_discard": "Chiudi senza salvare"
+                }
+            },
+            "header_value": {
+                "title": "Aggiungi intestazione / Sostituisci valore",
+                "description": "Per {origin} · Sostituisce **{name}**. Inserisci un valore fisso. Puoi mostrarlo solo durante la digitazione. Chiudendo perdi la bozza. Svuota i campi e invia per tornare alla bozza.",
+                "data": {
+                    "name": "Nome intestazione",
+                    "value": "Valore privato"
+                }
+            },
+            "header_replace": {
+                "title": "Sostituisci valore",
+                "data": {
+                    "name": "Nome intestazione"
+                }
+            },
+            "header_remove": {
+                "title": "Rimuovi dalla bozza",
+                "data": {
+                    "name": "Nome intestazione"
+                }
+            },
+            "header_override": {
+                "title": "Consenti sostituzione",
+                "description": "**{name}** può cambiare account o sostituire la chiave API su {origin}. Lascia disattivato per annullare.",
+                "data": {
+                    "approve": "Consenti sostituzione"
+                }
+            },
+            "header_test": {
+                "title": "Prova connessione",
+                "description": "Richiedi l’elenco anche a verifica disattivata. Non salva né verifica i singoli modelli.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**",
+                "data": {
+                    "confirm": "Prova connessione"
+                }
+            },
+            "header_save": {
+                "title": "Salva modifiche",
+                "description": "Ricarica la connessione con queste intestazioni. Prova facoltativa. HA conserva i valori con la chiave API. EOAI omette questa connessione dalle esportazioni private.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**",
+                "data": {
+                    "confirm": "Salva modifiche"
+                }
+            },
+            "header_discard": {
+                "title": "Chiudi senza salvare",
+                "description": "Scartare la bozza? Lascia disattivato per continuare a modificare.",
+                "data": {
+                    "confirm": "Continua"
+                }
+            },
+            "header_reset": {
+                "title": "Intestazioni HTTP personalizzate",
+                "description": "Intestazioni non valide o destinazione cambiata. Ripartire da zero? Il salvataggio sostituisce le intestazioni.",
+                "data": {
+                    "confirm": "Continua"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Approvato. Ripeti la richiesta prima della scadenza.",
+            "repeat_not_approved": "Non approvato o scaduto. Verifica il risultato.",
+            "no_repeats": "Nessuna ripetizione in attesa.",
+            "options_changed": "Impostazioni cambiate. Riapri e verifica.",
+            "header_admin": "Serve un amministratore attivo.",
+            "header_changed": "Accesso o impostazioni cambiati. Riapri la configurazione.",
+            "header_address": "Controlla l’indirizzo in Riconfigura. Elimina intestazioni HTTP personalizzate.",
+            "header_saved": "Intestazioni salvate. Verifica la connessione dopo il caricamento.",
+            "header_uncertain": "Salvataggio incerto. Riapri la configurazione.",
+            "header_closed": "Chiuso senza salvare.",
+            "header_discarded": "Chiuso senza salvare."
+        },
+        "error": {
+            "header_duplicate": "Nome già usato. Sostituisci il valore.",
+            "header_reserved": "Intestazione gestita dal client HTTP. Cambia nome.",
+            "header_name": "Nome HTTP senza spazi, massimo 128 caratteri.",
+            "header_value": "Da 1 a 8192 caratteri ASCII stampabili senza spazi esterni.",
+            "header_limit": "Massimo 32 intestazioni e 16 KiB totali.",
+            "header_probe": "Elenco non disponibile. Controlla destinazione e credenziali o lascia disattivato per tornare."
         }
     },
     "selector": {
@@ -707,7 +825,7 @@
         },
         "change_config": {
             "name": "Modifica configurazione",
-            "description": "Aggiorna la connessione condivisa al fornitore. Se ometti la chiave, un nuovo endpoint può ricevere la chiave salvata. Usa Riconfigura per verificare prima la destinazione.",
+            "description": "Nuova destinazione? Fornisci una chiave diversa o conferma l’indirizzo esatto anche se salti la verifica dei modelli.",
             "fields": {
                 "config_entry": {
                     "name": "Voce di configurazione",
@@ -736,6 +854,10 @@
                 "api_provider": {
                     "name": "Fornitore API",
                     "description": "Fornitore API (OpenAI o Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Riutilizza la chiave salvata per",
+                    "description": "Inserisci solo un’origine attendibile con protocollo e porta se necessaria. Lascia vuoto per una nuova chiave."
                 }
             }
         },
@@ -798,6 +920,18 @@
         "retired_model": {
             "title": "Modelli ritirati per un assistente Extended OpenAI",
             "description": "OpenAI ha rifiutato **{model}** per **{assistant}** dopo la data di ritiro prevista (**{shutdown_at}**). Per un assistente di conversazione controlla Assistant → Model & provider e le sostituzioni del modello in Request Rules. Per un agente per attività IA scegli Riconfigura sull’agente in Home Assistant."
+        },
+        "shared_assistant": {
+            "title": "Scegli un assistente specifico",
+            "description": "{connection} ha più assistenti. Verifica {items} e i modelli. Seleziona un’entità di conversazione anziché l’ID condiviso. Controlla separatamente la priorità dei comandi locali e ricarica l’integrazione."
+        },
+        "reselect_mcp": {
+            "title": "Controlla gli strumenti del server",
+            "description": "L’identità del server per {connection} è cambiata o non è disponibile. Controlla {items} e il server. Rimuovi e seleziona di nuovo gli strumenti interessati in Strumenti funzione."
+        },
+        "header_auth": {
+            "title": "Autenticazione rifiutata",
+            "description": "Un’intestazione sostituisce la chiave API di {connection}. Verifica la destinazione e modifica o rimuovi l’intestazione in Configura → Intestazioni HTTP personalizzate. Prova e salva."
         }
     }
 }

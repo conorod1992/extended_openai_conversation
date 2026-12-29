@@ -257,6 +257,10 @@ class SkillManager:
                 recover_transactions, self.staging_dir, self.user_skills_dir
             )
             loaded = await self._async_discover_skills_locked()
+            if self._skills.keys() - loaded.keys():
+                from .function_groups import prune_unavailable_skill_groups
+
+                prune_unavailable_skill_groups(self._hass, set(loaded))
             self._skills = loaded
             self._initialized = True
             _LOGGER.info("Loaded %d skills", len(loaded))

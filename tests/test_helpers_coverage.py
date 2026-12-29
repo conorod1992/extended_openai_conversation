@@ -191,6 +191,19 @@ class _AsyncPage:
         return iterate()
 
 
+def test_client_preparation_resolves_lazy_decisions():
+    from functools import cached_property
+
+    class LazyClient(SimpleNamespace):
+        @cached_property
+        def decisions(self):
+            return object()
+
+    client = LazyClient(**vars(_fake_client()))
+    helpers._prepare_openai_client(client)
+    assert "decisions" in vars(client)
+
+
 def _fake_client(page=None):
     return SimpleNamespace(
         platform_headers=Mock(return_value={"X-Stainless-OS": "Linux"}),

@@ -15,7 +15,11 @@ function providerRuntimeCheck(facts, fallback = {}) {
   const model = runtime.model || fallback.model || "No model selected";
   if (runtime.authentication_rejected) return {
     id: "provider_runtime", state: "error", title: "Provider connection",
-    value: "Credentials rejected", detail: "Reauthenticate or replace the API key in Settings > Devices & services.",
+    value: "Credentials rejected", detail: fallback.provider_key_overridden
+      ? "Check Configure → Custom HTTP headers on the provider connection. A header overrides the API key."
+      : fallback.provider_key_overridden === false
+        ? "Reauthenticate or replace the API key in Settings > Devices & services."
+        : "Ask an administrator to check the connection in Settings > Devices & services.",
     action: action("usage-maintenance", "diagnostics"),
   };
   return {

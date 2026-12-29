@@ -2590,3 +2590,30 @@ async def test_overview_summary_propagates_detail_cancellation(monkeypatch):
     monkeypatch.setattr(loading, "async_overview_detail", AsyncMock(side_effect=asyncio.CancelledError))
     with pytest.raises(asyncio.CancelledError):
         await loading.async_overview_summary(hass, entry, subentry, is_admin=True)
+
+
+async def test_catalog_only_tells_admins_when_a_header_replaces_the_key():
+    from unittest.mock import patch
+
+    hass, entry, _ = _hass_with_agent()
+    entry.data["custom_http_headers"] = {
+        "headers": {"Authorization": "private-header-value"}
+    }
+    for admin in (True, False):
+        result = await management_ui.async_management_command(
+            hass, "admin" if admin else "user", admin, {"action": "agents"}
+        )
+        assert "private-header-value" not in repr(result)
+        assert result["agents"][0].get("provider_key_overridden", False) is admin
+    entry.data["custom_http_headers"]["headers"] = {"X-Title": "private-title"}
+    result = await management_ui.async_management_command(
+        hass, "admin", True, {"action": "agents"}
+    )
+    assert result["agents"][0]["provider_key_overridden"] is False
+    with patch.object(loading, "provider_credentials", SimpleNamespace(
+        provider_revision=loading.provider_credentials.provider_revision
+    )):
+        result = await management_ui.async_management_command(
+            hass, "admin", True, {"action": "agents"}
+        )
+        assert "provider_key_overridden" not in result["agents"][0]

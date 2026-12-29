@@ -79,6 +79,14 @@ function navigationMatches(panel, navigation) {
   return buttons.length === navigation.length && buttons.every((button, index) => button.dataset.page === navigation[index].id);
 }
 
+// Reserve the picker's own height until the first catalogue settles. Global
+// views never show it, and an empty or failed catalogue releases the space.
+export function agentPickerState(panel, agent) {
+  if (globalManagementView(panel)) return "hidden";
+  if (panel._data === null && !panel._error) return "data-pending";
+  return agent || (panel._eocRemovedAssistant && panel._data?.agents?.length) ? "" : "hidden";
+}
+
 export function updateAgentPicker(panel, agent = panel._selectedAgent?.()) {
   const root = panel.shadowRoot;
   const picker = root?.querySelector?.(".agent-picker");
@@ -86,7 +94,9 @@ export function updateAgentPicker(panel, agent = panel._selectedAgent?.()) {
   if (!picker || !select) return;
   updateMobileScope(panel);
   const agents = panel._data?.agents || [];
-  picker.hidden = (!agent && !(panel._eocRemovedAssistant && agents.length)) || globalManagementView(panel);
+  const state = agentPickerState(panel, agent);
+  picker.toggleAttribute("data-pending", state === "data-pending");
+  picker.hidden = state === "hidden";
   const signature = agents.map((item) => `${item.subentry_id}:${item.title}`).join("|");
   if (select.dataset.eocAgentSignature !== signature) {
     select.innerHTML = agents.map((item) => `<option value="${panel._e(item.subentry_id)}">${panel._e(item.title)}</option>`).join("");

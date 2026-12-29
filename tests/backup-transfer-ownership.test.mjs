@@ -100,6 +100,26 @@ function harness(bind = bindBackupTransfer) {
   };
 }
 
+test("confirmation repeats the previewed resident and keeps the merge warning", async () => {
+  const h = harness();
+  await h.upload();
+  h.panel._eocBackupTransferCleanup();
+  h.panel._backupTransferSession = {session_id:"agent-A", owner:{entry_id:"entry-A", subentry_id:"agent-A"}};
+  h.panel._backupTransferPreviewToken = "validated";
+  const assignment = "Source user old → Sam (HA user ID two).";
+  h.panel._backupTransferPreview = {user_scope_mapping:{
+    assignment_summary:assignment, merged_personal_data_destinations:1,
+  }};
+  let message;
+  h.panel._confirm = async (_title, warning) => { message = warning; return false; };
+  const apply = h.nodes.get("#restore-transfer-apply");
+  apply.disabled = false;
+  await apply.handlers.click();
+  assert.ok(message.includes(assignment));
+  assert.match(message, /combine personal data/);
+  assert.ok(!h.calls.some(call => call.action === "import_restore"));
+});
+
 test("restore sends destination reference acknowledgement only after explicit confirmation", async () => {
   const h = harness();
   await h.upload();
@@ -123,6 +143,41 @@ test("restore sends destination reference acknowledgement only after explicit co
   const [restore] = h.calls.filter(message => message.action === "import_restore");
   assert.equal(restore.data.confirm_references, true);
   assert.equal(restore.data.preview_token, "validated");
+});
+
+test("provider header removal requires separate confirmation", async () => {
+  const h = harness();
+  h.panel._hass.config = {time_zone:"Pacific/Kiritimati"};
+  const original = h.panel._hass.callWS;
+  h.panel._hass.callWS = async (message) => {
+    const result = await original(message);
+    if (message.data.inspect_only) result.summary = {created_at:"2026-09-07T17:00:00Z", excluded_header_connection:true};
+    return result;
+  };
+  await h.upload();
+  const meta = h.nodes.get("#restore-backup-meta").textContent;
+  assert.ok(meta.includes(new Date("2026-09-07T17:00:00Z").toLocaleString(undefined, {timeZone:"Pacific/Kiritimati"})));
+  assert.match(meta, /entire provider connection is excluded/);
+  h.panel._eocBackupTransferCleanup();
+  h.panel._backupTransferSession = {session_id:"agent-A", owner:{entry_id:"entry-A", subentry_id:"agent-A"}};
+  h.panel._backupTransferPreviewToken = "validated";
+  h.panel._backupTransferPreview = {removes_custom_headers:true};
+  h.nodes.set("#restore-provider-connection", {checked:true});
+  h.nodes.get("#restore-transfer-sections").querySelectorAll()[0].value = "configuration";
+  const apply = h.nodes.get("#restore-transfer-apply");
+  apply.disabled = false;
+  let consent = false;
+  h.panel._confirm = async (_title, warning, label) => {
+    assert.match(warning, /custom HTTP headers for all agents/);
+    assert.equal(label, "Remove headers and restore");
+    return consent;
+  };
+  await apply.handlers.click();
+  assert.ok(!h.calls.some(message => message.action === "import_restore"));
+  consent = true;
+  await apply.handlers.click();
+  const restore = h.calls.find(message => message.action === "import_restore");
+  assert.equal(restore.data.confirm_header_removal, true);
 });
 
 async function restoreAcknowledgementWitness(fault, bind = bindBackupTransfer) {

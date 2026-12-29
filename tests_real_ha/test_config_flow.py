@@ -396,6 +396,62 @@ async def test_basic_ai_task_model_round_trip_cleans_incompatible_sampling(
         await _unload_entry(hass, entry)
 
 
+@pytest.mark.parametrize(
+    "advanced,concurrent_field",
+    [
+        (False, "temperature"),
+        (False, "max_tokens"),
+        (True, "temperature"),
+        (True, "max_tokens"),
+    ],
+)
+async def test_ai_task_concurrent_form_edits(hass, advanced, concurrent_field):
+    """Any stale form keeps the draft visible and cannot overwrite a newer save."""
+    original = {
+        "chat_model": "gpt-4.1",
+        "api_mode": "chat_completions",
+        "max_tokens": 500,
+        "temperature": 0.2,
+    }
+    entry = _make_entry(ai_task_data=original)
+    await _setup_entry(hass, entry)
+    try:
+        task = _subentry_id(entry, "ai_task_data")
+        form = await entry.start_subentry_reconfigure_flow(hass, task)
+        submit = hass.config_entries.subentries.async_configure
+        if advanced:
+            step = await submit(
+                form["flow_id"], {"advanced_options": True, "max_tokens": 500}
+            )
+            assert step["step_id"] == "advanced"
+        current = dict(original)
+        if concurrent_field == "temperature":
+            current.pop("temperature")
+        else:
+            current["max_tokens"] = 900
+        hass.config_entries.async_update_subentry(
+            entry, entry.subentries[task], data=current
+        )
+        await _settle_entry(hass, entry)
+        edits = {"temperature": 0.6} if advanced else {"max_tokens": 1371}
+        for _ in range(2):
+            result = await submit(form["flow_id"], edits)
+            assert result["type"] is FlowResultType.FORM
+            assert result["step_id"] == ("advanced" if advanced else "init")
+            assert result["errors"] == {"base": "task_changed"}
+            suggestions = _suggested_values(result["data_schema"])
+            for key, value in edits.items():
+                assert suggestions[key] == value
+            await _settle_entry(hass, entry)
+            assert dict(entry.subentries[task].data) == current
+        hass.config_entries.subentries.async_abort(form["flow_id"])
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await _settle_entry(hass, entry)
+        assert dict(entry.subentries[task].data) == current
+    finally:
+        await _unload_entry(hass, entry)
+
+
 async def _unload_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     """Explicitly tear down an acceptance entry and its scheduled callbacks."""
     await hass.async_block_till_done()
@@ -836,7 +892,7 @@ async def test_options_flow_management_and_agent_test_round_trip(
         assert set(result["menu_options"]) == {
             "test_agent",
             "manage_memory",
-            "manage_knowledge",
+            "repeat_protection", "review_repeat", "custom_headers", "manage_knowledge",
         }
 
         result = await hass.config_entries.options.async_configure(
@@ -1142,3 +1198,293 @@ async def test_ai_task_native_forms_protect_overlapping_edits(
             assert CONF_TEMPERATURE not in body
     finally:
         await _unload_entry(hass, entry)
+
+
+@pytest.mark.asyncio
+async def test_repeat_settings_and_single_use_review(hass):
+    from homeassistant.exceptions import HomeAssistantError
+    from custom_components.extended_openai_conversation_responses import repeat_protection as rp
+
+    entry = _make_entry()
+    await _setup_entry(hass, entry)
+    options = hass.config_entries.options
+
+    async def open_step(step):
+        form = await options.async_init(entry.entry_id)
+        return await options.async_configure(form["flow_id"], {"next_step_id":step})
+
+    try:
+        assert (await open_step("review_repeat"))["reason"] == "no_repeats"
+        form = await open_step("repeat_protection")
+        result = await options.async_configure(form["flow_id"], {
+            "lock_unlock":True, "cover_open_cover":False, "script_turn_on":False,
+        })
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await _settle_entry(hass, entry)
+        assert entry.options["lock_unlock"] is True
+        child = entry.subentries[_subentry_id(entry, "conversation")]
+        entity = SimpleNamespace(entry=entry, subentry=child, hass=hass)
+        effect = {"domain":"lock","service":"unlock","data":{"entity_id":["lock.front"]},"user_id":"user-one"}
+        rp.check_repeat(entity, effect, "A")
+        rp.check_repeat(entity, {**effect,"user_id":"user-two"}, "B")
+        with pytest.raises(HomeAssistantError, match="Repeat held"):
+            rp.check_repeat(entity, effect, "A")
+        form = await open_step("review_repeat")
+        token = rp.pending(hass,entry.entry_id)[0].token
+        assert "lock.front" in str(form["data_schema"].schema["operation"].config)
+        result = await options.async_configure(form["flow_id"], {"operation":token,"approve":True})
+        assert result["reason"] == "repeat_approved"
+        assert not rp.approve(hass,entry.entry_id,token)
+        rp.check_repeat(entity, effect, "A")
+        with pytest.raises(HomeAssistantError, match="Repeat held"):
+            rp.check_repeat(entity, effect, "A")
+        form = await open_step("review_repeat")
+        record = rp.pending(hass, entry.entry_id)[0]
+        record.expires = 0
+        result = await options.async_configure(form["flow_id"], {"operation":record.token,"approve":True})
+        assert result["reason"] == "repeat_not_approved"
+        rp.check_repeat(entity, effect, "A")
+        with pytest.raises(HomeAssistantError, match="additional arguments"):
+            rp.check_repeat(entity, {**effect,"data":{**effect["data"],"code":"sensitive"}}, "C")
+        assert not rp.pending(hass,entry.entry_id)
+    finally:
+        await _unload_entry(hass,entry)
+
+@pytest.mark.asyncio
+async def test_custom_header_admin_draft_probe_save_remove(hass, monkeypatch):
+    from homeassistant.components.http.const import KEY_HASS_USER
+    from homeassistant.helpers.http import current_request
+    from custom_components.extended_openai_conversation_responses import helpers
+    from custom_components.extended_openai_conversation_responses.const import CONF_CUSTOM_HTTP_HEADERS as FIELD
+
+    entry = _make_entry()
+    await _setup_entry(hass, entry)
+    options = hass.config_entries.options
+    secret = "sample-header-secret"
+    sent = []
+    def respond(request):
+        sent.append((request.headers.get("x-gateway"),request.headers.get("authorization")))
+        return httpx.Response(200, json={"object": "list", "data": []})
+
+    async def open_step():
+        form = await options.async_init(entry.entry_id)
+        return await options.async_configure(form["flow_id"], {"next_step_id": "custom_headers"})
+
+    async def submit(action=None, **data):
+        result = await options.async_configure(flow_id, {"next_step_id":action} if action else data)
+        assert secret not in repr(result)
+        return result
+
+    try:
+        assert (await open_step())["reason"] == "header_admin"
+        user = SimpleNamespace(is_admin=True, is_active=True,id="admin")
+        with current_request.set({KEY_HASS_USER:user}):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as shared:
+                from custom_components.extended_openai_conversation_responses import custom_headers as ch
+                monkeypatch.setattr(ch, "create_async_httpx_client", lambda hass: shared)
+                monkeypatch.setattr(helpers, "get_async_client", lambda hass: shared)
+                form = await open_step()
+                flow_id = form["flow_id"]
+                assert "header_save" not in form["menu_options"]
+                await submit("header_add")
+                assert (await submit(name="Host",value="bad"))["errors"]["base"] == "header_reserved"
+                await submit(name="X-Gateway",value=secret)
+                await submit("header_add")
+                assert (await submit(name="x-gateway",value="bad"))["errors"]["base"] == "header_duplicate"
+                assert (await submit(name="authorization",value="override"))["step_id"] == "header_override"
+                await submit(approve=False)
+                await submit("header_add")
+                await submit(name="authorization",value="override")
+                await submit(approve=True)
+                await submit("header_test")
+                tested = await submit(confirm=True)
+                assert sent == [(secret,"override")], tested
+                assert "header_save" in tested["menu_options"]
+                await submit("header_add")
+                assert (await submit(name="X-Another"))["errors"]["base"] == "header_value"
+                assert (await submit(value="unlabelled"))["errors"]["base"] == "header_name"
+                assert "header_save" in (await submit())["menu_options"]
+                assert FIELD not in entry.data
+                await submit("header_save")
+                assert (await submit(confirm=True))["reason"] == "header_saved"
+                assert entry.data[FIELD]["headers"]["X-Gateway"] == secret
+                await hass.async_block_till_done(wait_background_tasks=True)
+                assert entry.state is ConfigEntryState.LOADED
+                change = await entry.start_reconfigure_flow(hass)
+                refused = await hass.config_entries.flow.async_configure(
+                    change["flow_id"],
+                    {CONF_API_PROVIDER:"openai",CONF_BASE_URL:"https://another.example/v1"},
+                )
+                assert refused["errors"] == {"base":"header_destination"}
+                masked = await hass.config_entries.flow.async_configure(
+                    change["flow_id"],
+                    {CONF_API_PROVIDER:"openai",CONF_BASE_URL:DEFAULT_CONF_BASE_URL},
+                )
+                assert masked["errors"] == {"base":"header_masks_key"}
+                hass.config_entries.flow.async_abort(change["flow_id"])
+                reauth = await entry.start_reauth_flow(hass)
+                assert reauth["reason"] == "header_masks_key"
+                from homeassistant.helpers import issue_registry as ir
+                from custom_components.extended_openai_conversation_responses import provider_errors
+
+                rejection = Exception("unauthorized")
+                rejection.status_code = 401
+                assert provider_errors.request_reauthentication(hass, entry, rejection)
+                issues = ir.async_get(hass)
+                issue_id = f"header_auth_{entry.entry_id}"
+                issue = issues.async_get_issue(entry.domain, issue_id)
+                assert issue.translation_key == "header_auth"
+                assert "Custom HTTP headers" in provider_errors.provider_user_message(rejection)
+                if hasattr(issues, "async_is_hidden"):
+                    assert issue.config_entry_id == entry.entry_id
+                assert secret not in repr(issue.translation_placeholders)
+                assert issues.async_get_issue("homeassistant", f"config_entry_reauth_{entry.domain}_{entry.entry_id}") is None
+                assert sent == [(secret,"override")]
+                assert entry.data[CONF_API_KEY] == "sk-config-flow-test"
+                form = await open_step()
+                assert secret not in repr(form)
+                flow_id = form["flow_id"]
+                # A skipped reload cannot prove recovery. Testing the saved
+                # headers against the repaired gateway can.
+                await hass.config_entries.async_reload(entry.entry_id)
+                assert issues.async_get_issue(entry.domain, issue_id) is not None
+
+                async def reject_while_testing(*args, **kwargs):
+                    assert provider_errors.request_reauthentication(hass, entry, rejection)
+
+                await submit("header_test")
+                with patch(f"{CONFIG_FLOW_MODULE}.validate_input", reject_while_testing):
+                    await submit(confirm=True)
+                assert issues.async_get_issue(entry.domain, issue_id) is not None
+
+                await submit("header_test")
+                await submit(confirm=True)
+                assert issues.async_get_issue(entry.domain, issue_id) is None
+                assert not provider_errors.provider_authentication_rejected(hass, entry)
+                assert provider_errors.request_reauthentication(hass, entry, rejection)
+                await submit("header_replace")
+                await submit(name="X-Gateway")
+                assert "header_save" not in (await submit())["menu_options"]
+                await submit("header_replace")
+                await submit(name="X-Gateway")
+                await submit(value="new-value")
+                await submit("header_test")
+                await submit(confirm=True)
+                assert sent[-1] == ("new-value", "override")
+                assert issues.async_get_issue(entry.domain, issue_id) is not None
+                await submit("header_test")
+                with patch(f"{CONFIG_FLOW_MODULE}.validate_input", side_effect=ValueError(secret)):
+                    failed = await submit(confirm=True)
+                assert failed["errors"] == {"base":"header_probe"}
+                await submit(confirm=False)
+                await submit("header_save")
+                await submit(confirm=False)
+                await submit("header_discard")
+                await submit(confirm=False)
+                await submit("header_discard")
+                assert (await submit(confirm=True))["reason"] == "header_discarded"
+                assert entry.data[FIELD]["headers"]["X-Gateway"] == secret
+                flow_id = (await open_step())["flow_id"]
+                for name in ("X-Gateway","authorization"):
+                    await submit("header_remove")
+                    await submit(name=name)
+                await submit("header_save")
+                assert (await submit(confirm=True))["reason"] == "header_saved"
+                await hass.async_block_till_done(wait_background_tasks=True)
+                assert FIELD not in entry.data
+                assert issues.async_get_issue(entry.domain, issue_id) is None
+                flow_id = (await open_step())["flow_id"]
+                assert (await submit("header_discard"))["reason"] == "header_closed"
+                flow_id = (await open_step())["flow_id"]
+                await submit("header_add")
+                await submit(name="X-Routing",value="route")
+                await submit("header_save")
+                user.is_admin = False
+                assert (await submit(confirm=True))["reason"] == "header_changed"
+                assert FIELD not in entry.data
+    finally:
+        await _unload_entry(hass,entry)
+
+@pytest.mark.asyncio
+async def test_custom_header_native_admin_http(hass,hass_client,hass_admin_user):
+    from homeassistant.setup import async_setup_component
+    assert await async_setup_component(hass,"config",{"config":{}})
+    entry = _make_entry()
+    await _setup_entry(hass,entry)
+    try:
+        client = await hass_client()
+        path = "/api/config/config_entries/options/flow"
+        response = await client.post(path,json={"handler":entry.entry_id})
+        form = await response.json()
+        path += "/" + form["flow_id"]
+        menu = await (await client.post(path,json={"next_step_id":"custom_headers"})).json()
+        assert "header_add" in menu["menu_options"]
+        form = await (await client.post(path,json={"next_step_id":"header_add"})).json()
+        assert form["data_schema"][1]["selector"]["text"]["type"]=="password"
+        menu = await (await client.post(path,json={"name":"X-App","value":"sample-admin-secret"})).json()
+        assert "sample-admin-secret" not in repr(menu)
+        assert "header_save" in menu["menu_options"]
+        assert "custom_http_headers" not in entry.data
+        await client.delete(path)
+    finally:
+        await _unload_entry(hass,entry)
+
+@pytest.mark.asyncio
+async def test_custom_header_address_recovery(hass, monkeypatch, hass_admin_user):
+    """Only explicit removal with a fresh key may recover an orphaned binding."""
+    from homeassistant.components.http.const import KEY_HASS_USER
+    from homeassistant.core import Context
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.http import current_request
+    from custom_components.extended_openai_conversation_responses.const import CONF_CUSTOM_HTTP_HEADERS as FIELD
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://previous.example/v1")
+    entry = _make_entry(data={
+        CONF_API_KEY: "saved",
+        CONF_SKIP_AUTHENTICATION: True,
+        FIELD: {"origin":"https://previous.example", "headers":{"Authorization":"override"}, "override":True},
+    })
+    await _setup_entry(hass, entry)
+    try:
+        with pytest.raises(HomeAssistantError, match="Custom HTTP headers"):
+            await hass.services.async_call(
+                DOMAIN, "change_config", {"config_entry":entry.entry_id, CONF_API_KEY:"unused"},
+                blocking=True, context=Context(user_id=hass_admin_user.id),
+            )
+        assert entry.data[CONF_API_KEY] == "saved"
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://current.example/v1")
+        with current_request.set({KEY_HASS_USER:hass_admin_user}):
+            options = hass.config_entries.options
+            flow = await options.async_init(entry.entry_id)
+            result = await options.async_configure(flow["flow_id"], {"next_step_id":"custom_headers"})
+            assert result["reason"] == "header_address"
+        form = await entry.start_reconfigure_flow(hass)
+        refused = await hass.config_entries.flow.async_configure(form["flow_id"], {
+            CONF_API_PROVIDER:"openai", CONF_BASE_URL:"https://current.example/v1",
+        })
+        assert refused["errors"] == {"base":"header_destination"}
+        review = await hass.config_entries.flow.async_configure(form["flow_id"], {
+            CONF_API_PROVIDER:"openai", CONF_BASE_URL:"https://current.example/v1",
+            "clear_custom_headers":True,
+        })
+        assert review["step_id"] == "reconfigure_confirm"
+        assert FIELD in entry.data
+        from custom_components.extended_openai_conversation_responses import helpers
+        sent = []
+
+        def respond(request):
+            sent.append((request.url.host, request.headers["authorization"]))
+            return httpx.Response(200, json={"object":"list", "data":[]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            monkeypatch.setattr(helpers, "get_async_client", lambda hass: client)
+            done = await hass.config_entries.flow.async_configure(
+                review["flow_id"], {CONF_API_KEY:"replacement","confirm":True},
+            )
+            assert done["reason"] == "provider_updated"
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert entry.state is ConfigEntryState.LOADED
+            assert sent and set(sent) == {("current.example", "Bearer replacement")}
+            assert not {"clear_custom_headers",FIELD}.intersection(entry.data)
+    finally:
+        await _unload_entry(hass,entry)

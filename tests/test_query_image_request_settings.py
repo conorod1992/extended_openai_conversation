@@ -3,7 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import yaml
@@ -306,3 +306,124 @@ async def test_image_failure_during_key_rotation_names_the_previous_connection(h
     assert "private detail" not in str(raised.value) and "reauthenticate" not in str(raised.value)
     create.assert_awaited_once()
     entry.async_start_reauth.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["responses", "chat_completions"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "removed",
+        "unloading",
+        "reloaded",
+        "demoted",
+        "late_reload",
+        "late_rename",
+        "late_disabled",
+        "late_removed",
+        "late_replaced",
+        "late_endpoint",
+        "late_runtime_rotation",
+        "late_unloading",
+        "late_header",
+        "late_rotation",
+        "late_demotion",
+        "late_rejection",
+    ],
+)
+async def test_image_query_rechecks_live_connection_and_caller(hass, mode, change):
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError,
+    )
+
+    user = SimpleNamespace(is_admin=True, is_active=True)
+    hass.auth.async_get_user.return_value = user
+
+    async def prepare(fn, *args):
+        images = fn(*args)
+        if change == "removed":
+            hass.config_entries.async_get_entry.return_value = None
+        elif change == "unloading":
+            entry.state = ConfigEntryState.UNLOAD_IN_PROGRESS
+        elif change == "reloaded":
+            entry.runtime_data = object()
+        elif change == "demoted":
+            user.is_admin = False
+        return images
+
+    async def respond(**kwargs):
+        if change == "late_rotation":
+            entry.data = {"api_key": "replacement"}
+        elif change == "late_demotion":
+            user.is_admin = False
+        elif change == "late_removed":
+            hass.config_entries.async_get_entry.return_value = None
+        elif change == "late_replaced":
+            hass.config_entries.async_get_entry.return_value = SimpleNamespace(**vars(entry))
+        elif change == "late_disabled":
+            entry.disabled_by = "user"
+        elif change == "late_header":
+            entry.data = {**entry.data, "custom_http_headers": {"headers": {"X-Route": "new"}}}
+        elif change == "late_unloading":
+            entry.state = ConfigEntryState.UNLOAD_IN_PROGRESS
+        elif change == "late_runtime_rotation":
+            entry.runtime_data = SimpleNamespace(
+                base_url="https://original.example/v1",
+                _eoai_authentication_snapshot=("entry", "different"),
+            )
+        elif change == "late_endpoint":
+            entry.runtime_data = SimpleNamespace(base_url="https://other.example/v1")
+        elif change in {"late_reload", "late_rename", "late_rejection"}:
+            if change == "late_rename":
+                entry.title = "Renamed"
+            entry.runtime_data = SimpleNamespace(base_url="https://original.example/v1")
+            if change == "late_rejection":
+                raise ProviderStreamError("private detail", status_code=401)
+        return SimpleNamespace(
+            status="completed",
+            choices=[SimpleNamespace(finish_reason="stop")],
+            model_dump=lambda: {"description": "old result"},
+        )
+
+    create = AsyncMock(side_effect=respond)
+    entry = SimpleNamespace(
+        domain=services.DOMAIN,
+        state=ConfigEntryState.LOADED,
+        entry_id="entry",
+        data={"api_key": "original"},
+        async_start_reauth=Mock(),
+        runtime_data=SimpleNamespace(
+            base_url="https://original.example/v1",
+            responses=SimpleNamespace(create=create),
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+        ),
+    )
+    hass.async_add_executor_job = AsyncMock(side_effect=prepare)
+    hass.config_entries.async_get_entry.return_value = entry
+    handler = (await _handlers(hass))["query_image"]
+    call = _call(
+        services.QUERY_IMAGE_SCHEMA({
+            "config_entry": "entry",
+            "model": "gpt-4.1",
+            "api_mode": mode,
+            "prompt": "Describe",
+            "images": [{"url": "https://example.test/image.png"}],
+        }),
+        "admin",
+    )
+    if change in {"late_reload", "late_rename", "late_unloading"}:
+        with patch.object(services, "clear_provider_authentication_rejection") as clear:
+            assert await handler(call) == {"description": "old result"}
+            clear.assert_not_called()
+        create.assert_awaited_once()
+        entry.async_start_reauth.assert_not_called()
+        return
+    with pytest.raises(HomeAssistantError) as raised:
+        await handler(call)
+    assert create.await_count == int(change.startswith("late_"))
+    entry.async_start_reauth.assert_not_called()
+    if change == "late_rejection":
+        assert "previous provider connection" in str(raised.value)
+    elif change in {"demoted", "late_demotion"}:
+        assert "Administrator permission" in str(raised.value)
+    else:
+        assert "connection changed" in str(raised.value)

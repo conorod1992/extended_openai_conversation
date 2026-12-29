@@ -37,7 +37,7 @@ from homeassistant.helpers.intent import IntentResponse
 from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import CONF_CUSTOM_HTTP_HEADERS, DOMAIN
 from .debug_stream_redaction import StreamCredentialRedactor
 from .exceptions import TokenLengthExceededError
 from .provider_errors import (
@@ -64,6 +64,7 @@ from .request_diagnostics import (
 )
 from .secret_redaction import (
     DEBUG_REDACTED_CREDENTIAL,
+    MaskedHeaderValue,
     is_debug_credential_key,
     redact_debug_text,
 )
@@ -210,6 +211,9 @@ def _iso_now() -> str:
     return dt_util.utcnow().isoformat()
 
 
+_CREDENTIAL_PREFIX_LENGTH = 128
+
+
 @dataclass(slots=True)
 class _CaptureBudget:
     remaining: int
@@ -219,6 +223,7 @@ class _CaptureBudget:
     string_limit: int | None = None
     omit_embedding_vectors: bool = False
     omitted: int = 0
+    possible_credential_prefix: bool = False
 
     def take(self, amount: int) -> bool:
         if amount > self.remaining:
@@ -898,6 +903,17 @@ class DebugProviderRequest:
         self._event_characters += len(event_json)
         self.response_events_truncated |= event_budget.truncated
         self.response_events_redacted |= event_budget.redacted
+        if (
+            redactor is not None
+            and self.response_events_redacted
+            and budget is not None
+            and budget.possible_credential_prefix
+        ):
+            # A bounded match can end before the credential does. Later deltas
+            # have no reliable end marker. Stop only private event retention,
+            # counting omissions when they arrive, and keep processing signals.
+            self._event_capture_stopped = True
+            self._stream_redaction = None
         self.embedding_vectors_omitted += event_budget.omitted
 
     def _stop_event_capture(self) -> None:
@@ -1559,14 +1575,18 @@ class DebugManager:
         user_input: Any,
         incoming_conversation_id: str | None,
         credential: str | None = None,
+        header_secrets: tuple[str, ...] | None = (),
     ) -> DebugTrace | None:
+        if header_secrets is None:
+            self._omit("header_redaction_limit")
+            return None
         if len(self._active) >= DEBUG_MAX_ACTIVE_PER_ASSISTANT:
             self._omit("assistant_active_limit")
             return None
         if len(self._pool.active) >= DEBUG_MAX_ACTIVE_RUNS:
             self._omit("integration_active_limit")
             return None
-        secret = credential[:128] if credential else ""
+        secret = credential[:_CREDENTIAL_PREFIX_LENGTH] if credential else ""
         credentials = (
             tuple(
                 dict.fromkeys(
@@ -1580,7 +1600,17 @@ class DebugManager:
             if secret
             else ()
         )
-        budget = _CaptureBudget(DEBUG_MAX_RUN_BYTES, credentials=credentials)
+        credentials += header_secrets
+        budget = _CaptureBudget(
+            DEBUG_MAX_RUN_BYTES,
+            credentials=credentials,
+            possible_credential_prefix=(
+                len(credential or "") > _CREDENTIAL_PREFIX_LENGTH
+                or any(
+                    len(value) >= _CREDENTIAL_PREFIX_LENGTH for value in header_secrets
+                )
+            ),
+        )
         trace = DebugTrace(
             debug_id=uuid4().hex,
             entry_id=entry_id,
@@ -2325,6 +2355,7 @@ def request_debug_trace(
                             else getattr(user_input, "conversation_id", None)
                         ),
                         credential=credential if isinstance(credential, str) else None,
+                        header_secrets=_header_secrets(entry_data),
                     )
         if trace is None or manager is None:
             yield None
@@ -2473,3 +2504,60 @@ def record_continuity_admission(
                 restored_history_items=restored_history_items,
                 history_source=history_source,
             )
+
+
+def _header_secrets(data: Any) -> tuple[str, ...] | None:
+    """Reuse the bounded SDK credential redactor, including split stream deltas."""
+    record = data.get(CONF_CUSTOM_HTTP_HEADERS) if isinstance(data, Mapping) else None
+    headers = record.get("headers") if isinstance(record, Mapping) else None
+    if not isinstance(headers, Mapping):
+        return ()
+    secrets: set[str] = set()
+    for key, value in headers.items():
+        if isinstance(value, str) and value:
+            tokens = [value]
+            if str(key).lower() == "authorization" and " " in value:
+                tokens.append(value.split(" ", 1)[1].strip())
+            if str(key).lower() == "cookie":
+                # A gateway can echo just one session token, even the last.
+                for pair in value.split(";"):
+                    _, _, cookie = pair.partition("=")
+                    tokens.append(cookie.strip().strip('"'))
+            for token in tokens:
+                if token:
+                    prefix = token[:_CREDENTIAL_PREFIX_LENGTH]
+                    secrets.add(prefix)
+                    secrets.add(json.dumps(prefix)[1:-1])
+                    encoded = quote(prefix, safe="")
+                    # Change only escape digits. Token text is case sensitive.
+                    for variant in (
+                        encoded,
+                        re.sub(r"%[0-9A-F]{2}", lambda m: m[0].lower(), encoded),
+                    ):
+                        secrets.update((variant, variant.replace("%20", "+")))
+                    # Bound work per debug field and stream delta. Omit the
+                    # trace instead of retaining a partial credential list.
+                    if len(secrets) > 256:
+                        return None
+    # Only mask complete, simple metadata inline. Never classify a cookie,
+    # auth token, escaped spelling or truncated credential as metadata.
+    metadata = {
+        value
+        for key, value in headers.items()
+        if isinstance(value, str)
+        and (
+            str(key).lower() == "x-title"
+            or (str(key).lower() == "x-region" and re.fullmatch(r"[a-zA-Z]{2}", value))
+            or value.isdecimal()
+        )
+        and str(key).lower() not in {"authorization", "cookie", "api-key"}
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 -]{0,31}", value)
+        and not value.lower().startswith("sk-")
+        and not any(other != key and text == value for other, text in headers.items())
+        and not any(value.startswith(value[i:]) for i in range(1, len(value)))
+        and not any(value in other for other in secrets if other != value)
+    }
+    return tuple(
+        MaskedHeaderValue(secret) if secret in metadata else secret
+        for secret in secrets
+    )

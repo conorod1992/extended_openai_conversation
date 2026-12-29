@@ -281,7 +281,7 @@ async def test_advanced_model_change_displays_and_saves_one_effective_configurat
     assert suggested["reasoning_effort"] == "none"
     assert {"temperature", "top_p"} <= {str(key) for key in form["data_schema"].schema}
     handler.async_update_and_abort = lambda *args, **kwargs: kwargs
-    handler._get_reconfigure_subentry = lambda: None
+    handler._get_reconfigure_subentry = lambda: SimpleNamespace(data=handler.options)
     saved = await Flow.async_step_advanced(handler, {"temperature": 0.4, "top_p": 0.8})
     assert saved["data"]["reasoning_effort"] == "none"
     assert saved["data"]["temperature"] == 0.4
@@ -308,6 +308,6 @@ async def test_advanced_model_change_can_clear_an_unsupported_saved_tier():
         form["data_schema"]({"service_tier": "priority"})
 
     handler.async_update_and_abort = lambda *args, **kwargs: kwargs
-    handler._get_reconfigure_subentry = lambda: None
+    handler._get_reconfigure_subentry = lambda: SimpleNamespace(data=handler.options)
     saved = await Flow.async_step_advanced(handler, {"service_tier": "default"})
     assert saved["data"]["service_tier"] == "default"

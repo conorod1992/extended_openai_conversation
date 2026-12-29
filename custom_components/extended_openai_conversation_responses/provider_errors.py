@@ -17,6 +17,7 @@ from typing import Any, Literal
 import httpx
 from openai import APIConnectionError, AuthenticationError, OpenAIError
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
 
 from .const import (
@@ -24,6 +25,7 @@ from .const import (
     CONF_API_VERSION,
     CONF_BASE_URL,
     CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CUSTOM_HTTP_HEADERS,
     CONF_EXPLICIT_OPENAI_APIM,
     CONF_ORGANIZATION,
 )
@@ -448,6 +450,7 @@ def provider_authentication_snapshot(entry: Any) -> tuple[str, str]:
         data.get(CONF_API_PROVIDER),
         data.get(CONF_EXPLICIT_OPENAI_APIM) is True,
         data.get(CONF_CONNECTION_HEADERS_ONLY) is True,
+        data.get(CONF_CUSTOM_HTTP_HEADERS),
     ]
     fingerprint = hashlib.sha256(json.dumps(authentication).encode()).hexdigest()
     return str(getattr(entry, "entry_id", "")), fingerprint
@@ -458,6 +461,7 @@ class AuthenticationRejection:
     """One observed rejection. Another rejection of the same key is distinct."""
 
     authentication: tuple[str, str]
+    header_auth: bool = False
 
 
 def provider_failure_is_current(
@@ -480,15 +484,44 @@ def request_reauthentication(hass: Any, entry: Any, error: BaseException) -> boo
     """Start Home Assistant reauthentication for runtime authentication failures."""
     if classify_config_provider_error(error) != "invalid_auth":
         return False
+    # A late 401 must not reopen a Repair or flow after connection cleanup.
+    if isinstance(entry, ConfigEntry) and (
+        entry.disabled_by is not None
+        or hass.config_entries.async_get_entry(entry.entry_id) is not entry
+    ):
+        return False
     if entry is None or not provider_failure_is_current(entry, error):
         return False
+    from .custom_headers import masks_api_key
+
+    header_auth = masks_api_key(getattr(entry, "data", {}) or {})
     if isinstance(getattr(hass, "data", None), dict) and getattr(
         entry, "entry_id", None
     ):
         hass.data.setdefault(_AUTH_FAILURES, {})[entry.entry_id] = (
-            AuthenticationRejection(provider_authentication_snapshot(entry))
+            AuthenticationRejection(
+                provider_authentication_snapshot(entry), header_auth
+            )
         )
     try:
+        if header_auth:
+            error.__dict__["_eoai_header_auth"] = True
+            from homeassistant.helpers import issue_registry as ir
+
+            from .const import DOMAIN
+            from .migration_repairs import issue_owner
+
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                f"header_auth_{entry.entry_id}",
+                **issue_owner(entry),
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key="header_auth",
+                translation_placeholders={"connection": entry.title},
+            )
+            return True
         entry.async_start_reauth(hass)
     except Exception:
         _LOGGER.exception("Unable to start Extended OpenAI reauthentication flow")
@@ -511,6 +544,12 @@ def current_authentication_rejection(
     return None
 
 
+def forget_superseded_rejection(hass: Any, entry: Any) -> None:
+    """Retire an obsolete Repair after restoring or recovering a connection."""
+    if current_authentication_rejection(hass, entry) is None:
+        forget_provider_authentication_rejection(hass, entry)
+
+
 def provider_authentication_rejected(hass: Any, entry: Any) -> bool:
     """Return whether this connection's current credentials were rejected."""
     return current_authentication_rejection(hass, entry) is not None
@@ -531,7 +570,15 @@ def forget_provider_authentication_rejection(hass: Any, entry: Any) -> None:
     """Drop the entry's runtime warning on removal or credential replacement."""
     data = getattr(hass, "data", None)
     if isinstance(data, dict):
-        data.get(_AUTH_FAILURES, {}).pop(getattr(entry, "entry_id", None), None)
+        failure = data.get(_AUTH_FAILURES, {}).pop(
+            getattr(entry, "entry_id", None), None
+        )
+        if failure is not None and failure.header_auth:
+            from homeassistant.helpers import issue_registry as ir
+
+            from .const import DOMAIN
+
+            ir.async_delete_issue(hass, DOMAIN, f"header_auth_{entry.entry_id}")
 
 
 def provider_log_remediation(error: BaseException) -> str:
@@ -559,6 +606,11 @@ def provider_log_remediation(error: BaseException) -> str:
     if category == "invalid_schema":
         return "The provider rejected the requested output schema. Check the structure and the model's supported schema features"
     if category == "invalid_auth":
+        if getattr(error, "_eoai_header_auth", False) is True:
+            return (
+                "A custom header overrides the API key. Check the destination "
+                "and edit or remove the header under Configure → Custom HTTP headers"
+            )
         return (
             "Check the API key or reauthenticate this Extended OpenAI provider "
             "in Settings > Devices & services"

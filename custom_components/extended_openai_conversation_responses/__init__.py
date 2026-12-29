@@ -119,7 +119,7 @@ from .helpers import (
     new_agent_options,
 )
 from .intercom_services import async_setup_intercom_services
-from .live_subentry_updates import is_live_subentry_update
+from .live_subentry_updates import is_live_subentry_update, track_task_titles
 from .management_function_repair import async_prewarm_persisted_config_projection
 from .management_ui import async_setup_management_ui
 from .memory import get_memory_mode
@@ -253,7 +253,9 @@ async def _async_setup_integration(hass: HomeAssistant, config: ConfigType) -> N
     apply_openai_compatibility()
     await async_migrate_integration(hass, settle_provider_restores=True)
     from .agent_deletion import async_reconcile_with_retry, async_setup_agent_deletion
+    from .migration_repairs import setup_legacy_issue_cleanup
 
+    setup_legacy_issue_cleanup(hass)
     async_setup_agent_deletion(hass)
     await async_reconcile_with_retry(hass)
     await async_setup_delayed_tools(hass)
@@ -321,7 +323,12 @@ async def async_setup_entry(
 
     from .agent_deletion import KNOWN_AGENTS, async_reconcile_with_retry
     from .conversation_archive import async_start_archive_retention
-    from .provider_errors import provider_authentication_snapshot
+    from .provider_errors import (
+        clear_provider_authentication_rejection,
+        current_authentication_rejection,
+        forget_superseded_rejection,
+        provider_authentication_snapshot,
+    )
     from .usage import async_retry_unused_volatile_usage
 
     pending_rollback = hass.data.setdefault(_PENDING_SETUP_ROLLBACK, set())
@@ -349,7 +356,17 @@ async def async_setup_entry(
     if recovery_error is not None:
         raise recovery_error from None
 
+    forget_superseded_rejection(hass, entry)
     authentication_snapshot = provider_authentication_snapshot(entry)
+    skip_authentication = entry.data.get(
+        CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION
+    )
+    options = connection_options(entry.data)
+    rejection = current_authentication_rejection(hass, entry)
+    if rejection is not None and not skip_authentication:
+        options["on_probe_success"] = lambda: clear_provider_authentication_rejection(
+            hass, entry, rejection
+        )
     setup_error: (
         ConfigEntryAuthFailed | ConfigEntryError | ConfigEntryNotReady | None
     ) = None
@@ -360,12 +377,10 @@ async def async_setup_entry(
             base_url=entry.data.get(CONF_BASE_URL),
             api_version=entry.data.get(CONF_API_VERSION),
             organization=entry.data.get(CONF_ORGANIZATION),
-            skip_authentication=entry.data.get(
-                CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION
-            ),
+            skip_authentication=skip_authentication,
             api_provider=configured_api_provider(entry.data),
             allow_transient_probe_failure=True,
-            **connection_options(entry.data),
+            **options,
         )
     except ProviderEndpointError as err:
         setup_error = ConfigEntryError(str(err))
@@ -377,9 +392,19 @@ async def async_setup_entry(
         )
 
         if classify_config_provider_error(err) == "invalid_auth":
-            setup_error = ConfigEntryAuthFailed(
-                "API credentials are invalid or expired"
-            )
+            from .custom_headers import masks_api_key
+            from .provider_errors import request_reauthentication
+
+            if masks_api_key(entry.data):
+                if authentication_snapshot == provider_authentication_snapshot(entry):
+                    request_reauthentication(hass, entry, err)
+                setup_error = ConfigEntryError(
+                    "Provider authentication failed. Check Configure → Custom HTTP headers."
+                )
+            else:
+                setup_error = ConfigEntryAuthFailed(
+                    "API credentials are invalid or expired"
+                )
         else:
             log_provider_failure(
                 _LOGGER,
@@ -399,8 +424,16 @@ async def async_setup_entry(
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         sync_entry_model_lifecycle(hass, entry)
+        from .migration_repairs import watch_references
+
+        watch_references(hass, entry)
         await async_setup_templates(hass, entry.entry_id)
-        entry.async_on_unload(entry.add_update_listener(update_listener))
+        listener = (
+            track_task_titles(entry, update_listener)
+            if isinstance(entry, ConfigEntry)
+            else update_listener
+        )
+        entry.async_on_unload(entry.add_update_listener(listener))
         await _async_activate_global_effects(hass, entry.entry_id)
     except BaseException:
         pending_rollback.add(entry.entry_id)
@@ -441,6 +474,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if not unloaded:
         return False
+    from .repeat_protection import forget
+
+    forget(hass, entry.entry_id)
     # Core's reset returns early for an already-empty platform, before stopping
     # its poller, and destroy then removes it from the platform registry. Retire
     # only this successfully unloaded generation, using its captured owners.
@@ -584,6 +620,9 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from .agent_deletion import async_reconcile_with_retry
 
     sync_entry_model_lifecycle(hass, entry)
+    from .migration_repairs import review_references
+
+    review_references(hass, entry)
     if is_live_subentry_update():
         # Live management writes replace subentry.data in place. Conversation,
         # AI Task and sensor runtimes already consume that live object, while each
@@ -606,8 +645,10 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Erase private agent data and stop global effects after the final removal."""
     from .agent_deletion import async_delete_entry_data
+    from .migration_repairs import clear_reviews
     from .provider_errors import forget_provider_authentication_rejection
 
+    clear_reviews(hass, entry)
     try:
         await async_delete_entry_data(hass, entry)
     finally:

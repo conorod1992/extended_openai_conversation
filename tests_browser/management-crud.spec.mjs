@@ -117,6 +117,10 @@ test("Request Rules support create, precedence changes, reload, edit, and delete
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.getByRole("heading", {name: "Browser rule edited", exact: true})).toHaveCount(0);
   await expect(panel.getByRole("heading", {name: "Baseline rule", exact: true})).toBeVisible();
+  // Simulate Chrome 93–97 after the test backend has finished loading.
+  await page.evaluate(() => { delete window.structuredClone; });
+  await panel.getByRole("button", {name: "Create rule", exact: true}).first().click();
+  await expect(panel.locator("#rule-dialog")).toHaveJSProperty("open", true);
   await expectHarnessClean(page, pageErrors);
 });
 

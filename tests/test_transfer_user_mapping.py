@@ -91,6 +91,7 @@ async def test_restore_keeps_dormant_shortcut_selection_without_activating_it(
     mapped = await transfer.async_apply_user_scope_mappings(
         prepared, selected, plan["resolved"]
     )
+    assert mapped.reassigned_user_ids == (set() if same_install else {target_id})
     for saved in (mapped.config, mapped.raw_configuration):
         assert saved == {**config, "shortcut_creators": [target_id]}
         assert not shortcut_creator_ids(saved)
@@ -227,7 +228,7 @@ async def test_restore_requires_mapping_for_source_user_missing_on_destination()
     None
 ):
     hass = SimpleNamespace(
-        auth=_Auth([SimpleNamespace(id="destination-a", name="Destination user")])
+        auth=_Auth([SimpleNamespace(id="destination-a", name="Destination user", is_active=True)])
     )
     prepared = _prepared()
     selected = prepared.available_sections
@@ -242,9 +243,28 @@ async def test_restore_requires_mapping_for_source_user_missing_on_destination()
     ]
 
 
+@pytest.mark.parametrize("recipient", ["one", "two"])
+async def test_restore_identifies_same_name_recipients_through_preview(recipient):
+    users = [SimpleNamespace(id=key, name="Sam", is_active=True) for key in ("one", "two")]
+    hass = SimpleNamespace(auth=_Auth(users))
+    prepared = _prepared()
+    sections = [transfer.SECTION_PERSISTENT_MEMORY]
+    supplied = {"source-a": recipient}
+    plan = await transfer.async_user_scope_mapping_plan(hass, prepared, sections, supplied)
+    assert plan["destination_users"] == [
+        {"user_id": key, "name": f"Sam — HA user ID {key}"} for key in ("one", "two")
+    ]
+    assert plan["assignment_summary"] == f"Source user source-a → Sam (HA user ID {recipient})."
+    users[0].name = "Sally"
+    refreshed = await transfer.async_user_scope_mapping_plan(hass, prepared, sections, supplied)
+    assert refreshed["resolved"] == supplied
+    assert f"HA user ID {recipient}" in refreshed["assignment_summary"]
+    assert {row["name"] for row in refreshed["destination_users"]} == {"Sam", "Sally"}
+
+
 async def test_restore_uses_same_user_id_without_prompting_for_mapping() -> None:
     hass = SimpleNamespace(
-        auth=_Auth([SimpleNamespace(id="source-a", name="Same user")])
+        auth=_Auth([SimpleNamespace(id="source-a", name="Same user", is_active=True)])
     )
 
     plan = await transfer.async_user_scope_mapping_plan(
@@ -261,7 +281,7 @@ async def test_system_account_is_not_a_configured_voice_owner() -> None:
         auth=_Auth(
             [
                 SimpleNamespace(id="source-a", name="System", system_generated=True),
-                SimpleNamespace(id="destination-a", name="Person"),
+                SimpleNamespace(id="destination-a", name="Person", is_active=True),
             ]
         )
     )
@@ -306,7 +326,7 @@ async def test_restore_mapping_rewrites_every_selected_user_owned_surface() -> N
 
 async def test_restore_mapping_rejects_unknown_destination_user() -> None:
     hass = SimpleNamespace(
-        auth=_Auth([SimpleNamespace(id="destination-a", name="Destination user")])
+        auth=_Auth([SimpleNamespace(id="destination-a", name="Destination user", is_active=True)])
     )
 
     with pytest.raises(backup.BackupError, match="does not exist"):
@@ -328,7 +348,7 @@ async def test_personal_data_cannot_be_explicitly_mapped_to_ineligible_account(
         auth=_Auth(
             [
                 SimpleNamespace(id="blocked", name="Blocked", **ineligible),
-                SimpleNamespace(id="active", name="Active"),
+                SimpleNamespace(id="active", name="Active", is_active=True),
             ]
         )
     )
@@ -345,7 +365,7 @@ async def test_personal_data_cannot_be_explicitly_mapped_to_ineligible_account(
 
 async def test_ownership_merge_counts_distinct_personal_data_sources_even_with_same_id_destination():
     hass = SimpleNamespace(
-        auth=_Auth([SimpleNamespace(id="source-a", name="Existing owner")])
+        auth=_Auth([SimpleNamespace(id="source-a", name="Existing owner", is_active=True)])
     )
     prepared = _prepared()
     prepared.temporary_memories = [

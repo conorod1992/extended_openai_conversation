@@ -52,6 +52,7 @@ def test_invalid_native_endpoint_and_empty_environment_override_disallow_hosted_
 
 def test_operational_errors_return_safe_explanations():
     redirect = public_errors.CrossOriginRedirectBlocked()
+    assert "Capabilities > Function Tools" in str(redirect)
     bad_result = public_errors.SQLiteResultValueError()
     assert public_errors.safe_operational_explanation(redirect) == str(
         public_errors.CrossOriginRedirectBlocked()

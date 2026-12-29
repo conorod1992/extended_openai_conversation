@@ -194,6 +194,48 @@ async def test_journal_is_verified_before_first_destructive_write(
     assert hass.config_entries.updates == []
 
 
+@pytest.mark.parametrize("when", ["before", "during", "retained"])
+async def test_restore_checks_reassigned_users_through_commit(monkeypatch, when):
+    hass = FakeHass()
+    user = (await hass.auth.async_get_users())[0]
+    user.is_active = when == "during"
+    entry, subentry = _identity()
+    target, rollback = _states()
+    if when != "retained":
+        target.reassigned_user_ids = frozenset({user.id})
+    store = MemoryJournalStore()
+    applied = []
+
+    async def apply(_managers, prepared):
+        applied.append(prepared.title)
+        user.is_active = False
+
+    monkeypatch.setattr(restore_recovery, "_journal_store", lambda *_args: store)
+    monkeypatch.setattr(
+        restore_recovery, "_durable_managers", AsyncMock(return_value=participants())
+    )
+    monkeypatch.setattr(backup, "_snapshot_for_restore", AsyncMock(return_value=rollback))
+    monkeypatch.setattr(restore_recovery, "_apply_prepared", apply)
+    monkeypatch.setattr(restore_recovery, "_async_persist_config_entries", AsyncMock())
+    monkeypatch.setattr(restore_recovery, "reset_restored_runtime", MagicMock())
+
+    restore = restore_recovery.async_restore_backup_recoverably
+    if when == "retained":
+        await restore(hass, entry, subentry, target)
+        assert applied == ["Restored"]
+    else:
+        message = "active user" if when == "before" else "previous agent state was recovered"
+        with pytest.raises(backup.BackupError, match=message):
+            await restore(hass, entry, subentry, target)
+        if when == "before":
+            assert not store.saved
+            assert not applied
+        else:
+            assert applied == ["Restored", "Before restore"]
+        assert subentry.title == "Before restore"
+    assert store.data is None
+
+
 async def test_existing_pending_journal_blocks_a_new_restore(monkeypatch) -> None:
     """A retry cannot overwrite the only recovery copy of an older transaction."""
     hass = FakeHass()

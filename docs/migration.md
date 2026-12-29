@@ -2,6 +2,14 @@
 
 Extended OpenAI Conversation (Responses) began as a fork of `jekalmin/extended_openai_conversation`, but Home Assistant treats the two projects as separate integrations.
 
+## Breaking change for provider-switching automations
+
+Review scripts and automations that call `extended_openai_conversation_responses.change_config`.
+Changing the scheme, host or effective port now requires a different API key
+or explicit approval to reuse the saved key for the exact trusted origin.
+Skipping model-list validation does not bypass this check. Remove custom HTTP
+headers before switching origins. See the [connection update instructions](services.md#update-provider-settings).
+
 ## Upgrading this fork to 7.0.0
 
 Use this checklist to upgrade **Extended OpenAI Conversation (Responses)**
@@ -176,7 +184,7 @@ the OpenAI SDK need a compatible version. The original
 [2.0.2 manifest](https://github.com/jekalmin/extended_openai_conversation/blob/ceb3dc224c1d59e526a565818b618daafeae3855/custom_components/extended_openai_conversation/manifest.json)
 requires 2.21.x. The original
 [2.0.3 manifest](https://github.com/jekalmin/extended_openai_conversation/blob/9a93bfd5ceb64f04fe9d6112bbf2148ba4fa35fd/custom_components/extended_openai_conversation/manifest.json)
-requires 3.10.0 or later. This fork accepts 2.21.0 through 3.60.0.
+requires 3.10.0 or later. This fork accepts SDK versions from 2.21.0 up to, but excluding, 4.0.
 Home Assistant Core and its built-in OpenAI integration can narrow that range.
 
 The coexistence tests cover both setup orders, reloading each integration

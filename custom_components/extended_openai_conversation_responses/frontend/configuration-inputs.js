@@ -1,3 +1,4 @@
+import {characterCount, codePointLength} from "./character-count.js";
 import {CONFIGURATION_CONTROLS, applyConfigurationControl, configurationControlValue, recordReasoningChoice, restoreDisabledTimeout} from "./configuration-controls.js";
 import {applyTargetedConfigDirty} from "./management-state-safety.js";
 import {refreshSettingEffects} from "./management-setting-metadata.js";
@@ -39,7 +40,7 @@ export function updateConfigurationControl(panel, control, eventType = "input") 
     if (key === "memory_retrieval_mode") setDependent(root, key, control.value === "hybrid");
     if (key === "prompt") {
       const counter = root.querySelector("#prompt-count");
-      if (counter) counter.textContent = `${control.value.length.toLocaleString()} characters`;
+      if (counter) counter.textContent = characterCount(codePointLength(control.value));
     }
     applyTargetedConfigDirty(panel, [key, restoreDisabledTimeout(panel, key)], control, false);
     refreshConfigurationSaveBar(panel);

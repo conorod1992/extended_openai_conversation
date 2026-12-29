@@ -66,7 +66,7 @@ If the light is off, ask Assist to turn on that specific light by name. Check th
 
 ## Choose a model and API mode
 
-As an administrator, use **Assistant → Model & provider** for the model, deployment, API format and supported reasoning and sampling controls. Changing sections preserves the assistant draft. Select **Save changes** to apply it.
+As an administrator, use **Assistant → Model & provider** for the model, deployment, API format and supported reasoning and sampling controls. In **Assistant → General**, check **Maximum response length (tokens)**. Changing sections preserves the assistant draft. Select **Save changes** to apply it.
 
 Once the basic agent works, enable optional features one at a time in **Capabilities → Web search & Skills** and **Data & Memory → Memory settings**.
 

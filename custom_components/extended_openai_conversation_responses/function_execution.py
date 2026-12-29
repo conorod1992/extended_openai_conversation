@@ -207,7 +207,7 @@ def validate_function_schema(schema: Mapping[str, Any]) -> tuple[str, ...]:
     for warning in warnings:
         _LOGGER.warning(
             "Function Tool schema uses a feature Extended OpenAI cannot validate "
-            "locally. Review the tool schema in Extended OpenAI > Functions. "
+            "locally. Review the tool schema in Extended OpenAI > Capabilities > Function Tools. "
             "Compatibility detail: %s",
             warning,
         )

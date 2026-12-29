@@ -8,6 +8,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Coroutine,
     Iterator,
     Mapping,
 )
@@ -17,6 +18,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 
 from .const import (
     CONF_ARCHIVE_RETENTION_DAYS,
@@ -36,6 +38,7 @@ from .const import (
     CONF_SATELLITE_PROVIDER_TIMEOUT,
     CONF_TEMPERATURE,
     CONF_TOP_P,
+    DOMAIN,
     USAGE_RETENTION_FIELDS,
 )
 from .read_only import read_only_enabled, require_read_only_preserved
@@ -96,6 +99,63 @@ def live_subentry_update() -> Iterator[None]:
 def is_live_subentry_update() -> bool:
     """Return whether the current update-listener task belongs to a live write."""
     return _LIVE_SUBENTRY_UPDATE.get()
+
+
+def track_task_titles(
+    entry: ConfigEntry,
+    listener: Callable[[HomeAssistant, ConfigEntry], Awaitable[None]],
+) -> Callable[[HomeAssistant, ConfigEntry], Coroutine[Any, Any, None]]:
+    """Keep title-only AI Task edits local to this loaded generation."""
+
+    def snapshot() -> tuple[tuple[Any, ...], dict[str, str]]:
+        # Core edits subentries in place, replacing their data mapping on write.
+        # Capture values before the next notification, not the mutable entry.
+        titles = {}
+        settings = []
+        for key, sub in entry.subentries.items():
+            task = sub.subentry_type == "ai_task_data"
+            if task:
+                titles[key] = sub.title
+            settings.append(
+                (key, id(sub), sub.unique_id, sub.data, None if task else sub.title)
+            )
+        return (
+            entry.data,
+            entry.options,
+            entry.title,
+            entry.unique_id,
+            entry.disabled_by,
+            entry.pref_disable_new_entities,
+            entry.pref_disable_polling,
+            settings,
+        ), titles
+
+    previous = snapshot()
+
+    async def updated(hass: HomeAssistant, current: ConfigEntry) -> None:
+        nonlocal previous
+        old_settings, old_titles = previous
+        settings, titles = previous = snapshot()
+        if settings == old_settings and titles != old_titles:
+            registry = dr.async_get(hass)
+            devices = {
+                identifier: device
+                for device in dr.async_entries_for_config_entry(
+                    registry, entry.entry_id
+                )
+                for identifier in device.identifiers
+            }
+            for key, title in titles.items():
+                if old_titles[key] != title:
+                    device = devices.get((DOMAIN, key))
+                    if device is not None:
+                        registry.async_update_device(device.id, name=title)
+            with live_subentry_update():
+                await listener(hass, current)
+            return
+        await listener(hass, current)
+
+    return updated
 
 
 def _same_numeric_types(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:

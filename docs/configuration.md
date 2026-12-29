@@ -45,7 +45,7 @@ Legacy panel routes such as `/configuration`, `/tools`, `/guest`, `/memories`, `
 
 ## Backup & Restore
 
-Under **Usage & Maintenance → Backup & Restore**, choose **Full Backup (private)** to export supported saved data for the selected agent, or **Custom (private)** to select sections. Private exports preserve inline credentials and include the parent provider connection when configuration is selected. These files are not encrypted. Existing Shareable Setup and configuration export files remain importable.
+Under **Usage & Maintenance → Backup & Restore**, choose **Full Backup (private)** to export supported saved data for the selected agent, or **Custom (private)** to select sections. Private exports preserve inline credentials and include the parent provider connection when configuration is selected, except for connections with [custom HTTP headers](getting-started/manage-connection.md#custom-http-headers). Those connections are omitted. These files are not encrypted. Existing Shareable Setup and configuration export files remain importable.
 
 Restore previews the sections that will replace destination data, any necessary user mappings, and changes that could affect privacy or retention. **Also restore the provider connection** is an explicit choice because the connection may be shared by other assistants. EOAI verifies that those assistants can use the replacement connection and applies it in the same recoverable transaction as the selected agent data. After an interruption, recovery rolls back an uncommitted restore or completes a committed one before the affected assistant or connection can be used again.
 
@@ -105,13 +105,13 @@ For adding and organising tools, open **Capabilities → Function Tools**. For a
 | **Include exposed entity context** | On for direct OpenAI, off for guided compatible and Azure setup | Adds compact exposed entity names, states, and genuine aliases as volatile integration context. |
 | **Chat model** | `gpt-6.1-terra` for new direct OpenAI assistants | Model or Azure deployment name sent to the configured provider. Guided compatible and Azure connections use the model or deployment chosen during setup. |
 | **Provider API format** | Auto for direct OpenAI | Choose Chat Completions or Responses in **Assistant → Model & provider**. Guided compatible and Azure setup uses the selected format. |
-| **Listen for a follow-up** | HA Default | Controls immediate voice follow-ups. |
+| **Listen for a follow-up** | HA Default | Controls immediate voice follow-ups under **Assistant → Spoken response**. |
 | **Web search** | Off | Enables OpenAI hosted Web Search when supported. |
 | **Web search detail** | Low | Controls Web Search retrieval breadth. |
 | **Long-term memory** | Off | Enables Manual or Automatic persistent memory. |
 | **Allow the assistant to use Knowledge** | Off | Enables on-demand model search and retrieval of maintained per-agent Knowledge sources. |
 | **Automatically include memories** | 3 | Maximum memories selected using the effective AI input of the first eligible model-handled turn and reused for that conversation. |
-| **Maximum response length (tokens)** | 500 | Limits output tokens per provider call, including reasoning tokens where the provider counts them against output. A turn that uses tools can make several calls. |
+| **Maximum response length (tokens)** | 500 | Set the output token limit per provider call in **Assistant → General**. This includes reasoning tokens where the provider counts them against output. A turn that uses tools can make several calls. |
 | **Model reply limit (seconds)** | 180 | Time available across model rounds when Home Assistant supplies no satellite ID. This includes typed requests and some voice requests. |
 | **Satellite reply limit (seconds)** | 90 | Time available across model rounds when Home Assistant identifies an Assist satellite. |
 | **Tool-call limit per request** | 10 for direct OpenAI, 0 for guided compatible and Azure setup | Limits model-requested Function Tool executions within one turn; resets for the next turn. |
@@ -309,7 +309,7 @@ See [AI Task](features/ai-task.md).
 
 ## Refreshing model data
 
-Model capability metadata can be refreshed independently of the integration. Under **Assistant → Model & provider → Model parameters**, choose **Check for updates**, then review and explicitly **Apply vN update** if available. **Recovery options → Restore bundled data** returns to bundled capabilities without resetting the automatic check cadence. See [Model data catalogue](features/model-data.md) for the update, fallback, and storage details.
+Model capability metadata can be refreshed independently of the integration. Under **Assistant → Model & provider**, choose **Check for updates**, then review and explicitly **Apply vN update** if available. **Recovery options → Restore bundled data** returns to bundled capabilities without resetting the automatic check cadence. See [Model data catalogue](features/model-data.md) for the update, fallback, and storage details.
 
 
 ### Agent diagnostics for text-only configurations

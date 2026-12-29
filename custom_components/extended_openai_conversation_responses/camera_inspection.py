@@ -30,7 +30,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import API_MODE_RESPONSES, DOMAIN
 from .entity_context_cache import get_entity_prompt_metadata
-from .ha_permissions import require_active_ha_context
+from .ha_permissions import require_active_ha_context, verified_active
 from .helpers import is_native_openai_connection
 
 if TYPE_CHECKING:
@@ -123,7 +123,7 @@ async def async_camera_read_allowed(
     user = await hass.auth.async_get_user(user_id)
     return bool(
         user
-        and user.is_active
+        and verified_active(user)
         and (not admin_required or user.is_admin)
         and user.permissions.check_entity(entity_id, POLICY_READ)
     )

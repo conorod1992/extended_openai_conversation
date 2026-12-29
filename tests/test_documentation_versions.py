@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -119,3 +120,40 @@ def test_bad_render_does_not_pass_for_a_complete_site(
         ValueError, match="preview path" if collision else "Missing documentation"
     ):
         versions.build("7.0.2", checkout, tmp_path / "site")
+
+
+def test_stable_release_refresh_is_separate_from_validation():
+    workflow = yaml.safe_load(
+        (versions.ROOT / ".github/workflows/docs.yml").read_text()
+    )
+    events = workflow[True]
+    assert "release" not in events
+    assert events["workflow_dispatch"]["inputs"]["publish_guides"]["default"] is False
+    build = workflow["jobs"]["build"]
+    assert build["steps"][0]["with"]["ref"] == "${{ github.sha }}"
+    identify = next(step for step in build["steps"] if step.get("id") == "published")
+    assert identify["if"].startswith("github.ref == 'refs/heads/develop' &&")
+    assert "inputs.publish_guides == true" in identify["if"]
+    assert "releases/latest" in identify["run"]
+    assert workflow["jobs"]["deploy"]["if"] == "needs.build.outputs.tag != ''"
+
+
+def test_provider_switch_upgrade_sequence_is_linked_and_ordered():
+    docs = versions.ROOT / "docs"
+    heading = "Breaking change for provider-switching automations"
+    for filename in ("release-notes.md", "migration.md"):
+        notice = (docs / filename).read_text(encoding="utf-8")
+        warning = notice.split(heading, 1)[1]
+        assert "(services.md#update-provider-settings)" in warning.split("\n#", 1)[0]
+
+    guide = (docs / "services.md").read_text(encoding="utf-8")
+    section = guide.split("## Update provider settings\n", 1)[1].split("\n## ", 1)[0]
+    # The old service schema rejects the new field even for trusted origins.
+    steps = re.split(r"(?m)^\s*\d+\. ", section.lower())
+    assert len(steps) >= 6
+    assert "7.0.0 and 7.0.2 reject the `reuse_saved_key_for` field" in steps[0]
+    assert "pause" in steps[1]
+    assert "upgrade" in steps[2] and "restart" in steps[2]
+    assert "custom http headers" in steps[3]
+    assert "different api key" in steps[4] and "reuse_saved_key_for" in steps[4]
+    assert "test" in steps[5] and "re-enable" in steps[5]

@@ -1,6 +1,14 @@
 {
   "domain": "extended_openai_conversation_responses",
   "name": "Extended OpenAI Conversation (Responses)",
+  "after_dependencies": [
+    "energy",
+    "history",
+    "panel_custom",
+    "recorder",
+    "rest",
+    "scrape"
+  ],
   "codeowners": [
     "@conorod1992"
   ],
@@ -10,13 +18,8 @@
     "assist_pipeline",
     "assist_satellite",
     "conversation",
-    "energy",
-    "history",
+    "frontend",
     "http",
-    "panel_custom",
-    "recorder",
-    "rest",
-    "scrape",
     "websocket_api"
   ],
   "documentation": "https://github.com/conorod1992/extended_openai_conversation",
@@ -26,7 +29,7 @@
   "requirements": [
     "ijson==3.6.0",
     "jsonschema==4.26.0",
-    "openai>=2.21.0,<=3.60.0",
+    "openai>=2.21.0,<4",
     "regex>=2025.11.3",
     "zstandard>=0.24.0",
     "voluptuous-openapi==0.4.1"

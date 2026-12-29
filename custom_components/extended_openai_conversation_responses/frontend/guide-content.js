@@ -1,4 +1,9 @@
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
+import {pageMetadata} from "./frontend-navigation.js";
+
+const [azurePage, azureSection] = CONFIG_OWNER_BY_KEY.azure_model.split("/");
+const azureOwner = pageMetadata(azurePage);
+const azurePath = azureOwner.label + " → " + azureOwner.sections.find(item => item.id === azureSection).label;
 const [speechPage, speechSection] = CONFIG_OWNER_BY_KEY.continue_conversation.split("/");
 
 const paragraph = text => ({type:"p", text});
@@ -29,7 +34,7 @@ export const GUIDE_TOPICS = [
       paragraph("Some models have extra settings, such as reasoning effort or service tier. These only work if your chosen model and provider support them. Higher reasoning effort can improve answers to more difficult questions, but it may also make replies slower and use more tokens."),
       {type: "note", title: "Using a custom provider", text: "Choose OpenAI-compatible or local at setup. Use the exact model ID and start with Chat Completions if unsure. Turn off listing to type an ID. Optional checks may cost money and never enable tools."},
       paragraph("For temperature and Top P, enter a decimal such as 0.5 or 0,5. Leave the field blank for the provider default. For token limits and timeouts, enter whole numbers without grouping spaces or commas."),
-      paragraph("Auto uses model data before sending. It does not probe a provider or retry through another API. Keep the tool-call limit at zero for unknown model IDs. For Azure, enter the deployment name as the Chat model and set Azure underlying model in Assistant → General for capability checks."),
+      paragraph("Auto uses model data before sending. It does not probe a provider or retry through another API. Keep the tool-call limit at zero for unknown model IDs. For Azure, enter the deployment name as the Chat model and set Azure underlying model in " + azurePath + " for capability checks."),
       {type: "docs-link", path: "reference/compatibility/", text: "Provider and model compatibility"},
     ],
     action: {label: "Choose a model", page: "assistant", section: "model-responses"},
@@ -370,7 +375,7 @@ export const GUIDE_TOPICS = [
       {type: "steps", items: ["Home Assistant exposure decides which normal Home Assistant entities are available to Assist. It does not grant control by itself: model-driven actions also use the requesting Home Assistant user's permissions, with Extended OpenAI policies able to restrict access further.","Prompt and context settings decide which instructions and live Home Assistant information are prepared for model requests.","Memory, Knowledge and conversation archive decide which information is stored and may be retrieved again later.","Function Tools and hosted capabilities decide which extra actions or outside information the model is allowed to use.","Guest Mode places an additional, stricter visitor policy on top of your normal assistant setup.","Retention and deletion settings decide how long locally stored conversation history and detailed usage information are kept."]},
       {type: "note", title: "Stored locally does not always mean it will never be sent", text: "Recent eligible Short-term memories can be sent automatically, even when unrelated to the question. Retrieved memories, archive text and Knowledge tool results can also reach the provider. Knowledge results can include titles, descriptions, excerpts or a short source in full."},
       paragraph("Preview effective request shows assembled instructions, Home Assistant context and tools before provider-side handling or a user message."),
-      paragraph("Full backups can contain private instructions, memories, Knowledge sources, archived conversations and usage information. Private full backups include provider connection settings and API credentials and are not encrypted. Keep them private and store them securely."),
+      paragraph("Backups are not encrypted. They can contain prompts, memories, Knowledge, chats and usage and can include provider API credentials. Connections with custom HTTP headers are omitted. Recreate them under Configure → Custom HTTP headers."),
       paragraph("For an assistant used by several people, pay particular attention to voice identity, Guest Mode and which Home Assistant entities are exposed. These create more reliable privacy boundaries than simply putting an instruction in the prompt asking the AI model not to mention something."),
       paragraph("Review trusted Function Tools, scripts, file and shell access before allowing Guest conversations. System, datetime and exposed-entity templates and Request Rule conditions can read excluded states."),
       {type: "note", title: "Normal entity access", text: "Exposure never grants CONTROL permission. Extended OpenAI enforces Home Assistant user permissions and can narrow them."},
@@ -425,10 +430,10 @@ export const GUIDE_TOPICS = [
     title: "Backup & Restore",
     summary: "Create a private recovery or migration backup containing an agent's settings and retained Extended OpenAI data.",
     body: [
-      paragraph("Full Backup covers the assistant's supported saved data. Custom lets you choose sections. Existing Shareable Setup files can still be imported. Private backups include API credentials when Configuration is selected. Agent backups exclude Scheduled Actions, global Broadcast and Quiet Hours settings, installed Skill files and external dependencies."),
+      paragraph("Full Backup covers the assistant's supported saved data. Custom lets you choose sections. Existing Shareable Setup files can still be imported. Configuration can include provider API credentials. Agent backups exclude Scheduled Actions, global Broadcast and Quiet Hours settings, installed Skill files and external dependencies."),
       paragraph("Restore validates the file and replaces selected sections. Review user mappings and privacy warnings before confirming. Replacing a shared provider connection affects other agents that use it and is part of the same recoverable restore. Follow any restart instructions after an interruption. If the result is uncertain, check the saved state before retrying."),
       paragraph("Private ZIP limits are 160 MiB compressed and 320 MiB uncompressed. Legacy plain JSON imports are limited to 128 MiB of file data and 128 MiB of decoded source text."),
-      {type: "note", title: "Backup files can contain private data", text: "Full backups include provider API credentials and are not encrypted. Store them securely and do not share them as setup examples."},
+      {type: "note", title: "Backup files can contain private data", text: "Backups are not encrypted. Store them securely. Connections with custom HTTP headers are omitted."},
       {type: "docs-link", path: "features/backup-restore/", text: "Backup scope and restore recovery"},
     ],
     action: {label: "Open Backup & Restore", page: "usage-maintenance", section: "backup-restore"},

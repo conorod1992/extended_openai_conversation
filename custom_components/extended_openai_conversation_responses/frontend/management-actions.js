@@ -12,6 +12,7 @@ import {configKeyForControl, configurationControlValue, isTimeoutKey, numericErr
 import {pendingRetentionFields} from "./management-state-safety.js";
 import {resumeSecondaryReads} from "./management-secondary-reads.js";
 import {updateAgentPicker} from "./management-renderer.js";
+import {destinationHeading} from "./management-focus.js";
 import {assistantScopeLabel, restoreConfirmationFocus} from "./management-confirmation-scope.js";
 import {reconcileOverviewAssistant, resumeOverviewDetails} from "./overview-page.js";
 import {acknowledgeGuestConfigurationRevision} from "./management-page-drafts.js";
@@ -248,6 +249,16 @@ async function runFrontendMutation(panel, control, label, operation) {
   }
 }
 
+function focusConfiguration(panel, action, fields) {
+  const root = panel.shadowRoot;
+  if (root.activeElement || !panel.ownerDocument?.hasFocus()) return;
+  const button = root.querySelector(action);
+  const control = [...root.querySelectorAll("main [data-config]")].find(node =>
+    fields.has(node.dataset.config) && !node.disabled && node.getClientRects().length);
+  const target = button && !button.disabled && button.getClientRects().length ? button : control || destinationHeading(root);
+  target?.focus({preventScroll:true});
+}
+
 async function saveConfiguration(panel, button) {
   if (!panel._draft || !panel._selectedAgent?.() || panel._configurationSaving || panel._data?.is_admin === false) return;
   if (panel._eocRecoveryRead && configurationSubmissionIsCurrent(panel, panel._eocRecoveryRead)) return;
@@ -375,6 +386,7 @@ async function saveConfiguration(panel, button) {
   // Disabling Save can blur it before a network response arrives. Retain that
   // focus intent only until the next user interaction, including outside EOAI.
   const hadFocus = panel.shadowRoot.activeElement === button;
+  const focusFields = new Set(dirty);
   let restoreErrorFocus = hadFocus;
   const focusDocument = panel.ownerDocument;
   const relinquishErrorFocus = () => { restoreErrorFocus = false; };
@@ -496,6 +508,9 @@ async function saveConfiguration(panel, button) {
     if (shared) panel.shadowRoot.dispatchEvent(new Event("eoc-config-dirty-changed"));
     const discard = panel.shadowRoot.querySelector("#revert-config");
     if (discard) discard.disabled = false;
+    if (restoreErrorFocus && panel._viewKey?.() === submission.view && configurationSubmissionIsCurrent(panel, submission)) {
+      focusConfiguration(panel, "#save-config", focusFields);
+    }
   }
 }
 
@@ -531,18 +546,19 @@ export function bindSingleRequestSave(panel) {
       event.stopImmediatePropagation();
       const discard = event.target.closest("#revert-config");
       if (discard.disabled || panel._configurationSaving || !panel._configData?.config) return;
+      const focused = root.activeElement === discard;
+      const fields = new Set(panel._eocDirtyConfigKeys);
       const shared = Boolean(discard.closest("#eoc-shared-configuration-bar"));
       if (root.__eocConfigurationInputs) root.__eocConfigurationInputs.pendingCapabilityControl = null;
       discardConfigurationDraft(panel);
       if (shared) {
         syncSharedConfigurationBar(panel);
         root.dispatchEvent(new Event("eoc-config-dirty-changed"));
-        return;
+      } else {
+        panel._eocMainMarkup = null;
+        panel._render();
       }
-      // Save acknowledgements can insert this bar after a feature bound its
-      // original controls. Delegation also covers those newly created buttons.
-      panel._eocMainMarkup = null;
-      panel._render();
+      if (focused) focusConfiguration(panel, "#revert-config", fields);
       return;
     }
     let button = event.target?.closest?.("#save-config");

@@ -484,8 +484,8 @@ async def test_transfer_mapping_plan_reports_and_resolves_missing_users(hass) ->
     )
     hass.auth.async_get_users = AsyncMock(
         return_value=[
-            SimpleNamespace(id="existing", name="Existing"),
-            SimpleNamespace(id="target", name="Target"),
+            SimpleNamespace(id="existing", name="Existing", is_active=True),
+            SimpleNamespace(id="target", name="Target", is_active=True),
         ]
     )
 

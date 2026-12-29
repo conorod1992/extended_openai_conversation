@@ -494,7 +494,7 @@ async def test_local_action_failure_unloads_script_and_clears_active_executor() 
     logger.exception.assert_not_called()
     level, _, operation, error_type, _ = logger.log.call_args.args
     assert level == rr.logging.ERROR
-    assert "Extended OpenAI > Request Rules" in operation
+    assert "Extended OpenAI > Capabilities > Request Rules" in operation
     assert rule["id"] in operation
     assert error_type == "RuntimeError"
     assert "boom" not in str(logger.log.call_args)

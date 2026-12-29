@@ -252,7 +252,7 @@ async def test_restore_precondition_runs_under_exclusivity_before_materializatio
 async def test_transfer_ignores_mapping_for_existing_or_unrelated_owner(hass):
     prepared = _prepared()
     hass.auth.async_get_users = AsyncMock(
-        return_value=[SimpleNamespace(id="source-a", name="Alice")]
+        return_value=[SimpleNamespace(id="source-a", name="Alice", is_active=True)]
     )
     plan = await transfer.async_user_scope_mapping_plan(
         hass,

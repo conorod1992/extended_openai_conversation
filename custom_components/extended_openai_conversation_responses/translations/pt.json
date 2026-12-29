@@ -6,7 +6,8 @@
             "provider_update_uncertain": "Não foi possível confirmar a atualização. Verifique a entrada e execute o diagnóstico antes de tentar novamente.",
             "provider_updated": "O Home Assistant aceitou as definições da ligação. Após a configuração, verifique o estado da entrada e execute o diagnóstico de cada assistente. O acesso ao modelo ainda não foi verificado.",
             "reauth_successful": "O Home Assistant aceitou a chave. Confirme se a entrada é carregada e execute o diagnóstico para verificar o acesso.",
-            "reauth_failed": "Ligação ao fornecedor não encontrada. Reabra as definições e tente novamente."
+            "reauth_failed": "Ligação ao fornecedor não encontrada. Reabra as definições e tente novamente.",
+            "header_masks_key": "Um cabeçalho substitui a chave API. Edite-o em Configurar → Cabeçalhos HTTP personalizados ou remova-o antes de trocar a chave."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Verifique o fornecedor, o URL HTTP ou HTTPS completo e a versão da API do Azure. Escolha Azure para recursos do Azure. Remova credenciais e fragmentos do URL.",
@@ -30,7 +31,9 @@
             "setup_result_failed": "A chamada de teste chegou, mas o modelo deu um resultado incorreto. Verifique o formato ou continue apenas com texto.",
             "setup_timed_out": "O teste excedeu o tempo limite e pode ser cobrado. Volte a selecioná-lo para repetir ou continue sem verificação.",
             "setup_azure_environment": "Um ponto final do Azure com versão por data pode usar AZURE_OPENAI_AD_TOKEN em vez desta chave. Verifique a opção ou use o ponto final v1 se a implementação o suportar.",
-            "setup_pending": "Já existe um teste em curso. Aguarde o resultado. Não foi enviado outro teste."
+            "setup_pending": "Já existe um teste em curso. Aguarde o resultado. Não foi enviado outro teste.",
+            "header_destination": "Limpar cabeçalhos HTTP personalizados. Ignorar estes cabeçalhos na verificação e remover ao guardar. Introduza uma chave para o destino.",
+            "header_masks_key": "Um cabeçalho substitui a chave API. Edite-o em Configurar → Cabeçalhos HTTP personalizados ou remova-o antes de trocar a chave."
         },
         "step": {
             "reconfigure": {
@@ -41,13 +44,15 @@
                     "base_url": "URL base",
                     "api_version": "Versão da API do Azure",
                     "organization": "Organização",
-                    "skip_authentication": "Ignorar a verificação da lista de modelos"
+                    "skip_authentication": "Ignorar a verificação da lista de modelos",
+                    "clear_custom_headers": "Limpar cabeçalhos HTTP personalizados"
                 },
                 "data_description": {
                     "base_url": "Introduza o ponto final completo com o caminho. Para ligar diretamente ao OpenAI, use `{openai_base_url}`. Omita nomes de utilizador, palavras-passe e fragmentos do URL.",
                     "api_version": "Para pontos finais antigos do Azure, indique a versão ou configure OPENAI_API_VERSION. Deixe em branco para /openai/v1/.",
                     "organization": "Deixe em branco para usar o valor predefinido do SDK. A organização guardada na entrada será removida.",
-                    "skip_authentication": "Apenas para gateways sem lista de modelos. Os pedidos continuam a usar a chave."
+                    "skip_authentication": "Apenas para gateways sem lista de modelos. Os pedidos continuam a usar a chave.",
+                    "clear_custom_headers": "Ignorar estes cabeçalhos na verificação e remover ao guardar. Introduza uma chave para o destino."
                 }
             },
             "reconfigure_confirm": {
@@ -57,11 +62,13 @@
                     "api_key": "Chave de API para este destino",
                     "confirm": "Verificar a chave junto deste fornecedor e aplicar a ligação",
                     "confirm_without_probe": "Aplicar a ligação sem testar a chave",
-                    "compatible_replies": "Usar respostas completas"
+                    "compatible_replies": "Usar respostas completas",
+                    "connection_headers_only": "Usar apenas cabeçalhos da conta desta ligação"
                 },
                 "data_description": {
                     "api_key": "Indique a chave do destino acima. A chave anterior não será copiada.",
-                    "compatible_replies": "Aguarda a resposta completa e inclui texto vazio nas chamadas de ferramentas do Chat. Desative para permitir streaming nos modelos compatíveis."
+                    "compatible_replies": "Aguarda a resposta completa e inclui texto vazio nas chamadas de ferramentas do Chat. Desative para permitir streaming nos modelos compatíveis.",
+                    "connection_headers_only": "Ignora cabeçalhos herdados de organização, projeto e personalizados. Introduza os dados pretendidos e mantenha a verificação de modelos antes de guardar."
                 }
             },
             "user": {
@@ -346,12 +353,18 @@
                 "menu_options": {
                     "test_agent": "Testar agente",
                     "manage_memory": "Gerir memórias",
-                    "manage_knowledge": "Gerir conhecimento"
+                    "manage_knowledge": "Gerir conhecimento",
+                    "repeat_protection": "Proteção contra repetições",
+                    "review_repeat": "Rever ação repetida",
+                    "custom_headers": "Cabeçalhos HTTP personalizados"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Executa verificações locais e envia no máximo um pedido curto ao modelo. O fornecedor pode cobrar pelo pedido.",
                     "manage_memory": "Abrir o painel de gestão de memórias do utilizador atual.",
-                    "manage_knowledge": "Abrir a gestão da biblioteca de conhecimento de cada agente."
+                    "manage_knowledge": "Abrir a gestão da biblioteca de conhecimento de cada agente.",
+                    "repeat_protection": "Cada ação protegida exige um utilizador autenticado desde a primeira tentativa. Colunas sem utilizador não podem executá-la. Suspende por 60 segundos ações nativas repetidas para o mesmo utilizador, assistente e alvos. Verifique o resultado. Guardar recarrega a ligação.",
+                    "review_repeat": "Verifique assistente, ação, alvos, ID do utilizador e segundos restantes ao abrir. A aprovação permite uma tentativa sem executar a ação.",
+                    "custom_headers": "Avançado · Cabeçalhos privados para todos os assistentes e tarefas de IA desta ligação. HTTP não é cifrado."
                 }
             },
             "test_agent": {
@@ -376,7 +389,112 @@
                 "data": {
                     "panel_path": "Caminho do painel de memória"
                 }
+            },
+            "repeat_protection": {
+                "title": "Proteção contra repetições",
+                "description": "Cada ação protegida exige um utilizador autenticado desde a primeira tentativa. Colunas sem utilizador não podem executá-la. Suspende por 60 segundos ações nativas repetidas para o mesmo utilizador, assistente e alvos. Verifique o resultado. Guardar recarrega a ligação.",
+                "data": {
+                    "lock_unlock": "Destrancar fechadura",
+                    "cover_open_cover": "Abrir porta, portão ou estore",
+                    "script_turn_on": "Executar um script"
+                }
+            },
+            "review_repeat": {
+                "title": "Rever ação repetida",
+                "description": "Verifique assistente, ação, alvos, ID do utilizador e segundos restantes ao abrir. A aprovação permite uma tentativa sem executar a ação.",
+                "data": {
+                    "operation": "Ação suspensa",
+                    "approve": "Permitir uma tentativa antes de expirar"
+                }
+            },
+            "custom_headers": {
+                "title": "Cabeçalhos HTTP personalizados",
+                "description": "Avançado · Cabeçalhos privados para todos os assistentes e tarefas de IA desta ligação. HTTP não é cifrado.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações por guardar **{count}** · Lista de modelos obtida **{test}**",
+                "menu_options": {
+                    "header_add": "Adicionar cabeçalho",
+                    "header_replace": "Substituir valor",
+                    "header_remove": "Remover do rascunho",
+                    "header_test": "Testar ligação",
+                    "header_save": "Guardar alterações",
+                    "header_discard": "Fechar sem guardar"
+                }
+            },
+            "header_value": {
+                "title": "Adicionar cabeçalho / Substituir valor",
+                "description": "Para {origin} · Substitui **{name}**. Introduza um valor fixo. Só pode mostrá-lo durante a introdução. Fechar elimina o rascunho. Limpe os campos e confirme para voltar ao rascunho.",
+                "data": {
+                    "name": "Nome do cabeçalho",
+                    "value": "Valor privado"
+                }
+            },
+            "header_replace": {
+                "title": "Substituir valor",
+                "data": {
+                    "name": "Nome do cabeçalho"
+                }
+            },
+            "header_remove": {
+                "title": "Remover do rascunho",
+                "data": {
+                    "name": "Nome do cabeçalho"
+                }
+            },
+            "header_override": {
+                "title": "Permitir substituição",
+                "description": "**{name}** pode mudar a conta ou substituir a chave API em {origin}. Deixe desligado para cancelar.",
+                "data": {
+                    "approve": "Permitir substituição"
+                }
+            },
+            "header_test": {
+                "title": "Testar ligação",
+                "description": "Obter a lista mesmo com a verificação desligada. Não guarda nem testa modelos individuais.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações por guardar **{count}** · Lista de modelos obtida **{test}**",
+                "data": {
+                    "confirm": "Testar ligação"
+                }
+            },
+            "header_save": {
+                "title": "Guardar alterações",
+                "description": "Recarrega a ligação com os cabeçalhos indicados. Teste opcional. O HA guarda os valores com a chave API. O EOAI omite esta ligação das exportações privadas.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações por guardar **{count}** · Lista de modelos obtida **{test}**",
+                "data": {
+                    "confirm": "Guardar alterações"
+                }
+            },
+            "header_discard": {
+                "title": "Fechar sem guardar",
+                "description": "Eliminar o rascunho? Deixe desligado para continuar a editar.",
+                "data": {
+                    "confirm": "Continuar"
+                }
+            },
+            "header_reset": {
+                "title": "Cabeçalhos HTTP personalizados",
+                "description": "Cabeçalhos inválidos ou destino alterado. Começar do zero? Guardar substitui os cabeçalhos anteriores.",
+                "data": {
+                    "confirm": "Continuar"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Aprovado. Repita o pedido antes de expirar.",
+            "repeat_not_approved": "Recusado ou expirado. Verifique o resultado.",
+            "no_repeats": "Sem repetições pendentes.",
+            "options_changed": "As definições mudaram. Reabra e verifique.",
+            "header_admin": "É necessário um administrador ativo.",
+            "header_changed": "Acesso ou definições alterados. Volte a abrir a configuração.",
+            "header_address": "Verifique o endereço em Reconfigurar. Limpar cabeçalhos HTTP personalizados.",
+            "header_saved": "Cabeçalhos guardados. Verifique a ligação após recarregar.",
+            "header_uncertain": "Gravação incerta. Volte a abrir a configuração.",
+            "header_closed": "Fechado sem guardar.",
+            "header_discarded": "Fechado sem guardar."
+        },
+        "error": {
+            "header_duplicate": "Nome já utilizado. Substitua o valor.",
+            "header_reserved": "Cabeçalho gerido pelo cliente HTTP. Escolha outro.",
+            "header_name": "Nome de cabeçalho HTTP sem espaços, até 128 caracteres.",
+            "header_value": "1–8192 caracteres ASCII imprimíveis sem espaços nas extremidades.",
+            "header_limit": "Máximo de 32 cabeçalhos e 16 KiB no total.",
+            "header_probe": "Lista indisponível. Verifique o destino e as credenciais ou deixe desligado para voltar."
         }
     },
     "selector": {
@@ -707,7 +825,7 @@
         },
         "change_config": {
             "name": "Alterar configuração",
-            "description": "Atualiza a ligação partilhada ao fornecedor. Se omitir a chave, um novo ponto final pode receber a chave guardada. Use Reconfigurar para verificar primeiro o destino.",
+            "description": "Novo destino? Indique uma chave diferente ou confirme o endereço exato mesmo sem verificar os modelos.",
             "fields": {
                 "config_entry": {
                     "name": "Entrada de configuração",
@@ -736,6 +854,10 @@
                 "api_provider": {
                     "name": "Fornecedor da API",
                     "description": "Fornecedor da API (OpenAI ou Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Reutilizar a chave guardada para",
+                    "description": "Indique apenas uma origem de confiança com protocolo e porta se necessário. Deixe em branco para uma nova chave."
                 }
             }
         },
@@ -798,6 +920,18 @@
         "retired_model": {
             "title": "Modelos descontinuados de um assistente Extended OpenAI",
             "description": "O OpenAI rejeitou **{model}** para **{assistant}** após a data prevista de desativação (**{shutdown_at}**). Para um assistente de conversação, verifique Assistant → Model & provider e as substituições de modelo em Request Rules. Para um agente de tarefas de IA, escolha Reconfigurar nesse agente no Home Assistant."
+        },
+        "shared_assistant": {
+            "title": "Escolher um assistente específico",
+            "description": "{connection} tem vários assistentes. Verifique {items} e os modelos. Selecione uma entidade de conversação em vez do ID partilhado. Verifique separadamente a preferência por comandos locais e recarregue a integração."
+        },
+        "reselect_mcp": {
+            "title": "Verificar ferramentas do servidor",
+            "description": "A identidade do servidor para {connection} mudou ou está indisponível. Verifique {items} e o servidor. Remova e volte a selecionar as ferramentas de função afetadas."
+        },
+        "header_auth": {
+            "title": "Autenticação recusada",
+            "description": "Um cabeçalho substitui a chave API de {connection}. Verifique o destino e altere ou remova o cabeçalho em Configurar → Cabeçalhos HTTP personalizados. Teste e guarde."
         }
     }
 }

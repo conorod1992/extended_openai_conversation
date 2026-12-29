@@ -1650,6 +1650,26 @@ def require_new_restore_ready(hass: HomeAssistant, entry_id: str) -> None:
         raise backup.BackupError(str(err)) from err
 
 
+async def _async_require_eligible_recipients(
+    hass: HomeAssistant, recipient_ids: frozenset[str]
+) -> None:
+    """Check explicit transfers against current HA accounts, even after remapping."""
+    if not recipient_ids:
+        return
+    from .voice_identity_runtime import eligible_configured_voice_owner
+
+    eligible = {
+        user.id
+        for user in await hass.auth.async_get_users()
+        if eligible_configured_voice_owner(user)
+    }
+    if not recipient_ids.issubset(eligible):
+        raise backup.BackupError(
+            "A selected Home Assistant user is no longer available. "
+            "Preview the backup again and choose an active user."
+        )
+
+
 async def _async_restore_backup_recoverably(
     hass: HomeAssistant,
     entry: Any,
@@ -1829,6 +1849,8 @@ async def _async_restore_backup_recoverably(
         if await asyncio.to_thread(large_archive_document, journal):
             prepared.archive_disk_backed = rollback.archive_disk_backed = True
 
+        await _async_require_eligible_recipients(hass, prepared.reassigned_user_ids)
+
         # This is the write-ahead boundary. If it cannot be verified, no category
         # has changed and a possibly-written journal remains harmless recovery data.
         require_new_restore_ready(hass, entry_id)
@@ -1859,6 +1881,9 @@ async def _async_restore_backup_recoverably(
 
         try:
             await _apply_prepared(managers, prepared)
+            # Store writes yield. A deactivation here must still take the
+            # rollback path before the durable commit decision.
+            await _async_require_eligible_recipients(hass, prepared.reassigned_user_ids)
         except Exception as err:
             await _recover_failed_apply(
                 hass, entry, subentry, managers, store, rollback, err

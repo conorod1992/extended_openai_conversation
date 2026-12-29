@@ -6,9 +6,9 @@ import gzip
 import json
 from pathlib import Path
 
-from ci import check_frontend_bundle as bundle
 import pytest
 
+from ci import check_frontend_bundle as bundle
 from custom_components.extended_openai_conversation_responses import frontend_assets
 
 COMPONENT = Path(frontend_assets.__file__).parent
@@ -41,6 +41,12 @@ def test_management_bundle_fits_package_and_initial_delivery_limits() -> None:
     assert sizes.keys() == bundle.CEILINGS.keys()
     for name, value in sizes.items():
         assert 0 < value <= bundle.CEILINGS[name], name
+    panel = next(
+        part for part in _manifest().values() if part.get("name") == "management-core"
+    )
+    assert sizes["startup_javascript"] >= (
+        sizes["management_entry"] + (DIST / panel["file"]).stat().st_size
+    )
     assert sizes["startup_gzip"] < sizes["startup_plus_one_import_gzip"]
 
 
@@ -100,13 +106,13 @@ def test_bundle_counts_static_cycles_once_and_bounds_one_lazy_graph(
 def test_bundle_rejects_missing_or_stale_assets(package: Path) -> None:
     helper = package / "assets" / "helper.js"
     helper.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="Stale.*helper.js"):
+    with pytest.raises(ValueError, match=r"Stale.*helper\.js"):
         bundle.measure(package)
     helper.unlink()
-    with pytest.raises(ValueError, match="Missing.*helper.js"):
+    with pytest.raises(ValueError, match=r"Missing.*helper\.js"):
         bundle.measure(package)
     (package / "assets" / "second.js.gz").unlink()
-    with pytest.raises(FileNotFoundError, match="second.js.gz"):
+    with pytest.raises(FileNotFoundError, match=r"second\.js\.gz"):
         bundle.measure(package)
 
 

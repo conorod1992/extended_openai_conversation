@@ -62,6 +62,7 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_COMPATIBLE_REPLIES,
     CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CUSTOM_HTTP_HEADERS,
     CONF_MAX_TOKENS,
     CONF_ORGANIZATION,
     CONF_PROVIDER_TIMEOUT,
@@ -98,7 +99,9 @@ from .const import (
     MAX_PROVIDER_TIMEOUT,
     MIN_PROVIDER_TIMEOUT,
 )
+from .custom_headers import bound_to_destination, masks_api_key
 from .ha_schema import schema_for_ha
+from .header_flow import HeaderOptionsFlow
 from .helpers import (
     DEFAULT_OPENAI_SETUP_MODEL as DEFAULT_OPENAI_SETUP_MODEL,
     AzureEnvironmentConflict,
@@ -223,7 +226,7 @@ STEP_AZURE_CREDENTIALS_SCHEMA = vol.Schema(
 )
 
 
-class ExtendedOpenAIOptionsFlow(OptionsFlow):
+class ExtendedOpenAIOptionsFlow(HeaderOptionsFlow):
     """Native integration UI for agent testing and management-panel discovery."""
 
     _test_report: str = ""
@@ -241,7 +244,97 @@ class ExtendedOpenAIOptionsFlow(OptionsFlow):
         """Show integration-owned management actions."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["test_agent", "manage_memory", "manage_knowledge"],
+            menu_options=[
+                "test_agent",
+                "manage_memory",
+                "manage_knowledge",
+                "repeat_protection",
+                "review_repeat",
+                "custom_headers",
+            ],
+        )
+
+    _repeat_snapshot: dict[str, Any]
+    _repeat_choices: set[str]
+
+    async def async_step_repeat_protection(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Only change the selected actions on this connection."""
+        from .repeat_protection import CHOICES
+
+        entry = self.config_entry
+        if user_input is not None:
+            if dict(entry.options) != self._repeat_snapshot:
+                return self.async_abort(reason="options_changed")
+            return self.async_create_entry(
+                title="",
+                data={
+                    **entry.options,
+                    **{
+                        key: user_input[key]
+                        for key in (name.replace(".", "_") for name in CHOICES)
+                    },
+                },
+            )
+        self._repeat_snapshot = dict(entry.options)
+        return self.async_show_form(
+            step_id="repeat_protection",
+            data_schema=schema_for_ha(
+                vol.Schema(
+                    {
+                        vol.Required(
+                            key, default=entry.options.get(key) is True
+                        ): BooleanSelector()
+                        for key in (name.replace(".", "_") for name in CHOICES)
+                    }
+                )
+            ),
+        )
+
+    async def async_step_review_repeat(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """An approval cannot itself execute the held action."""
+        import asyncio
+
+        from .repeat_protection import approve, pending
+
+        entry = self.config_entry
+        if user_input is not None:
+            token = user_input["operation"]
+            if (
+                user_input["approve"]
+                and token in self._repeat_choices
+                and approve(self.hass, entry.entry_id, token)
+            ):
+                return self.async_abort(reason="repeat_approved")
+            return self.async_abort(reason="repeat_not_approved")
+        choices: list[SelectOptionDict] = []
+        now = asyncio.get_running_loop().time()
+        for item in pending(self.hass, entry.entry_id):
+            child = entry.subentries.get(item.agent)
+            if child is None:
+                continue
+            label = f"{child.title} ({item.agent}) · {item.operation} · {', '.join(item.targets)} · {item.caller} · {max(0, int(item.expires - now))} s"
+            choices.append(SelectOptionDict(value=item.token, label=label))
+        if not choices:
+            return self.async_abort(reason="no_repeats")
+        self._repeat_choices = {choice["value"] for choice in choices}
+        return self.async_show_form(
+            step_id="review_repeat",
+            data_schema=schema_for_ha(
+                vol.Schema(
+                    {
+                        vol.Required("operation"): SelectSelector(
+                            SelectSelectorConfig(
+                                options=choices, mode=SelectSelectorMode.DROPDOWN
+                            )
+                        ),
+                        vol.Required("approve", default=False): BooleanSelector(),
+                    }
+                )
+            ),
         )
 
     async def async_step_manage_memory(
@@ -916,7 +1009,11 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             # A provider change replaces the entire connection. In particular,
             # don't carry a key, organisation or dated version to another host.
-            candidate = {**change.original, **user_input}
+            replacement = dict(user_input)
+            clear_headers = replacement.pop("clear_custom_headers", False)
+            candidate = {**change.original, **replacement}
+            if clear_headers is True:
+                candidate.pop(CONF_CUSTOM_HTTP_HEADERS, None)
             candidate.pop(CONF_API_KEY, None)
             candidate.pop(CONF_COMPATIBLE_REPLIES, None)
             for key in (CONF_API_VERSION, CONF_ORGANIZATION):
@@ -927,9 +1024,21 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             except ProviderEndpointError:
                 errors["base"] = "invalid_reconfigure_endpoint"
             else:
-                self._connection = candidate
-                return await self.async_step_reconfigure_confirm()
+                if CONF_CUSTOM_HTTP_HEADERS in candidate and not bound_to_destination(
+                    candidate
+                ):
+                    errors["base"] = "header_destination"
+                elif masks_api_key(candidate):
+                    errors["base"] = "header_masks_key"
+                else:
+                    self._connection = candidate
+                    return await self.async_step_reconfigure_confirm()
         provider = api_provider_from_data(change.original)
+        extra: dict[Any, Any] = {}
+        if CONF_CUSTOM_HTTP_HEADERS in change.original:
+            extra[vol.Optional("clear_custom_headers", default=False)] = (
+                BooleanSelector()
+            )
         return self.async_show_form(
             step_id="reconfigure",
             last_step=False,
@@ -943,6 +1052,7 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                         vol.Required(CONF_BASE_URL): str,
                         vol.Optional(CONF_API_VERSION): str,
                         vol.Optional(CONF_ORGANIZATION): str,
+                        **extra,
                         vol.Optional(
                             CONF_SKIP_AUTHENTICATION, default=False
                         ): BooleanSelector(),
@@ -975,6 +1085,10 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 user_id = self.context.get("user_id")
                 try:
+                    if user_input.get(CONF_CONNECTION_HEADERS_ONLY):
+                        self._connection[CONF_CONNECTION_HEADERS_ONLY] = True
+                    elif not change.original.get(CONF_CONNECTION_HEADERS_ONLY):
+                        self._connection.pop(CONF_CONNECTION_HEADERS_ONLY, None)
                     if compatible and user_input.get(CONF_COMPATIBLE_REPLIES):
                         self._connection[CONF_COMPATIBLE_REPLIES] = True
                     else:
@@ -1017,6 +1131,17 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                     default=change.original.get(CONF_COMPATIBLE_REPLIES, False),
                 )
             ] = BooleanSelector()
+        if not change.original.get(CONF_CONNECTION_HEADERS_ONLY):
+            from .connection_review import new_destination
+
+            fields[
+                vol.Optional(
+                    CONF_CONNECTION_HEADERS_ONLY,
+                    default=new_destination(
+                        change.original, self._connection[CONF_BASE_URL]
+                    ),
+                )
+            ] = BooleanSelector()
         fields[vol.Required(confirm, default=False)] = BooleanSelector()
         return self.async_show_form(
             step_id="reconfigure_confirm",
@@ -1037,6 +1162,8 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         if self._reauth_entry is None or self._reauth_entry.domain != DOMAIN:
             return self.async_abort(reason="reauth_failed")
         self._reauth_data = dict(self._reauth_entry.data)
+        if masks_api_key(self._reauth_data):
+            return self.async_abort(reason="header_masks_key")
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(

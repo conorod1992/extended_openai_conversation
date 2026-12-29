@@ -52,8 +52,8 @@ jobs:
           echo "url=${HAOS_ASSET[1]}" >> "$GITHUB_OUTPUT"
           echo "name=${HAOS_ASSET[2]}" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare HA OS disk and CONFIG key disk
-        id: prepare
+      - name: Download HA OS image
+        id: download
         env:
           HAOS_URL: ${{ steps.haos.outputs.url }}
         run: |
@@ -61,7 +61,28 @@ jobs:
           WORK="${RUNNER_TEMP}/haos-vm"
           mkdir -p "$WORK"
 
-          curl -fL "$HAOS_URL" -o "$WORK/haos.qcow2.xz"
+          if status="$(curl -fL --connect-timeout 20 --max-time 600 \
+            --retry 4 --retry-max-time 240 --retry-connrefused --remove-on-error \
+            -w '%{http_code}' -o "$WORK/haos.qcow2.xz.part" "$HAOS_URL")"; then
+            mv "$WORK/haos.qcow2.xz.part" "$WORK/haos.qcow2.xz"
+          else
+            code=$?
+            case "$code:$status" in
+              22:408|22:429|22:500|22:502|22:503|22:504|6:*|7:*|18:*|28:*|52:*|56:*)
+                echo "transient_read=true" >> "$GITHUB_OUTPUT" ;;
+            esac
+            exit "$code"
+          fi
+
+      - name: Confirm transient setup read failure
+        if: failure() && (steps.haos.outputs.transient_read == 'true' || steps.download.outputs.transient_read == 'true')
+        run: echo "Transient setup read failed after bounded retries."
+
+      - name: Prepare HA OS disk and CONFIG key disk
+        id: prepare
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/haos-vm"
           xz -d "$WORK/haos.qcow2.xz"
           qemu-img resize "$WORK/haos.qcow2" 32G
 

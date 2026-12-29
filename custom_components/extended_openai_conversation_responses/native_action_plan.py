@@ -38,6 +38,7 @@ from .ha_service_compat import (
 )
 from .regex_execution import match_native_schema_keys
 from .safety_hardening import _validate_execute_service_request
+from .targetless_lookup import LOOKUPS, LookupGrant, async_lookup_grant
 
 _VERSION = 1
 _MULTI = "execute_service"
@@ -283,6 +284,7 @@ class PreparedNativeAction:
     delegates: PowerDelegates
     require_due: Callable[[], None] | None = None
     fixed_targets: bool = False
+    lookup: LookupGrant | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,6 +363,10 @@ def require_current_action(hass: HomeAssistant, prepared: PreparedNativeAction) 
         raise HomeAssistantError(
             "Home Assistant service or targets changed after preparation"
         )
+    if prepared.lookup is not None:
+        if action.scope or prepared.fixed_targets:
+            raise HomeAssistantError("Invalid lookup target scope")
+        prepared.lookup.check(hass, prepared.service_data.processed)
     if prepared.fixed_targets:
         _require_fixed_targets(hass, action.scope, prepared.service_data.processed)
     require_available = action_requires_available_entities(
@@ -384,13 +390,14 @@ async def async_authorize_prepared_action(
 
     action = prepared.action
     require_current_action(hass, prepared)
-    NativeFunction().validate_service_targets(
-        hass,
-        prepared.service_data.processed,
-        exposed_entities,
-        domain=action.domain,
-        service=action.service,
-    )
+    if prepared.lookup is None:
+        NativeFunction().validate_service_targets(
+            hass,
+            prepared.service_data.processed,
+            exposed_entities,
+            domain=action.domain,
+            service=action.service,
+        )
     await async_authorize_ha_action(
         hass,
         action.domain,
@@ -415,6 +422,7 @@ async def async_prepare_native_plan(
     fixed_targets: bool = False,
     authored_spec: Mapping[str, Any] | None = None,
     authored_arguments: Mapping[str, Any] | None = None,
+    lookup_policy: Callable[[], Any] | None = None,
 ) -> PreparedNativePlan:
     """Prepare every member before admission or dispatch. A saved plan fixes scope."""
     from .functions.native import NativeFunction
@@ -460,9 +468,24 @@ async def async_prepare_native_plan(
                 record["service"],
                 record["service_data"],
             )
-            native.validate_service_targets(
-                hass, data, exposed_entities, domain=domain, service=service
-            )
+            lookup = None
+            if (domain, service) in LOOKUPS:
+                if fixed_targets or len(records) != 1:
+                    raise HomeAssistantError(
+                        "Targetless lookups must run alone and immediately"
+                    )
+                lookup = await async_lookup_grant(
+                    hass,
+                    context,
+                    record,
+                    authored_spec,
+                    batch=implementation == _MULTI,
+                    policy=lookup_policy,
+                )
+            else:
+                native.validate_service_targets(
+                    hass, data, exposed_entities, domain=domain, service=service
+                )
             service_data = prepare_native_service_data(hass, domain, service, data)
             scope = _scope(
                 hass,
@@ -489,6 +512,7 @@ async def async_prepare_native_plan(
                 ),
                 require_due,
                 fixed_targets,
+                lookup,
             )
             await async_authorize_prepared_action(hass, item, context, exposed_entities)
             prepared.append(item)

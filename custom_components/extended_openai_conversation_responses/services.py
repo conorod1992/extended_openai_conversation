@@ -58,6 +58,7 @@ from .const import (
     SERVICE_RELOAD_SKILLS,
 )
 from .guest_mode import async_get_guest_mode
+from .ha_permissions import verified_active
 from .ha_schema import schema_for_ha
 from .helpers import (
     api_provider_from_data,
@@ -124,6 +125,7 @@ QUERY_IMAGE_SCHEMA = vol.Schema(
 
 CHANGE_CONFIG_SCHEMA = vol.Schema(
     {
+        vol.Optional("reuse_saved_key_for"): str,
         vol.Required("config_entry"): selector.ConfigEntrySelector(
             {
                 "integration": DOMAIN,
@@ -344,7 +346,7 @@ async def _async_require_service_admin(hass: HomeAssistant, call: ServiceCall) -
     if user_id is None:
         return
     user = await hass.auth.async_get_user(user_id)
-    if user is None or not user.is_admin:
+    if user is None or not verified_active(user) or not user.is_admin:
         raise HomeAssistantError("Administrator permission is required")
 
 
@@ -356,7 +358,7 @@ async def _async_personal_memory_owner(hass: HomeAssistant, call: ServiceCall) -
 
         if valid_voice_user_id(user_id):
             user = await hass.auth.async_get_user(user_id)
-            if user is not None and user.is_active and not user.system_generated:
+            if user is not None and verified_active(user) and not user.system_generated:
                 return user_id
     raise HomeAssistantError("Memory actions require an active Home Assistant user")
 
@@ -367,35 +369,73 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
     async def query_image(call: ServiceCall) -> ServiceResponse:
         """Query an image."""
         await _async_require_service_admin(hass, call)
-        entry = None
-        authentication = None
-        try:
-            if "max_tokens" in call.data and call.data["max_tokens"] in (None, ""):
-                raise HomeAssistantError("Output token limit is required")
-            entry = hass.config_entries.async_get_entry(call.data["config_entry"])
-            if entry is None or entry.domain != DOMAIN:
-                raise HomeAssistantError("Config entry not found")
-            if getattr(entry, "state", None) is not ConfigEntryState.LOADED:
-                raise HomeAssistantError("Config entry is not loaded")
-            from .provider_credentials import require_provider_restore_complete
+        if "max_tokens" in call.data and call.data["max_tokens"] in (None, ""):
+            raise HomeAssistantError("Output token limit is required")
+        entry = hass.config_entries.async_get_entry(call.data["config_entry"])
+        if entry is None or entry.domain != DOMAIN:
+            raise HomeAssistantError("Config entry not found")
+        if getattr(entry, "state", None) is not ConfigEntryState.LOADED:
+            raise HomeAssistantError("Config entry is not loaded")
+        from .provider_credentials import require_provider_restore_complete
 
+        require_provider_restore_complete(hass, call.data["config_entry"])
+        # Setup can fail before assigning a runtime client. Do not parse
+        # images or make a provider request for an unavailable connection.
+        client = getattr(entry, "runtime_data", None)
+        if client is None:
+            raise HomeAssistantError("Config entry client is unavailable")
+        client_authentication = getattr(client, "_eoai_authentication_snapshot", None)
+        authentication = (
+            client_authentication
+            if isinstance(client_authentication, tuple)
+            else provider_authentication_snapshot(entry)
+        )
+
+        def current_entry() -> bool:
+            return (
+                hass.config_entries.async_get_entry(call.data["config_entry"]) is entry
+                and getattr(entry, "disabled_by", None) is None
+            )
+
+        def current_client() -> bool:
+            return (
+                current_entry()
+                and entry.state is ConfigEntryState.LOADED
+                and getattr(entry, "runtime_data", None) is client
+            )
+
+        async def require_current_query(*, before_send: bool) -> None:
+            await _async_require_service_admin(hass, call)
             require_provider_restore_complete(hass, call.data["config_entry"])
-            # Setup can fail before assigning a runtime client. Do not parse
-            # images or make a provider request for an unavailable connection.
-            client = getattr(entry, "runtime_data", None)
-            if client is None:
-                raise HomeAssistantError("Config entry client is unavailable")
-            client_authentication = getattr(
-                client, "_eoai_authentication_snapshot", None
-            )
-            authentication = (
-                client_authentication
-                if isinstance(client_authentication, tuple)
-                else provider_authentication_snapshot(entry)
-            )
+            # Never send images through a retired client. A completed result
+            # can survive a title-only reload of the same provider connection.
+            live = getattr(entry, "runtime_data", None)
+            changed = not (
+                current_client() if before_send else current_entry()
+            ) or authentication != provider_authentication_snapshot(entry)
+            if not changed and live is not None and live is not client:
+                # The SDK may resolve an endpoint or account from the environment.
+                changed = getattr(
+                    live, "_eoai_authentication_snapshot", authentication
+                ) != authentication or any(
+                    getattr(live, field, None) != getattr(client, field, None)
+                    for field in ("base_url", "organization", "project")
+                )
+            if changed:
+                phase = (
+                    "preparing images" if before_send else "waiting for image analysis"
+                )
+                raise HomeAssistantError(f"Provider connection changed while {phase}")
+
+        try:
             entry_data = getattr(entry, "data", {})
-            model = call.data.get("model")
-            if model is None:
+            if "model" in call.data:
+                model = call.data["model"].strip()
+                if not model:
+                    raise HomeAssistantError(
+                        "Model cannot be blank. Omit model to use the connection default."
+                    )
+            else:
                 model = (
                     "gpt-6-luna"
                     if is_native_openai_connection(entry_data, client=client)
@@ -417,11 +457,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             image_params = await hass.async_add_executor_job(
                 prepare_image_params, hass, call.data["images"]
             )
-            require_provider_restore_complete(hass, call.data["config_entry"])
-            if authentication != provider_authentication_snapshot(entry):
-                raise HomeAssistantError(
-                    "Provider connection changed while preparing images"
-                )
+            await require_current_query(before_send=True)
             rejection = current_authentication_rejection(hass, entry)
 
             if api_mode == API_MODE_RESPONSES:
@@ -491,7 +527,9 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             response_dict: dict[str, Any] = response.model_dump()
             _LOGGER.debug("Image query completed using %s", model)
         except OpenAIError as err:
-            if provider_failure_is_current(entry, err, authentication=authentication):
+            if current_client() and provider_failure_is_current(
+                entry, err, authentication=authentication
+            ):
                 log_provider_failure(
                     _LOGGER, "Image query provider request failed", err
                 )
@@ -501,7 +539,9 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                 message = PREVIOUS_CONNECTION_FAILURE
             provider_failure = HomeAssistantError(f"Error generating image: {message}")
         else:
-            clear_provider_authentication_rejection(hass, entry, rejection)
+            await require_current_query(before_send=False)
+            if current_client():
+                clear_provider_authentication_rejection(hass, entry, rejection)
             return response_dict
         raise provider_failure from None
 
@@ -532,7 +572,19 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         new_data.update(updates)
         if CONF_API_PROVIDER in updates:
             save_explicit_apim_provider(new_data)
+        if CONF_API_KEY in updates:
+            from .custom_headers import require_visible_key
+
+            require_visible_key(new_data)
+        from .connection_review import review_change
         from .provider_credentials import ProviderChange
+
+        review_change(
+            dict(entry.data),
+            new_data,
+            call.data.get("reuse_saved_key_for"),
+            organization_supplied=CONF_ORGANIZATION in updates,
+        )
 
         _LOGGER.debug(
             "Updating config entry %s fields: %s",

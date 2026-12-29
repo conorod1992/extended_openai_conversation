@@ -16,10 +16,13 @@ test("only static dependencies of the current panel belong to its shared chunk",
       return parents && {importers:parents, dynamicImporters:[panel]} || null;
     },
   };
-  for (const id of ["common", "shell", "cycle", "cycle-child"]) {
+  for (const id of [panel, "common", "shell", "cycle", "cycle-child"]) {
     expect(managementCoreChunk(id, graph)).toBe("management-core");
   }
-  for (const id of [panel, "editor", "editor-a", "editor-b", "missing", "different"]) {
+  for (const id of ["/integration/frontend/management-loader.js", "\0vite/preload-helper.js"]) {
+    expect(managementCoreChunk(id, graph)).toBe("management");
+  }
+  for (const id of ["editor", "editor-a", "editor-b", "missing", "different"]) {
     expect(managementCoreChunk(id, graph)).toBeNull();
   }
   importers.set("shell", []);

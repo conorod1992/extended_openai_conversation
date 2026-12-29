@@ -152,7 +152,7 @@ async def test_invocation_origin_restores_caller_on_all_exits(
         return "done"
 
     entity._async_process_with_continuity = boundary
-    with bind_request_satellite("assist_satellite.parent"):
+    with bind_request_satellite(hass, "assist_satellite.parent"):
         if failure:
             with pytest.raises(failure):
                 await invoke(satellite=satellite)

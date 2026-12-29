@@ -285,3 +285,18 @@ def test_shell_comments_do_not_break_literal_path_guard(tmp_path, command):
 def test_comment_handling_does_not_hide_following_absolute_paths(tmp_path, command):
     with pytest.raises(ValueError, match="outside working dir"):
         BashFunction()._guard_command(command, tmp_path, True)
+
+
+def test_repeat_refusals_only_publish_fixed_guidance():
+    from custom_components.extended_openai_conversation_responses import public_errors as pe
+    from homeassistant.exceptions import HomeAssistantError
+
+    for problem in pe.RepeatProblem:
+        error = pe.RepeatRefusal(problem)
+        error.args = ("private-service-arguments",)
+        assert str(pe.sanitize_backend_error(error)) == problem.value
+        assert pe.safe_operational_explanation(error) == problem.value
+
+    forged = HomeAssistantError("Repeat held. private-service-arguments")
+    assert type(pe.sanitize_backend_error(forged)) is pe.SanitizedBackendError
+    assert pe.safe_operational_explanation(forged) is None

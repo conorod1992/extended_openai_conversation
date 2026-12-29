@@ -3,6 +3,8 @@ import {readFile} from "node:fs/promises";
 
 import {
   diagnosticsAuthenticationRejected,
+  enhanceProviderSettings,
+  enhanceDiagnostics,
   providerCredentialScope,
   updateProviderApiKey,
 } from "../custom_components/extended_openai_conversation_responses/frontend/management-provider-credentials.js";
@@ -106,3 +108,36 @@ const bootstrap = await readFile(
   "utf8",
 );
 assert.match(bootstrap, /management-provider-credentials\.js/);
+
+
+{
+  const agent = {entry_id:"entry-1", provider_key_overridden:true};
+  const text = {};
+  const cards = [];
+  let onResult;
+  const host = {insertAdjacentElement: (_, card) => cards.push(card), append: card => cards.push(card)};
+  const root = {
+    querySelector: key => key === ".config-surface" ? host : key === "#test-result" ? {closest:() => host} : null,
+    addEventListener: (_, handler) => { onResult = handler; },
+  };
+  const panel = {_data:{is_admin:true}, _selectedAgent:() => agent, shadowRoot:root,
+    _page:"usage-maintenance", _subsection:"diagnostics"};
+  const previous = globalThis.document;
+  try {
+    globalThis.document = {createElement: tag => {
+      assert.notEqual(tag, "dialog");
+      return {querySelector: () => text};
+    }};
+    enhanceProviderSettings(panel);
+    enhanceDiagnostics(panel);
+    onResult({detail:{result:{authentication_rejected:true}}});
+    assert.match(text.textContent, /Custom HTTP headers/);
+    assert.doesNotMatch(cards[0].innerHTML, /<button/);
+    assert.match(cards[1].textContent, /Custom HTTP headers/);
+    await assert.rejects(() => updateProviderApiKey(
+      {_hass:{callWS:() => assert.fail()}}, agent, "unused"
+    ), /Custom HTTP headers/);
+  } finally {
+    globalThis.document = previous;
+  }
+}

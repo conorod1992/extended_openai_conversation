@@ -852,17 +852,25 @@ def mcp_server(hass, monkeypatch):
     )
     monkeypatch.setattr(components, "mcp", mcp, raising=False)
 
-    def serve(slug=None):
+    entries = {}
+
+    def serve(slug=None, *, entry_id="test-server", register_api=True):
         data = {"url": Native.server_url}
         if slug is not None:
             data["slug"] = slug
         entry = SimpleNamespace(
-            domain="mcp", entry_id="test-server", data=data, disabled_by=None
+            domain="mcp", entry_id=entry_id, data=data, disabled_by=None
         )
-        hass.config_entries.async_get_entry.return_value = entry
+        entries[entry_id] = entry
+        if len(entries) == 1:
+            hass.config_entries.async_get_entry.return_value = entry
+        else:
+            hass.config_entries.async_get_entry.side_effect = entries.get
         original = Native()
         original.config_entry = entry
-        api = register(hass, API(hass, f"mcp-{slug or entry.entry_id}", [original]))
+        api = API(hass, f"mcp-{slug or entry.entry_id}", [original])
+        if register_api:
+            register(hass, api)
         api.coordinator = SimpleNamespace(config_entry=entry, data=[original])
         return api, entry, original
 
@@ -1015,6 +1023,107 @@ async def test_unregistered_mcp_api_cannot_receive_an_inflight_call(
             llm.ToolInput(tool_name="echo", tool_args={"value": "test"})
         )
     assert not original.calls
+
+
+async def test_single_mcp_uses_native_identity_and_current_wrapper(hass, mcp_server):
+    api, _, native = mcp_server(entry_id="one")
+    second, _, sibling = mcp_server(entry_id="two")
+    second.tools = [llm.NamespacedTool("same", sibling)]
+    preview = await ha_llm_tools.async_discover(hass, context())
+    assert len(preview.tools) == 2
+    (saved,) = [
+        v.reference for v in preview.tools.values() if v.reference["api_id"] == api.id
+    ]
+    assert saved["tool_name"] == "echo"
+
+    native.parameters = vol.Schema({vol.Required("value"): int})
+    for label in ("same", "renamed"):
+        wrapper = llm.NamespacedTool(label, native)
+        api.tools = [wrapper]
+        fresh = await ha_llm_tools.async_discover(hass, context("bob"), [saved])
+        (live,) = fresh.tools.values()
+        assert live.reference == saved
+        assert live.tool is wrapper
+        alias = new_reference_tool(saved, set())
+        assert f": echo = {alias['spec']['name']}" in fresh.prompt_for([alias])
+        assert live.spec["parameters"]["properties"]["value"]["type"] == "integer"
+    await live.async_call(llm.ToolInput(tool_name="alias", tool_args={"value": 4}))
+    call, caller = native.calls[0]
+    assert call.tool_name == "echo"
+    assert caller.context.user_id == "bob"
+
+    duplicate = llm.NamespacedTool("other", native)
+    api.tools.append(duplicate)
+    ambiguous = await ha_llm_tools.async_discover(hass, context(), [saved])
+    assert not ambiguous.tools and ambiguous.ambiguous_tools == 2
+    live.instance.tools.append(duplicate)
+    with pytest.raises(HomeAssistantError, match="changed before dispatch"):
+        await live.async_call(llm.ToolInput(tool_name="alias", tool_args={"value": 5}))
+    assert len(native.calls) == 1
+    other = type(native)()
+    other.config_entry = native.config_entry
+    api.coordinator.data.append(other)
+    other.name = "different"
+    collision = llm.NamespacedTool("other", other)
+    collision.name = wrapper.name
+    api.tools = [wrapper, collision]
+    assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools
+    api.tools = [llm.NamespacedTool("outer", wrapper)]
+    assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools
+    api.fail = True
+    assert not (await ha_llm_tools.async_discover(hass, context(), [saved])).tools
+
+
+async def test_saved_mcp_source_cannot_borrow_a_sibling_or_caller_instance(
+    hass, mcp_server, monkeypatch
+):
+    """Losing access or unregistering a server never redirects its saved tool."""
+    api, _, native = mcp_server(entry_id="first", register_api=False)
+    get_instance = api.async_get_api_instance
+
+    async def owner_only(context):
+        if context.context.user_id != "owner":
+            raise HomeAssistantError("Access denied")
+        return await get_instance(context)
+
+    monkeypatch.setattr(api, "async_get_api_instance", owner_only)
+    if not hasattr(llm, "APIS_CACHE"):
+        hass.data.setdefault("llm", {})
+    unregister = llm.async_register_api(hass, api)
+    owner = context("owner")
+    preview = await async_discover(hass, owner)
+    (original,) = preview.tools.values()
+    saved = new_reference_tool(original.reference, set())
+
+    # After the upgrade both registrations return the same display name.
+    api.tools = [llm.NamespacedTool("shared", native)]
+    other, _, sibling = mcp_server(entry_id="second")
+    other.tools = [llm.NamespacedTool("shared", sibling)]
+    selected = [saved["function"]]
+    available = await async_discover(hass, owner, selected)
+    assert available.project([saved])[0]["ha_available"]
+    denied = await async_discover(hass, context("guest"), selected)
+    assert not denied.project([saved])[0]["ha_available"]
+    assert other.contexts == []
+
+    unregister()
+    missing = await async_discover(hass, owner, selected)
+    assert not missing.project([saved])[0]["ha_available"]
+    assert other.contexts == []
+
+    # An explicitly supplied AI Task API keeps its namespaced, per-call identity.
+    caller, tools = caller_api_tools(await other.async_get_api_instance(owner))
+    (live,) = caller.tools.values()
+    assert live.reference["tool_name"] == "shared__echo"
+    assert not caller.project([saved])[0]["ha_available"]
+    await live.async_call(
+        llm.ToolInput(tool_name=tools[0]["spec"]["name"], tool_args={"value": "ok"})
+    )
+    assert native.calls == []
+    call, caller_context = sibling.calls[0]
+    assert len(sibling.calls) == 1
+    assert call.tool_name == "echo"
+    assert caller_context is owner
 
 
 async def test_bad_tool_schema_is_isolated_from_other_tools(hass, monkeypatch, caplog):

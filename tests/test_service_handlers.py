@@ -348,7 +348,8 @@ async def test_change_config_validates_and_saves_provider_settings(
     assert authenticate.await_args.kwargs["api_key"] == "new"
     assert authenticate.await_args.kwargs["base_url"] == DEFAULT_CONF_BASE_URL
     saved = hass.config_entries.async_update_entry.call_args.kwargs["data"]
-    assert saved == {CONF_API_KEY: "new", CONF_BASE_URL: DEFAULT_CONF_BASE_URL}
+    assert saved == {CONF_API_KEY: "new", CONF_BASE_URL: DEFAULT_CONF_BASE_URL, "connection_headers_only": True}
+    assert authenticate.await_args.kwargs["connection_headers_only"] is True
 
 
 async def test_change_config_ignores_empty_update_and_rejects_invalid_entry(
@@ -560,11 +561,11 @@ async def test_rebuild_memory_embeddings_requires_admin_and_targets_one_agent(
     handlers, get_memory = await _memory_handlers(hass, monkeypatch, memory)
     rebuild = handlers[SERVICE_REBUILD_MEMORY_EMBEDDINGS]
     data = {"config_entry": "entry", "agent_id": "agent"}
-    hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=False)
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=False, is_active=True)
     with pytest.raises(HomeAssistantError, match="Administrator permission"):
         await rebuild(_call(data, "alice"))
     get_memory.assert_not_awaited()
-    hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True, is_active=True)
     await rebuild(_call(data, "alice"))
     get_memory.assert_awaited_once_with(hass, "entry", "agent")
     memory.async_rebuild_embedding_cache.assert_awaited_once_with()
@@ -821,7 +822,9 @@ async def test_change_config_canonicalizes_azure_endpoint_before_validation(
     assert authenticate.await_args.kwargs["api_provider"] == "azure"
     saved = hass.config_entries.async_update_entry.call_args.kwargs["data"]
     assert saved[CONF_API_PROVIDER] == "azure"
-    assert saved["organization"] == "kept"
+    assert "organization" not in saved
+    assert authenticate.await_args.kwargs["organization"] is None
+    assert authenticate.await_args.kwargs["connection_headers_only"] is True
     assert original.get(CONF_API_PROVIDER) == saved_provider
 
 
@@ -916,6 +919,44 @@ async def test_change_config_invalid_legacy_provider_requires_correction(
         )
     authenticate.assert_not_awaited()
     hass.config_entries.async_update_entry.assert_not_called()
+
+
+@pytest.mark.parametrize("entry_data", [{}, {"base_url": "https://compatible.example/v1"}])
+@pytest.mark.parametrize("model", ["", "  ", "\t\n", " gpt-4.1-mini ", "gpt-4.1-mini"])
+async def test_query_image_normalizes_explicit_model_before_routing(
+    hass, entry_data, model
+):
+    """Blank input must fail before reading images or contacting either API."""
+    response = SimpleNamespace(model_dump=lambda: {"id": "image"})
+    chat = AsyncMock(return_value=response)
+    responses = AsyncMock(return_value=response)
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=chat)),
+        responses=SimpleNamespace(create=responses),
+    )
+    hass.config_entries.async_get_entry.return_value = SimpleNamespace(
+        domain=DOMAIN, state=ConfigEntryState.LOADED, data=entry_data, runtime_data=client
+    )
+    data = services.QUERY_IMAGE_SCHEMA(
+        {
+            "config_entry": "entry",
+            "model": model,
+            "prompt": "Describe this",
+            "images": [{"url": "https://example.test/camera.jpg"}],
+        }
+    )
+    handlers = await _handlers(hass)
+    if model.strip():
+        assert await handlers[SERVICE_QUERY_IMAGE](_call(data)) == {"id": "image"}
+        chat.assert_awaited_once()
+        assert chat.await_args.kwargs["model"] == "gpt-4.1-mini"
+    else:
+        with pytest.raises(HomeAssistantError, match="Model cannot be blank"):
+            await handlers[SERVICE_QUERY_IMAGE](_call(data))
+        hass.async_add_executor_job.assert_not_called()
+        chat.assert_not_awaited()
+    responses.assert_not_awaited()
+
 
 @pytest.mark.parametrize(
     ("entry_data", "requested", "expected"),

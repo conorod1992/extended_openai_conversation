@@ -183,6 +183,8 @@ class PreparedRestore:
     # Internal provenance, never accepted as an import-document switch.
     authoritative_config: bool = False
     retains_configuration: bool = False
+    # Live transfer precondition only. Recovery must honor the journal decision.
+    reassigned_user_ids: frozenset[str] = frozenset()
     # Live Knowledge and Usage restores may retain untouched conversation state.
     # Deliberately absent from journal/portable documents: recovery resets safely.
     preserve_retained_continuity: bool = False

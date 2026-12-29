@@ -28,6 +28,7 @@ DEFAULT_SKIP_AUTHENTICATION = False
 CONF_API_PROVIDER = "api_provider"
 CONF_EXPLICIT_OPENAI_APIM = "explicit_openai_apim"
 CONF_COMPATIBLE_REPLIES = "compatible_replies"
+CONF_CUSTOM_HTTP_HEADERS = "custom_http_headers"
 CONF_CONNECTION_HEADERS_ONLY = "connection_headers_only"
 CONF_SETUP_MODEL = "setup_model"
 CONF_SETUP_CHECK = "setup_check"

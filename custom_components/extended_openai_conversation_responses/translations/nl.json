@@ -6,7 +6,8 @@
             "provider_update_uncertain": "De update kon niet worden bevestigd. Controleer het item en voer de diagnose uit voor je het opnieuw probeert.",
             "provider_updated": "Home Assistant heeft de verbindingsinstellingen geaccepteerd. Controleer na het instellen de status van het item en voer voor elke assistent de diagnose uit. Toegang tot het model is nog niet gecontroleerd.",
             "reauth_successful": "Home Assistant heeft de sleutel geaccepteerd. Controleer of het item laadt en voer de diagnose uit om de toegang te controleren.",
-            "reauth_failed": "De verbinding met de aanbieder is niet gevonden. Open de instellingen opnieuw en probeer het nog eens."
+            "reauth_failed": "De verbinding met de aanbieder is niet gevonden. Open de instellingen opnieuw en probeer het nog eens.",
+            "header_masks_key": "Een header vervangt de API-sleutel. Bewerk deze via Configureren → Aangepaste HTTP-headers of verwijder hem voordat u de sleutel vervangt."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Controleer de aanbieder, de volledige HTTP- of HTTPS-URL en de Azure-API-versie. Kies Azure voor Azure-resources. Verwijder aanmeldgegevens en fragmenten uit de URL.",
@@ -30,7 +31,9 @@
             "setup_result_failed": "De testaanroep kwam aan, maar het model gaf een onjuist resultaat. Controleer de indeling of ga door met alleen tekst.",
             "setup_timed_out": "De test duurde te lang en kan alsnog in rekening worden gebracht. Vink de test opnieuw aan of ga zonder controle door.",
             "setup_azure_environment": "Een Azure-eindpunt met datumversie kan AZURE_OPENAI_AD_TOKEN gebruiken in plaats van deze sleutel. Controleer die instelling of gebruik het v1-eindpunt als de implementatie dit ondersteunt.",
-            "setup_pending": "Er loopt al een test. Wacht op het resultaat. Er is geen tweede test verstuurd."
+            "setup_pending": "Er loopt al een test. Wacht op het resultaat. Er is geen tweede test verstuurd.",
+            "header_destination": "Aangepaste HTTP-headers wissen. Sla deze headers over bij de controle en verwijder ze bij het opslaan. Voer een sleutel in voor de bestemming.",
+            "header_masks_key": "Een header vervangt de API-sleutel. Bewerk deze via Configureren → Aangepaste HTTP-headers of verwijder hem voordat u de sleutel vervangt."
         },
         "step": {
             "reconfigure": {
@@ -41,13 +44,15 @@
                     "base_url": "Basis-URL",
                     "api_version": "Azure-API-versie",
                     "organization": "Organisatie",
-                    "skip_authentication": "Controle van modellenlijst overslaan"
+                    "skip_authentication": "Controle van modellenlijst overslaan",
+                    "clear_custom_headers": "Aangepaste HTTP-headers wissen"
                 },
                 "data_description": {
                     "base_url": "Voer het volledige eindpunt met pad in. Gebruik `{openai_base_url}` voor een directe verbinding met OpenAI. Laat gebruikersnamen, wachtwoorden en URL-fragmenten weg.",
                     "api_version": "Geef voor oudere Azure-eindpunten een versie op of stel OPENAI_API_VERSION in. Laat dit voor /openai/v1/ leeg.",
                     "organization": "Laat leeg voor de standaardwaarde van de SDK. Dit verwijdert de opgeslagen organisatie uit het item.",
-                    "skip_authentication": "Alleen voor gateways zonder modellenlijst. Verzoeken blijven de sleutel gebruiken."
+                    "skip_authentication": "Alleen voor gateways zonder modellenlijst. Verzoeken blijven de sleutel gebruiken.",
+                    "clear_custom_headers": "Sla deze headers over bij de controle en verwijder ze bij het opslaan. Voer een sleutel in voor de bestemming."
                 }
             },
             "reconfigure_confirm": {
@@ -57,11 +62,13 @@
                     "api_key": "API-sleutel voor deze bestemming",
                     "confirm": "Sleutel bij deze aanbieder controleren en verbinding toepassen",
                     "confirm_without_probe": "Verbinding toepassen zonder de sleutel te controleren",
-                    "compatible_replies": "Volledige antwoorden gebruiken"
+                    "compatible_replies": "Volledige antwoorden gebruiken",
+                    "connection_headers_only": "Alleen accountheaders van deze verbinding gebruiken"
                 },
                 "data_description": {
                     "api_key": "Voer de sleutel voor de bovenstaande bestemming in. De vorige sleutel wordt niet gekopieerd.",
-                    "compatible_replies": "Wacht op het hele antwoord en voeg lege tekst toe aan Chat-hulpmiddelaanroepen. Schakel dit uit om streaming toe te staan bij ondersteunde modellen."
+                    "compatible_replies": "Wacht op het hele antwoord en voeg lege tekst toe aan Chat-hulpmiddelaanroepen. Schakel dit uit om streaming toe te staan bij ondersteunde modellen.",
+                    "connection_headers_only": "Negeer overgenomen organisatie-, project- en aangepaste headers. Vul de gewenste instellingen in en laat de modelcontrole aan voor het opslaan."
                 }
             },
             "user": {
@@ -346,12 +353,18 @@
                 "menu_options": {
                     "test_agent": "Agent testen",
                     "manage_memory": "Herinneringen beheren",
-                    "manage_knowledge": "Kennis beheren"
+                    "manage_knowledge": "Kennis beheren",
+                    "repeat_protection": "Herhalingsbeveiliging",
+                    "review_repeat": "Herhaalde actie beoordelen",
+                    "custom_headers": "Aangepaste HTTP-headers"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Voer lokale controles uit en stuur maximaal één kort verzoek naar het model. De aanbieder kan hiervoor kosten in rekening brengen.",
                     "manage_memory": "Open het geheugenbeheer van de huidige gebruiker.",
-                    "manage_knowledge": "Open het beheer van de kennisbibliotheek per agent."
+                    "manage_knowledge": "Open het beheer van de kennisbibliotheek per agent.",
+                    "repeat_protection": "Elke beveiligde actie vereist ook de eerste keer een aangemelde gebruiker. Luidsprekers zonder gebruiker kunnen de actie niet uitvoeren. Houd een herhaalde ingebouwde actie 60 seconden tegen bij dezelfde gebruiker, assistent en doelen. Controleer het resultaat. Opslaan herlaadt de verbinding.",
+                    "review_repeat": "Controleer assistent, actie, doelen, gebruikers-ID en resterende seconden bij openen. Goedkeuring staat één poging toe zonder de actie uit te voeren.",
+                    "custom_headers": "Geavanceerd · Privéheaders voor alle assistenten en AI-taken van deze verbinding. HTTP is onversleuteld."
                 }
             },
             "test_agent": {
@@ -376,7 +389,112 @@
                 "data": {
                     "panel_path": "Pad naar geheugenbeheer"
                 }
+            },
+            "repeat_protection": {
+                "title": "Herhalingsbeveiliging",
+                "description": "Elke beveiligde actie vereist ook de eerste keer een aangemelde gebruiker. Luidsprekers zonder gebruiker kunnen de actie niet uitvoeren. Houd een herhaalde ingebouwde actie 60 seconden tegen bij dezelfde gebruiker, assistent en doelen. Controleer het resultaat. Opslaan herlaadt de verbinding.",
+                "data": {
+                    "lock_unlock": "Slot ontgrendelen",
+                    "cover_open_cover": "Deur, poort of rolluik openen",
+                    "script_turn_on": "Script starten"
+                }
+            },
+            "review_repeat": {
+                "title": "Herhaalde actie beoordelen",
+                "description": "Controleer assistent, actie, doelen, gebruikers-ID en resterende seconden bij openen. Goedkeuring staat één poging toe zonder de actie uit te voeren.",
+                "data": {
+                    "operation": "Tegengehouden actie",
+                    "approve": "Eén nieuwe poging toestaan voor afloop"
+                }
+            },
+            "custom_headers": {
+                "title": "Aangepaste HTTP-headers",
+                "description": "Geavanceerd · Privéheaders voor alle assistenten en AI-taken van deze verbinding. HTTP is onversleuteld.\n\nBestemming **{origin}** · Headers **{names}** · Accountoverschrijvingen **{auth}** · Niet-opgeslagen wijzigingen **{count}** · Modellijst ontvangen **{test}**",
+                "menu_options": {
+                    "header_add": "Header toevoegen",
+                    "header_replace": "Waarde vervangen",
+                    "header_remove": "Uit concept verwijderen",
+                    "header_test": "Verbinding testen",
+                    "header_save": "Wijzigingen opslaan",
+                    "header_discard": "Sluiten zonder opslaan"
+                }
+            },
+            "header_value": {
+                "title": "Header toevoegen / Waarde vervangen",
+                "description": "Voor {origin} · Vervangt **{name}**. Vul een vaste waarde in. Alleen tijdens invoer zichtbaar te maken. Sluiten wist het concept. Maak alle velden leeg en bevestig om terug te keren naar het concept.",
+                "data": {
+                    "name": "Headernaam",
+                    "value": "Privéwaarde"
+                }
+            },
+            "header_replace": {
+                "title": "Waarde vervangen",
+                "data": {
+                    "name": "Headernaam"
+                }
+            },
+            "header_remove": {
+                "title": "Uit concept verwijderen",
+                "data": {
+                    "name": "Headernaam"
+                }
+            },
+            "header_override": {
+                "title": "Overschrijven toestaan",
+                "description": "**{name}** kan het account wijzigen of de API-sleutel vervangen op {origin}. Laat uit om te annuleren.",
+                "data": {
+                    "approve": "Overschrijven toestaan"
+                }
+            },
+            "header_test": {
+                "title": "Verbinding testen",
+                "description": "Vraag de modellijst op, ook bij uitgeschakelde controles. Slaat niets op en test geen afzonderlijke modellen.\n\nBestemming **{origin}** · Headers **{names}** · Accountoverschrijvingen **{auth}** · Niet-opgeslagen wijzigingen **{count}** · Modellijst ontvangen **{test}**",
+                "data": {
+                    "confirm": "Verbinding testen"
+                }
+            },
+            "header_save": {
+                "title": "Wijzigingen opslaan",
+                "description": "Herlaad deze verbinding met de getoonde headers. Test optioneel. HA bewaart waarden bij de API-sleutel. EOAI laat deze verbinding weg uit privé-exports.\n\nBestemming **{origin}** · Headers **{names}** · Accountoverschrijvingen **{auth}** · Niet-opgeslagen wijzigingen **{count}** · Modellijst ontvangen **{test}**",
+                "data": {
+                    "confirm": "Wijzigingen opslaan"
+                }
+            },
+            "header_discard": {
+                "title": "Sluiten zonder opslaan",
+                "description": "Concept weggooien? Laat uit om door te gaan met bewerken.",
+                "data": {
+                    "confirm": "Doorgaan"
+                }
+            },
+            "header_reset": {
+                "title": "Aangepaste HTTP-headers",
+                "description": "Ongeldige headers of gewijzigde bestemming. Leeg beginnen? Opslaan vervangt de oude headers.",
+                "data": {
+                    "confirm": "Doorgaan"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Goedgekeurd. Herhaal de opdracht voor afloop.",
+            "repeat_not_approved": "Niet goedgekeurd of verlopen. Controleer het resultaat.",
+            "no_repeats": "Geen herhalingen in afwachting.",
+            "options_changed": "Instellingen gewijzigd. Open opnieuw en controleer.",
+            "header_admin": "Een actieve beheerder is vereist.",
+            "header_changed": "Toegang of instellingen gewijzigd. Open de configuratie opnieuw.",
+            "header_address": "Controleer het adres bij opnieuw configureren. Aangepaste HTTP-headers wissen.",
+            "header_saved": "Headers opgeslagen. Controleer de verbinding na het herladen.",
+            "header_uncertain": "Opslaan onzeker. Open de configuratie opnieuw.",
+            "header_closed": "Gesloten zonder opslaan.",
+            "header_discarded": "Gesloten zonder opslaan."
+        },
+        "error": {
+            "header_duplicate": "Naam bestaat al. Vervang de waarde.",
+            "header_reserved": "De HTTP-client beheert deze header. Kies een andere.",
+            "header_name": "HTTP-headernaam zonder spaties, maximaal 128 tekens.",
+            "header_value": "1–8192 afdrukbare ASCII-tekens zonder spaties aan de uiteinden.",
+            "header_limit": "Maximaal 32 headers en samen 16 KiB.",
+            "header_probe": "Modellijst niet beschikbaar. Controleer bestemming en toegang of laat uit om terug te gaan."
         }
     },
     "selector": {
@@ -707,7 +825,7 @@
         },
         "change_config": {
             "name": "Configuratie wijzigen",
-            "description": "Wijzigt de gedeelde verbinding met de aanbieder. Als je de sleutel weglaat, kan een nieuw eindpunt de opgeslagen sleutel ontvangen. Kies Opnieuw configureren om eerst de bestemming te controleren.",
+            "description": "Nieuwe bestemming? Geef een andere sleutel op of bevestig het exacte adres, ook als je de modelcontrole overslaat.",
             "fields": {
                 "config_entry": {
                     "name": "Configuratie-item",
@@ -736,6 +854,10 @@
                 "api_provider": {
                     "name": "API-aanbieder",
                     "description": "De API-aanbieder (OpenAI of Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Opgeslagen sleutel hergebruiken voor",
+                    "description": "Voer alleen een vertrouwde oorsprong in met protocol en zo nodig poort. Laat leeg voor een nieuwe sleutel."
                 }
             }
         },
@@ -798,6 +920,18 @@
         "retired_model": {
             "title": "Uitgefaseerde modellen voor een Extended OpenAI-assistent",
             "description": "OpenAI heeft **{model}** voor **{assistant}** geweigerd na de geplande einddatum (**{shutdown_at}**). Controleer voor een gespreksassistent Assistant → Model & provider en afwijkende modellen in Request Rules. Kies voor een AI-taakagent Opnieuw configureren bij die agent in Home Assistant."
+        },
+        "shared_assistant": {
+            "title": "Kies een specifieke assistent",
+            "description": "{connection} heeft meerdere assistenten. Controleer {items} en sjablonen. Kies een gespreksentiteit in plaats van de gedeelde ID. Controleer de voorkeur voor lokale opdrachten apart en herlaad de integratie."
+        },
+        "reselect_mcp": {
+            "title": "Serverhulpmiddelen controleren",
+            "description": "De serveridentiteit voor {connection} is gewijzigd of ontbreekt. Controleer {items} en de server. Verwijder de oude selectie en kies de hulpmiddelen opnieuw bij Functiehulpmiddelen."
+        },
+        "header_auth": {
+            "title": "Aanmelding geweigerd",
+            "description": "Een header vervangt de API-sleutel voor {connection}. Controleer het doel en wijzig of verwijder de header via Configureren → Aangepaste HTTP-headers. Test en sla op."
         }
     }
 }

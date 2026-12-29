@@ -6,7 +6,8 @@
             "provider_update_uncertain": "La mise à jour n’a pas pu être confirmée. Vérifiez l’entrée et lancez le diagnostic avant de réessayer.",
             "provider_updated": "Home Assistant a accepté les paramètres de connexion. Après la configuration, vérifiez l’état de l’entrée et lancez le diagnostic pour chaque assistant. L’accès au modèle reste à vérifier.",
             "reauth_successful": "Home Assistant a accepté la clé. Vérifiez que l’entrée se charge et lancez le diagnostic pour vérifier l’accès.",
-            "reauth_failed": "Connexion au fournisseur introuvable. Rouvrez ses paramètres et réessayez."
+            "reauth_failed": "Connexion au fournisseur introuvable. Rouvrez ses paramètres et réessayez.",
+            "header_masks_key": "Un en-tête remplace la clé API. Modifiez-le dans Configurer → En-têtes HTTP personnalisés ou supprimez-le avant de changer la clé."
         },
         "error": {
             "invalid_reconfigure_endpoint": "Vérifiez le fournisseur, l’URL HTTP ou HTTPS complète et la version de l’API Azure. Choisissez Azure pour les ressources Azure. Retirez les identifiants et les fragments de l’URL.",
@@ -30,7 +31,9 @@
             "setup_result_failed": "L’appel de test a bien été reçu, mais le modèle a renvoyé un résultat incorrect. Vérifiez le format ou continuez en mode texte seul.",
             "setup_timed_out": "Le délai du test a expiré. Il peut quand même être facturé. Recochez-le pour réessayer ou continuez sans vérification.",
             "setup_azure_environment": "Un point de terminaison Azure avec version datée peut utiliser AZURE_OPENAI_AD_TOKEN à la place de cette clé. Vérifiez ce paramètre ou utilisez le point de terminaison v1 si votre déploiement le permet.",
-            "setup_pending": "Un test est en cours. Attendez son résultat. Aucun second test n’a été envoyé."
+            "setup_pending": "Un test est en cours. Attendez son résultat. Aucun second test n’a été envoyé.",
+            "header_destination": "Effacer les en-têtes HTTP personnalisés. Ignorer ces en-têtes lors du test et les supprimer à l’enregistrement. Saisissez une clé pour la destination.",
+            "header_masks_key": "Un en-tête remplace la clé API. Modifiez-le dans Configurer → En-têtes HTTP personnalisés ou supprimez-le avant de changer la clé."
         },
         "step": {
             "reconfigure": {
@@ -41,13 +44,15 @@
                     "base_url": "URL de base",
                     "api_version": "Version de l’API Azure",
                     "organization": "Organisation",
-                    "skip_authentication": "Ignorer la vérification de la liste des modèles"
+                    "skip_authentication": "Ignorer la vérification de la liste des modèles",
+                    "clear_custom_headers": "Effacer les en-têtes HTTP personnalisés"
                 },
                 "data_description": {
                     "base_url": "Saisissez le point de terminaison complet avec le chemin. Pour OpenAI en direct, utilisez `{openai_base_url}`. Omettez les noms d’utilisateur, mots de passe et fragments d’URL.",
                     "api_version": "Pour les anciens points de terminaison Azure, indiquez une version ou configurez OPENAI_API_VERSION. Laissez vide pour /openai/v1/.",
                     "organization": "Laissez vide pour utiliser la valeur par défaut du SDK. L’organisation enregistrée dans l’entrée sera effacée.",
-                    "skip_authentication": "Réservé aux passerelles sans liste de modèles. Les requêtes utilisent toujours la clé."
+                    "skip_authentication": "Réservé aux passerelles sans liste de modèles. Les requêtes utilisent toujours la clé.",
+                    "clear_custom_headers": "Ignorer ces en-têtes lors du test et les supprimer à l’enregistrement. Saisissez une clé pour la destination."
                 }
             },
             "reconfigure_confirm": {
@@ -57,11 +62,13 @@
                     "api_key": "Clé API pour cette destination",
                     "confirm": "Vérifier la clé auprès de ce fournisseur et appliquer la connexion",
                     "confirm_without_probe": "Appliquer la connexion sans vérifier la clé",
-                    "compatible_replies": "Utiliser des réponses complètes"
+                    "compatible_replies": "Utiliser des réponses complètes",
+                    "connection_headers_only": "Utiliser uniquement les en-têtes de compte de cette connexion"
                 },
                 "data_description": {
                     "api_key": "Saisissez la clé de la destination ci-dessus. L’ancienne clé ne sera pas copiée.",
-                    "compatible_replies": "Attendre la réponse complète et joindre un texte vide aux appels d’outils Chat. Désactivez cette option pour autoriser la diffusion en continu sur les modèles compatibles."
+                    "compatible_replies": "Attendre la réponse complète et joindre un texte vide aux appels d’outils Chat. Désactivez cette option pour autoriser la diffusion en continu sur les modèles compatibles.",
+                    "connection_headers_only": "Ignore les en-têtes hérités d’organisation, de projet et personnalisés. Saisissez les paramètres voulus et gardez la vérification des modèles avant l’enregistrement."
                 }
             },
             "user": {
@@ -346,12 +353,18 @@
                 "menu_options": {
                     "test_agent": "Tester l’agent",
                     "manage_memory": "Gérer les souvenirs",
-                    "manage_knowledge": "Gérer les connaissances"
+                    "manage_knowledge": "Gérer les connaissances",
+                    "repeat_protection": "Protection contre les répétitions",
+                    "review_repeat": "Examiner une répétition",
+                    "custom_headers": "En-têtes HTTP personnalisés"
                 },
                 "menu_option_descriptions": {
                     "test_agent": "Effectuer des vérifications locales et envoyer au plus une courte requête au modèle. Le fournisseur peut la facturer.",
                     "manage_memory": "Ouvrir la gestion des souvenirs de l’utilisateur actuel.",
-                    "manage_knowledge": "Ouvrir la gestion de la bibliothèque de connaissances de chaque agent."
+                    "manage_knowledge": "Ouvrir la gestion de la bibliothèque de connaissances de chaque agent.",
+                    "repeat_protection": "Chaque action protégée exige un utilisateur connecté dès le premier appel. Les enceintes sans utilisateur ne peuvent pas l’exécuter. Suspend les actions natives répétées pendant 60 secondes pour le même utilisateur, assistant et les mêmes cibles. Vérifiez le résultat. Enregistrer recharge la connexion.",
+                    "review_repeat": "Vérifiez l’assistant, l’action, les cibles, l’identifiant de l’utilisateur et les secondes restantes à l’ouverture. L’accord autorise un nouvel essai sans exécuter l’action.",
+                    "custom_headers": "Avancé · En-têtes privés pour tous les assistants et tâches IA de cette connexion. HTTP est en clair."
                 }
             },
             "test_agent": {
@@ -376,7 +389,112 @@
                 "data": {
                     "panel_path": "Chemin du panneau de mémoire"
                 }
+            },
+            "repeat_protection": {
+                "title": "Protection contre les répétitions",
+                "description": "Chaque action protégée exige un utilisateur connecté dès le premier appel. Les enceintes sans utilisateur ne peuvent pas l’exécuter. Suspend les actions natives répétées pendant 60 secondes pour le même utilisateur, assistant et les mêmes cibles. Vérifiez le résultat. Enregistrer recharge la connexion.",
+                "data": {
+                    "lock_unlock": "Déverrouiller une serrure",
+                    "cover_open_cover": "Ouvrir une porte, un portail ou un volet",
+                    "script_turn_on": "Lancer un script"
+                }
+            },
+            "review_repeat": {
+                "title": "Examiner une répétition",
+                "description": "Vérifiez l’assistant, l’action, les cibles, l’identifiant de l’utilisateur et les secondes restantes à l’ouverture. L’accord autorise un nouvel essai sans exécuter l’action.",
+                "data": {
+                    "operation": "Action suspendue",
+                    "approve": "Autoriser un essai avant expiration"
+                }
+            },
+            "custom_headers": {
+                "title": "En-têtes HTTP personnalisés",
+                "description": "Avancé · En-têtes privés pour tous les assistants et tâches IA de cette connexion. HTTP est en clair.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**",
+                "menu_options": {
+                    "header_add": "Ajouter un en-tête",
+                    "header_replace": "Remplacer la valeur",
+                    "header_remove": "Retirer du brouillon",
+                    "header_test": "Tester la connexion",
+                    "header_save": "Enregistrer les modifications",
+                    "header_discard": "Fermer sans enregistrer"
+                }
+            },
+            "header_value": {
+                "title": "Ajouter un en-tête / Remplacer la valeur",
+                "description": "Pour {origin} · Remplace **{name}**. Entrez une valeur fixe. Seule la saisie peut être révélée. Fermer supprime le brouillon. Videz les champs et validez pour revenir au brouillon.",
+                "data": {
+                    "name": "Nom de l’en-tête",
+                    "value": "Valeur privée"
+                }
+            },
+            "header_replace": {
+                "title": "Remplacer la valeur",
+                "data": {
+                    "name": "Nom de l’en-tête"
+                }
+            },
+            "header_remove": {
+                "title": "Retirer du brouillon",
+                "data": {
+                    "name": "Nom de l’en-tête"
+                }
+            },
+            "header_override": {
+                "title": "Autoriser le remplacement",
+                "description": "**{name}** peut modifier le compte ou remplacer la clé API sur {origin}. Laissez désactivé pour annuler.",
+                "data": {
+                    "approve": "Autoriser le remplacement"
+                }
+            },
+            "header_test": {
+                "title": "Tester la connexion",
+                "description": "Demander la liste même si la vérification est désactivée. Aucun enregistrement ni test des modèles individuels.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**",
+                "data": {
+                    "confirm": "Tester la connexion"
+                }
+            },
+            "header_save": {
+                "title": "Enregistrer les modifications",
+                "description": "Recharger cette connexion avec ces en-têtes. Test facultatif. HA conserve les valeurs avec la clé API. EOAI exclut cette connexion des exports privés.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**",
+                "data": {
+                    "confirm": "Enregistrer les modifications"
+                }
+            },
+            "header_discard": {
+                "title": "Fermer sans enregistrer",
+                "description": "Abandonner le brouillon ? Laissez désactivé pour continuer la modification.",
+                "data": {
+                    "confirm": "Continuer"
+                }
+            },
+            "header_reset": {
+                "title": "En-têtes HTTP personnalisés",
+                "description": "En-têtes invalides ou destination modifiée. Repartir de zéro ? Enregistrer remplacera les anciens en-têtes.",
+                "data": {
+                    "confirm": "Continuer"
+                }
             }
+        },
+        "abort": {
+            "repeat_approved": "Accordé. Répétez la demande avant expiration.",
+            "repeat_not_approved": "Refus ou expiration. Vérifiez le résultat.",
+            "no_repeats": "Aucune répétition en attente.",
+            "options_changed": "Paramètres modifiés. Rouvrez et vérifiez.",
+            "header_admin": "Compte administrateur actif requis.",
+            "header_changed": "Accès ou paramètres modifiés. Rouvrez la configuration.",
+            "header_address": "Vérifiez l’adresse dans Reconfigurer. Effacer les en-têtes HTTP personnalisés.",
+            "header_saved": "En-têtes enregistrés. Vérifiez la connexion après rechargement.",
+            "header_uncertain": "Enregistrement incertain. Rouvrez la configuration.",
+            "header_closed": "Fermé sans enregistrer.",
+            "header_discarded": "Fermé sans enregistrer."
+        },
+        "error": {
+            "header_duplicate": "Nom déjà utilisé. Remplacez sa valeur.",
+            "header_reserved": "En-tête géré par le client HTTP. Choisissez un autre nom.",
+            "header_name": "Nom d’en-tête HTTP sans espaces, 128 caractères maximum.",
+            "header_value": "1 à 8192 caractères ASCII imprimables sans espaces aux extrémités.",
+            "header_limit": "32 en-têtes et 16 Kio maximum au total.",
+            "header_probe": "Liste indisponible. Vérifiez la destination et les identifiants ou laissez désactivé pour revenir."
         }
     },
     "selector": {
@@ -707,7 +825,7 @@
         },
         "change_config": {
             "name": "Modifier la configuration",
-            "description": "Modifie la connexion partagée au fournisseur. Si vous omettez la clé, un nouveau point de terminaison peut recevoir la clé enregistrée. Utilisez Reconfigurer pour vérifier d’abord la destination.",
+            "description": "Nouvelle destination ? Indiquez une autre clé ou confirmez l’adresse exacte, même sans vérifier les modèles.",
             "fields": {
                 "config_entry": {
                     "name": "Entrée de configuration",
@@ -736,6 +854,10 @@
                 "api_provider": {
                     "name": "Fournisseur d’API",
                     "description": "Fournisseur d’API (OpenAI ou Azure)."
+                },
+                "reuse_saved_key_for": {
+                    "name": "Réutiliser la clé enregistrée pour",
+                    "description": "Indiquez uniquement une origine fiable avec protocole et port éventuel. Laissez vide pour une nouvelle clé."
                 }
             }
         },
@@ -798,6 +920,18 @@
         "retired_model": {
             "title": "Modèles retirés pour un assistant Extended OpenAI",
             "description": "OpenAI a refusé **{model}** pour **{assistant}** après la date de retrait prévue (**{shutdown_at}**). Pour un assistant de conversation, vérifiez Assistant → Model & provider et les remplacements de modèle dans Request Rules. Pour un agent de tâches d’IA, choisissez Reconfigurer sur cet agent dans Home Assistant."
+        },
+        "shared_assistant": {
+            "title": "Choisir un assistant précis",
+            "description": "{connection} possède plusieurs assistants. Vérifiez {items} et les modèles. Choisissez une entité de conversation plutôt que l’identifiant partagé. Vérifiez séparément le traitement local prioritaire et rechargez l’intégration."
+        },
+        "reselect_mcp": {
+            "title": "Vérifier les outils du serveur",
+            "description": "L’identité du serveur de {connection} a changé ou est indisponible. Vérifiez {items} et le serveur, puis supprimez et resélectionnez les outils concernés dans les outils de fonction."
+        },
+        "header_auth": {
+            "title": "Authentification refusée",
+            "description": "Un en-tête remplace la clé API de {connection}. Vérifiez la destination et modifiez ou supprimez cet en-tête sous Configurer → En-têtes HTTP personnalisés. Testez et enregistrez."
         }
     }
 }

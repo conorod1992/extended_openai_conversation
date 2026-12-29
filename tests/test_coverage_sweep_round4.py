@@ -524,7 +524,7 @@ async def test_service_admin_allows_system_context_and_rejects_non_admin(
     hass.auth.async_get_user.assert_not_awaited()
 
     hass.auth.async_get_user = AsyncMock(
-        return_value=SimpleNamespace(is_admin=False)
+        return_value=SimpleNamespace(is_admin=False, is_active=True)
     )
     user_call = SimpleNamespace(context=SimpleNamespace(user_id="user"))
     with pytest.raises(HomeAssistantError, match="Administrator permission"):
@@ -533,6 +533,9 @@ async def test_service_admin_allows_system_context_and_rejects_non_admin(
     hass.auth.async_get_user = AsyncMock(
         return_value=SimpleNamespace(is_admin=True)
     )
+    with pytest.raises(HomeAssistantError, match="Administrator permission"):
+        await services._async_require_service_admin(hass, user_call)
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True, is_active=True)
     await services._async_require_service_admin(hass, user_call)
 
 

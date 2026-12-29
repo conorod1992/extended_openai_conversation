@@ -55,4 +55,4 @@ Under **Assistant → Model & provider**, reasoning choices depend on the exact 
 
 Reasoning effort is not a general quality slider. Higher settings can be useful for difficult planning or reasoning tasks, but they can also increase response time and token use.
 
-Reasoning tokens may count against the model's output limit. If a reasoning model repeatedly ends without a useful answer, review **Maximum response length (tokens)** as well as its effort setting.
+Reasoning tokens may count against the model's output limit. If a reasoning model repeatedly ends without a useful answer, check **Maximum response length (tokens)** in **Assistant → General** and **Reasoning effort** in **Assistant → Model & provider**.

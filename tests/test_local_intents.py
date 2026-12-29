@@ -9,7 +9,7 @@ from typing import Any, cast
 import pytest
 
 from homeassistant.components import conversation
-from homeassistant.helpers import intent as ha_intent
+from homeassistant.helpers import intent as ha_intent, llm
 
 from custom_components.extended_openai_conversation_responses import local_intents
 from custom_components.extended_openai_conversation_responses.local_intents import (
@@ -123,6 +123,34 @@ async def test_home_assistant_response_is_preserved_and_intent_is_reported(
     assert result is not None
     assert result.intent_name == "HassTurnOn"
     assert result.response is response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("executed", ["GardenRoutine", "EveningRoutine", None])
+async def test_multiple_candidates_use_only_current_ha_execution(hass, monkeypatch, executed):
+    response = ha_intent.IntentResponse(language="en")
+
+    def record(name):
+        return conversation.AssistantContent(
+            agent_id="test", content=None,
+            tool_calls=[llm.ToolInput(tool_name=name, tool_args={}, external=True)],
+        )
+
+    log = SimpleNamespace(content=[record("EveningRoutine")])
+
+    async def handle(hass, user_input, chat_log, *, intent_filter):
+        assert not intent_filter(_recognize("GardenRoutine"))
+        assert not intent_filter(_recognize("EveningRoutine"))
+        if executed:
+            chat_log.content.append(record(executed))
+        return response
+
+    monkeypatch.setattr(conversation, "async_handle_intents", handle)
+    result = await async_try_handle_local_intent(
+        hass, SimpleNamespace(), log, {CONF_LOCAL_INTENTS_ENABLED: True}, guest_active=False
+    )
+    assert result.response is response
+    assert result.intent_name == (executed or "unknown")
 
 
 @pytest.mark.asyncio

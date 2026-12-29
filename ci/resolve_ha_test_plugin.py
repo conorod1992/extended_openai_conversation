@@ -5,13 +5,19 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+import errno
+from http.client import IncompleteRead
 import json
+import os
 import re
+import socket
 import ssl
 import sys
 from time import sleep
 from typing import Any
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 # Load the trust store once. This context is shared read-only by the bounded
@@ -116,6 +122,13 @@ GENERATED_FIXTURES = {
         generator_sha="88cf139e2cae5a6b00e7c4ee747b0cf28178b572",
         official_package=True,
     ),
+    "2026.12.4": GeneratedFixture(
+        "2026.12.4",
+        "0.13.370+eoai.ha2026.12.4.official.ccd52891c",
+        "cd52891c1d391d0dcb625381e3a9462a06baab25",
+        generator_sha="cd52891c1d391d0dcb625381e3a9462a06baab25",
+        official_package=True,
+    ),
     "2026.10.4": GeneratedFixture(
         "2026.10.4",
         "0.13.370+eoai.ha2026.10.4.gaacf4b5e.c357cae5c",
@@ -130,23 +143,65 @@ def _numeric_version(value: str) -> tuple[int, ...] | None:
     return tuple(int(part) for part in value.split("."))
 
 
+def retry_delay(error: Exception, attempt: int) -> float | None:
+    """Return bounded backoff for a transient read, respecting Retry-After."""
+    if isinstance(error, HTTPError):
+        if error.code not in {408, 429, 500, 502, 503, 504}:
+            return None
+        value = (error.headers or {}).get("Retry-After")
+        if value:
+            try:
+                delay = (
+                    int(value)
+                    if value.isascii() and value.isdigit()
+                    else (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
+                )
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return max(attempt, delay) if delay <= 60 else None
+        return 5 * attempt if error.code == 429 else attempt
+    cause = error.reason if isinstance(error, URLError) else error
+    if isinstance(cause, (TimeoutError, ConnectionResetError, ssl.SSLEOFError, IncompleteRead)):
+        return attempt
+    if isinstance(cause, socket.gaierror):
+        return attempt if cause.errno == socket.EAI_AGAIN else None
+    if isinstance(cause, OSError) and cause.errno in {
+        errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.ECONNREFUSED,
+    }:
+        return attempt
+    return None
+
+
+def retry_read(read):
+    """Retry a read twice. Always propagate the final original exception."""
+    for attempt in range(1, 4):
+        try:
+            return read()
+        except (OSError, IncompleteRead) as error:
+            delay = retry_delay(error, attempt)
+            if attempt == 3 or delay is None:
+                raise
+            if isinstance(error, HTTPError):
+                error.close()
+            print(f"Transient read failure. Retrying in {delay:g}s ({attempt}/2).", file=sys.stderr)
+            sleep(delay)
+
+
+def report_read_failure(error: Exception) -> None:
+    """Signal only a terminal transient error, never a speculative worker failure."""
+    if os.environ.get("GITHUB_OUTPUT") and retry_delay(error, 1) is not None:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("transient_read=true", file=output)
+
+
 def _get_json(url: str) -> dict[str, Any]:
     request = Request(url, headers={"User-Agent": "EOAI-CI-environment-resolver/1"})
-    attempt = 0
-    while True:
-        try:
-            with urlopen(request, timeout=20, context=_TLS_CONTEXT) as response:
-                return json.load(response)
-        except (TimeoutError, ConnectionResetError, ssl.SSLEOFError, URLError) as error:
-            # urllib wraps TLS handshake timeouts/resets/EOFs in URLError. Retry this
-            # read-only fetch, retaining HTTP/metadata errors and a hard limit.
-            cause = error.reason if isinstance(error, URLError) else error
-            if attempt >= 2 or not isinstance(
-                cause, (TimeoutError, ConnectionResetError, ssl.SSLEOFError)
-            ):
-                raise
-            attempt += 1
-            sleep(attempt)
+
+    def fetch():
+        with urlopen(request, timeout=20, context=_TLS_CONTEXT) as response:
+            return json.load(response)
+
+    return retry_read(fetch)
 
 
 def resolve_ha_test_plugin(
@@ -203,9 +258,15 @@ def resolve_ha_test_plugin(
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} <homeassistant-version>", file=sys.stderr)
+        print(f"usage: {sys.argv[0]} <homeassistant-version>|--stable-version", file=sys.stderr)
         return 2
     ha_version = sys.argv[1]
+    if ha_version == "--stable-version":
+        version = _get_json("https://pypi.org/pypi/homeassistant/json")["info"]["version"]
+        if not _numeric_version(version):
+            raise ValueError("Invalid stable Home Assistant version")
+        print(version)
+        return 0
     project = _get_json(
         "https://pypi.org/pypi/pytest-homeassistant-custom-component/json"
     )
@@ -214,4 +275,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, IncompleteRead) as error:
+        report_read_failure(error)
+        raise

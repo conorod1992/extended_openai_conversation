@@ -11,6 +11,73 @@ keeping the endpoint. If Home Assistant asks you to reauthenticate, you can
 also use that prompt. If the connection changed while the page was open,
 refresh it and check the provider before entering the key again.
 
+## Custom HTTP headers
+
+If a gateway requires extra credentials or routing information, open
+**Settings → Devices & services → Extended OpenAI Conversation (Responses)**
+and choose **Configure → Custom HTTP headers** on its provider entry.
+Only active administrators can edit these settings. They apply to every
+assistant and AI Task sharing this connection, including model checks,
+embeddings and image generation.
+
+1. Check the destination. Use HTTPS for secrets. HTTP sends values in clear
+   text. If your gateway requires headers before it will list models, use
+   **Skip the model list check** during initial setup and return here before
+   using the connection.
+2. Choose **Add header** for each pair, for example `X-Title` and
+   `Home Assistant`. Use a fixed value. Templates are not evaluated. You can
+   reveal a value during entry. To rotate a saved value choose **Replace value**.
+   Names are visible, so keep secrets in the value only. To return to the draft
+   without adding or replacing a header, clear the inputs and submit.
+3. Review any account override. `Authorization`, `api-key`, `Cookie`,
+   `OpenAI-Organization` and `OpenAI-Project` require separate approval.
+   A custom field replaces the matching field. Other fields can still be sent.
+   If a header supplies the active credential, replace its value here.
+   **Change API key**, reauthentication and key updates through `change_config`
+   stop when the SDK key is hidden by `Authorization` (OpenAI and Azure v1)
+   or `api-key` (dated Azure). Remove that override before rotating the key.
+4. Choose **Test connection** to send the draft with a model-list request.
+   This is optional and can fail on a working gateway without model listing.
+   It does not check every model or permission. To go back without sending,
+   submit with the switch off.
+5. Check the header names and overrides, then select **Save changes** and
+   confirm. This reloads the connection. Closing the flow loses unsaved edits.
+   To stop sending a header, choose **Remove from draft** and save.
+
+The limit is 32 headers and 16 KiB in total. Names are case-insensitive HTTP
+tokens up to 128 characters. Values must be 1–8192 printable ASCII characters
+without leading or trailing spaces. HTTP routing, proxy authentication,
+framing and content transport fields such as `Host`, `Content-Type` and
+`Content-Length` are reserved.
+
+EOAI binds headers to the approved scheme, host and effective port. Use the
+final address because redirects are blocked. To switch destinations or
+recover after an environment address changed, choose **Reconfigure** and
+select **Clear custom HTTP headers**. Enter a key for the new destination.
+The connection check omits the old headers. Saving removes them from the
+connection. Add them again only after checking the new provider. A path change on the same origin can reach a different application.
+Review headers before changing paths too.
+
+Home Assistant stores these values in the connection entry alongside the API
+key. Protect access to its configuration files and system backups. EOAI omits
+the entire provider connection from private exports while custom headers are
+set. Keep a separate secure copy. Avoid putting values into prompts, names or
+other exported fields. Provider and proxy logs are outside EOAI's control.
+
+**Before downgrading**, read the [private backup warning](../features/backup-restore.md#before-downgrading-with-custom-http-headers).
+EOAI 7.0.0 and 7.0.2 can export saved header values with the provider connection.
+
+Request Debugging checks for header values and individual cookie values in
+captured text. Simple `X-Title` values (including hyphenated titles), two-letter
+`X-Region` codes and numeric header values may appear as dots in ordinary text.
+A match in a field containing a URL or authentication text can hide the whole
+field. If a long cookie list would exceed the redaction limit, EOAI
+skips that debug trace. If a redaction could cover only the beginning of a
+long credential, EOAI stops saving the contents of later events in that
+response stream. The assistant still receives the response and EOAI can
+still record its completion status. Treat traces as private because a provider
+can transform or echo parts of a credential.
+
 ## Change provider or endpoint
 
 !!! warning "Check who will receive your data"
@@ -43,7 +110,7 @@ checks do not establish that each model, tool or deployment will work.
 
 For a compatible server, **Use complete replies** applies to all agents on the connection. Turn it on if the server rejects streaming or expects a text field alongside Chat tool calls. Use `local-no-key` when reconfiguring a server that accepts a placeholder key.
 
-New compatible and Azure setups use credentials specific to that connection. They exclude automatic OpenAI organization, project and custom headers from the Home Assistant process. Older connections retain their previous behavior. Check those environment settings before changing destinations on an older entry. A new dated Azure connection stops before contacting the server if `AZURE_OPENAI_AD_TOKEN` could override the chosen credentials. Check whether your Azure deployment supports the v1 endpoint before changing environment settings shared with other integrations.
+New compatible and Azure setups use credentials specific to that connection. They exclude automatic OpenAI organization, project and custom headers from the Home Assistant process. Older entries can inherit these headers. To migrate one, choose **Reconfigure** on that entry. On the review screen check the destination and enable **Use only this connection’s account headers** if offered. For older entries the switch starts on when moving to a new origin. Turning it off can send inherited account or authorization headers to that destination. Leave the model check enabled and enter the intended key and organization. Confirmation tests the candidate before saving. A failed check can mean the connection needs inherited settings. Check the provider before retrying. Connections already using isolated headers keep that protection. This does not change the process environment or other connections. A new dated Azure connection stops before contacting the server if `AZURE_OPENAI_AD_TOKEN` could override the chosen credentials. Check whether your Azure deployment supports the v1 endpoint before changing environment settings shared with other integrations.
 
 The update targets the existing entry and keeps its assistant IDs and settings.
 If validation fails, correct the settings and retry. If Home Assistant cannot

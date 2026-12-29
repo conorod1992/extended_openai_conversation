@@ -319,7 +319,7 @@ class LiveTool:
             or (
                 self.mcp_original is not None
                 and not still_bound(
-                    self.instance.api, self.tool, self.mcp_original, self.reference
+                    self.instance, self.tool, self.mcp_original, self.reference
                 )
             )
         ):
@@ -568,10 +568,14 @@ def _add_tools(
     api_id: str | None = None,
     mcp: MCPSource | None = None,
 ) -> None:
-    tools = [(tool, getattr(tool, "name", None)) for tool in instance.tools]
-    names = Counter(name for _, name in tools if isinstance(name, str))
-    for tool, name in tools:
-        original = mcp.original(tool) if mcp is not None else None
+    tools = [
+        (tool, getattr(tool, "name", None), mcp.original(tool) if mcp else None)
+        for tool in instance.tools
+    ]
+    names = Counter(name for _, name, _ in tools if isinstance(name, str))
+    # Distinct wrapper names can still map to the same saved MCP reference.
+    originals = Counter(item.name for _, _, item in tools if item is not None)
+    for tool, name, original in tools:
         if original is None and (
             mcp is not None
             or (not snapshot.caller_provided and isinstance(tool, llm.NamespacedTool))
@@ -583,7 +587,7 @@ def _add_tools(
         if not isinstance(name, str):
             snapshot.invalid_tools += 1
             continue
-        if names[name] != 1:
+        if names[name] != 1 or (original is not None and originals[original.name] != 1):
             snapshot.ambiguous_tools += 1
             continue
         reference = {

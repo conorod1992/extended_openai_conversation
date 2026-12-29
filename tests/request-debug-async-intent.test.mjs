@@ -186,7 +186,11 @@ test("A camera preview requires current debug access and export opt-in resets pe
   globalThis.location = {origin: "https://home.example"};
   const downloads = [];
   const path = "/api/extended_openai_conversation_responses/request_debug/entry/assistant/allowed";
-  globalThis.document = {createElement: () => ({click() { downloads.push(this.href); }})};
+  globalThis.document = {createElement: () => ({click() {
+    assert.equal(this.download, "");
+    assert.equal(this.referrerPolicy, "no-referrer");
+    downloads.push(this.href);
+  }})};
   host._call = async (action, options) => {
     calls.push({action, ...options});
     return {path: path + (action === "camera_preview" ? "/camera_preview" : options.include_camera_frame ? "/with_camera_frame" : "")};

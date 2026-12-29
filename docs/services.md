@@ -36,8 +36,40 @@ The response includes `response`, `conversation_id` and `handled_locally`. A loc
 
 For interactive changes use [Reconfigure](getting-started/manage-connection.md#change-provider-or-endpoint).
 The action below is intended for automations. It merges the fields you supply
-with the existing connection. Changing the base URL alone can send the saved
-key to that destination. Check the endpoint and credentials together.
+with the existing connection.
+
+!!! warning "Check provider-switching automations before upgrading"
+    Search automations, scripts and templates for `extended_openai_conversation_responses.change_config`.
+    A change of scheme, host or effective port now stops before contacting the
+    new destination unless you supply a different key or explicitly approve
+    reuse. **Skip model-list validation** does not bypass this check.
+
+    EOAI 7.0.0 and 7.0.2 reject the `reuse_saved_key_for` field. If you use
+    either version to switch provider origins, follow these steps in order.
+
+    1. Pause the affected automations and scripts.
+    2. Upgrade EOAI and restart Home Assistant.
+    3. Remove any saved [custom HTTP headers](getting-started/manage-connection.md#custom-http-headers)
+       and save the connection. Approving key reuse does not transfer headers.
+    4. Update each call to supply a different API key or set `reuse_saved_key_for`
+       to the exact trusted origin.
+    5. Test the action before you re-enable the automations and scripts.
+
+If you keep the same origin and an authentication header overrides the provider
+key, update that header in **Configure** or remove it before supplying an API
+key through this action.
+
+To reuse the key, enter the exact trusted origin in **Reuse saved key for**.
+For example, for `https://gateway.example:8443/v1` enter
+`https://gateway.example:8443`. Use lowercase, omit a default port, and leave
+out paths, trailing slashes, credentials and query parameters. Use a fixed
+trusted value independent of the address template. The approval applies to
+that call only. A path change on the same origin can still route to another
+application. Use a different key when the receiving service changes.
+
+For a new origin the action isolates account headers and clears the previous
+organization unless you supply it again. A blank base URL can select the SDK
+environment address. Prefer an explicit HTTPS URL. HTTP sends data unencrypted.
 
 `change_config` accepts the config entry and any connection fields to update, such as `api_key`, `base_url`, `api_version`, `organization`, `skip_authentication`, or `api_provider`. EOAI checks the candidate configuration before updating the entry. If `skip_authentication` is enabled, it skips the model list probe. Select the config entry from the action UI to avoid copying an ID.
 
@@ -47,7 +79,17 @@ Home Assistant can log the original action arguments when a background `change_c
 
 ## Request image analysis
 
-`query_image` takes a `config_entry`, `prompt`, and an `images` array of objects with a `url` field. It calls that provider connection directly; it does not run a conversation agent's Request Rules, memory, or custom Function Tools. With `model` omitted, the native OpenAI connection uses `gpt-6-luna`. Other connections retain `gpt-4.1-mini` as the fallback. Set `model` to the provider model ID or Azure deployment name when needed. The optional `api_mode` defaults to `auto`. Omit `max_tokens` to use a model-aware output budget: 300 for non-reasoning models, or up to 8192 (bounded by the model limit) for reasoning models. Explicit limits, including 300 or lower values, are respected. Supported reasoning-effort defaults come from the model catalogue for the selected provider and API. Reasoning shares the output budget with the visible answer.
+Renaming or reloading the same connection while the provider processes an
+image can still return the completed answer. EOAI checks administrator access
+again before returning it. If the connection is removed, disabled or its
+credentials change, EOAI withholds the answer. The provider may already have
+charged for the request.
+
+`query_image` takes a `config_entry`, `prompt`, and an `images` array of objects with a `url` field. It calls that provider connection directly; it does not run a conversation agent's Request Rules, memory, or custom Function Tools. With `model` omitted, the native OpenAI connection uses `gpt-6-luna`. Other connections retain `gpt-4.1-mini` as the fallback. Set `model` to the provider model ID or Azure deployment name when needed. EOAI trims surrounding whitespace before choosing the API and sending the model name. If the value is blank, including when a template renders an empty string, the action fails before reading images or calling the provider. Omit the field to use the default.
+
+EOAI checks the provider connection before sending images and again before returning the result. For signed-in callers, it also rechecks administrator access. If the connection reloads or access is revoked during the request, the action can fail even if the provider has already received the images.
+
+The optional `api_mode` defaults to `auto`. Omit `max_tokens` to use a model-aware output budget: 300 for non-reasoning models, or up to 8192 (bounded by the model limit) for reasoning models. Explicit limits, including 300 or lower values, are respected. Supported reasoning-effort defaults come from the model catalogue for the selected provider and API. Reasoning shares the output budget with the visible answer.
 
 ```yaml
 action: extended_openai_conversation_responses.query_image

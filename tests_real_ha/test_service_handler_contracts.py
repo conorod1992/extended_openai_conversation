@@ -109,8 +109,17 @@ async def test_change_config_and_reauth_keep_the_explicit_native_endpoint(hass, 
     entry = _entry()
     await _setup_entry(hass, entry)
     assert entry.runtime_data.base_url.host == "environment-gateway.example"
+    change = {"config_entry": entry.entry_id, "base_url": DEFAULT_CONF_BASE_URL}
+    original = dict(entry.data)
+    with pytest.raises(HomeAssistantError, match=r"Destination changed to https://api\.openai\.com"):
+        await hass.services.async_call(DOMAIN, "change_config", change, blocking=True)
+    assert dict(entry.data) == original
+    assert entry.runtime_data.base_url.host == "environment-gateway.example"
+
     await hass.services.async_call(
-        DOMAIN, "change_config", {"config_entry": entry.entry_id, "base_url": DEFAULT_CONF_BASE_URL},
+        DOMAIN,
+        "change_config",
+        {**change, "reuse_saved_key_for": "https://api.openai.com"},
         blocking=True,
     )
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -264,9 +273,33 @@ async def test_query_image_service_success_uses_loaded_runtime_client(
             return_value={"id": "response-1", "output_text": "A dog"}
         ),
     )
-    create = AsyncMock(return_value=provider_response)
-    client = SimpleNamespace(responses=SimpleNamespace(create=create))
-    entry.runtime_data = client
+    import asyncio
+
+    from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntryState
+    from homeassistant.core import callback
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
+
+    client = entry.runtime_data
+    reloaded = asyncio.Event()
+
+    @callback
+    def changed(change, updated):
+        if (updated is entry and entry.state is ConfigEntryState.LOADED
+                and entry.runtime_data is not client):
+            reloaded.set()
+
+    async def finish_after_rename(**kwargs):
+        unsubscribe = async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, changed)
+        try:
+            hass.config_entries.async_update_entry(entry, title="Renamed during analysis")
+            async with asyncio.timeout(10):
+                await reloaded.wait()
+        finally:
+            unsubscribe()
+        return provider_response
+
+    create = AsyncMock(side_effect=finish_after_rename)
+    monkeypatch.setattr(client.responses, "create", create)
 
     response = await _response_service_call(
         hass,

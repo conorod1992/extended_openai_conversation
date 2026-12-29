@@ -103,6 +103,15 @@ test("replays hass and route when Home Assistant creates the panel before defini
     ).length,
   }));
   expect(lifecycle).toEqual({defined: true, ownHass: false, ownRoute: false, agentLoads: 1});
+  // No hass update between changes. Each assignment must reach the setter.
+  for (const narrow of [true, false]) {
+    const visible = await panel.evaluate((host, value) => {
+      host.narrow = value;
+      return host.hasAttribute("data-ha-sidebar");
+    }, narrow);
+    expect(visible).toBe(narrow);
+    await expect(panel.locator(".ha-sidebar-control")).toBeVisible({visible: narrow});
+  }
 
   await expectHarnessClean(page, pageErrors);
 });

@@ -150,6 +150,7 @@ from .ha_llm_tools import (
     reference_key,
     validate_reference,
 )
+from .ha_permissions import verified_active
 from .ha_schema import websocket_command as ha_websocket_command
 from .helpers import (
     entry_api_provider,
@@ -1616,7 +1617,7 @@ async def _async_validate_shortcut_users(
     """Validate selected creators against actual active HA users."""
     for user_id in shortcut_creator_ids(config):
         user = await hass.auth.async_get_user(user_id)
-        if user is None or not user.is_active or user.system_generated:
+        if user is None or not verified_active(user) or user.system_generated:
             raise AgentConfigError(
                 "shortcut_creators",
                 "Choose active Home Assistant users. Use Backup & Restore to map users from another installation.",
@@ -2792,6 +2793,8 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
     if action == "starter":
         return {"yaml": starter_function_tool_yaml()}
     if action == "built_in_catalog":
+        from .built_in_functions import editor_presets
+
         configured = validate_function_tools(message.get("tools", []))
         return {
             "functions": [
@@ -2803,7 +2806,7 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
                     "already_configured": preset["already_configured"],
                     "yaml": function_tool_yaml(preset["tool"]),
                 }
-                for preset in built_in_function_catalog(configured)
+                for preset in editor_presets(built_in_function_catalog(configured))
             ]
         }
     if action == "validate_yaml":
@@ -4141,7 +4144,9 @@ async def async_scheduled_actions_command(
 
     async def authorized() -> bool:
         user = await request.hass.auth.async_get_user(request.user_id)
-        _require_admin(bool(user is not None and user.is_active and user.is_admin))
+        _require_admin(
+            bool(user is not None and verified_active(user) and user.is_admin)
+        )
         return True
 
     if action == "list":

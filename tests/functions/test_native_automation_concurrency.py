@@ -839,3 +839,116 @@ def test_automation_staging_failure_leaves_the_original_alone(tmp_path, monkeypa
         _append_automation_atomic(path, {"id": "test", "alias": "Example"})
     assert path.read_bytes() == original
     assert {item.name for item in tmp_path.iterdir() if item.is_file()} == {path.name}
+
+
+async def test_proposal_and_dedicated_automation_file(hass, tmp_path, monkeypatch):
+    await _disable_automation_validation(monkeypatch)
+    hass.config.config_dir = str(tmp_path)
+    shared = tmp_path / "automations.yaml"
+    shared.write_text("# external\n[]", encoding="utf-8")
+    managed = tmp_path / "eoai_automations.yaml"
+    raw = "alias: Review me\ntriggers: []\nactions: []\n"
+    tool = NativeFunction()
+
+    async def apply(mode):
+        return await tool.add_automation(
+            hass, {"automation_mode": mode}, {"automation_config": raw}, None, []
+        )
+
+    assert raw in await apply("propose")
+    hass.services.async_call.assert_not_called()
+    assert not managed.exists()
+    with pytest.raises(HomeAssistantError, match="separate file"):
+        await apply("managed")
+    _symlink(managed, shared)
+    with pytest.raises(HomeAssistantError, match="separate file"):
+        await apply("managed")
+    managed.unlink()
+    managed.hardlink_to(shared)
+    with pytest.raises(HomeAssistantError, match="separate file"):
+        await apply("managed")
+    managed.unlink()
+    managed.write_text("[]", encoding="utf-8")
+    hass.data[native.automation.DOMAIN] = SimpleNamespace(entities=[])
+    with pytest.raises(HomeAssistantError, match="eoai_automations.yaml"):
+        await apply("managed")
+    assert managed.read_text() == "[]"
+
+    async def reload(*args, **kwargs):
+        saved = yaml.safe_load(managed.read_text())
+        hass.data[native.automation.DOMAIN].entities = [
+            SimpleNamespace(unique_id=item["id"]) for item in saved
+        ]
+
+    hass.services.async_call = AsyncMock(side_effect=reload)
+    assert await apply("managed") == "Success"
+    assert yaml.safe_load(managed.read_text())[0]["alias"] == "Review me"
+    assert shared.read_text() == "# external\n[]"
+    with pytest.raises(HomeAssistantError, match="valid automation file mode"):
+        await apply("unknown")
+
+
+@pytest.mark.parametrize("mode", ["shared", "managed"])
+async def test_live_automation_rechecks_admin_after_write_lock(hass, monkeypatch, mode):
+    from homeassistant.core import Context
+
+    await _disable_automation_validation(monkeypatch)
+    filename = "eoai_automations.yaml" if mode == "managed" else "automations.yaml"
+    path = Path(hass.config.config_dir, filename)
+    path.write_text("[]")
+    probe = LockProbe(asyncio.Lock())
+    hass.data[native._AUTOMATION_WRITE_LOCK_KEY] = probe
+    async with probe.lock:
+        pending = asyncio.create_task(
+            NativeFunction().add_automation(
+                hass,
+                {"automation_mode": mode},
+                {"automation_config": "alias: New\ntriggers: []\nactions: []\n"},
+                SimpleNamespace(context=Context(user_id="owner")),
+                [],
+            )
+        )
+        assert await probe.next_attempt() is pending
+        hass.auth.async_get_user.return_value = SimpleNamespace(
+            is_active=True, is_admin=False
+        )
+    with pytest.raises(HomeAssistantError, match="active Home Assistant administrator"):
+        await pending
+    assert path.read_text() == "[]"
+    hass.services.async_call.assert_not_awaited()
+    hass.bus.async_fire.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["remove", "replace"])
+async def test_managed_automation_pins_file_across_final_admin_check(
+    hass, monkeypatch, change
+):
+    from homeassistant.core import Context
+
+    await _disable_automation_validation(monkeypatch)
+    path = Path(hass.config.config_dir, "eoai_automations.yaml")
+    path.write_text("[]")
+    admin = SimpleNamespace(is_active=True, is_admin=True)
+
+    async def lookup(user_id):
+        if hass.auth.async_get_user.await_count == 2:
+            path.unlink()
+            if change == "replace":
+                path.write_text("# another editor\n[]")
+        return admin
+
+    hass.auth.async_get_user = AsyncMock(side_effect=lookup)
+    with pytest.raises(HomeAssistantError, match="eoai_automations.yaml changed"):
+        await NativeFunction().add_automation(
+            hass,
+            {"automation_mode": "managed"},
+            {"automation_config": "alias: New\ntriggers: []\nactions: []\n"},
+            SimpleNamespace(context=Context(user_id="owner")),
+            [],
+        )
+    if change == "remove":
+        assert not path.exists()
+    else:
+        assert path.read_text() == "# another editor\n[]"
+    hass.services.async_call.assert_not_awaited()
+    hass.bus.async_fire.assert_not_called()

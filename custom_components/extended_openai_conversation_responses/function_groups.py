@@ -73,6 +73,8 @@ class FunctionGroupSession:
     last_active: float
     loaded_group_ids: set[str] = field(default_factory=set)
     timeout_minutes: int = DEFAULT_CONVERSATION_TIMEOUT_MINUTES
+    # Group and permitted Skill names when load_skill is its only usable member.
+    skill_dependency: tuple[str, frozenset[str]] | None = None
 
 
 @dataclass(slots=True)
@@ -115,6 +117,14 @@ class FunctionGroupRuntime:
             session.timeout_minutes = max(1, timeout_minutes)
         self._limit_inactive_sessions(protected=session_key)
         return session
+
+    def prune_skill_groups(self, installed: set[str]) -> None:
+        """Forget a loaded group even if its conversation is currently idle."""
+        for session in self._sessions.values():
+            if dependency := session.skill_dependency:
+                group_id, permitted = dependency
+                if permitted.isdisjoint(installed):
+                    session.loaded_group_ids.discard(group_id)
 
     def begin_request(self, session: FunctionGroupSession) -> object:
         """Protect a resolved session while a conversation request is active."""
@@ -212,6 +222,12 @@ def get_function_group_runtime(
         FunctionGroupRuntime | None,
         hass.data.get(_RUNTIMES, {}).get((entry_id, subentry_id)),
     )
+
+
+def prune_unavailable_skill_groups(hass: Any, installed: set[str]) -> None:
+    """Apply one published catalogue change across all agent sessions."""
+    for runtime in hass.data.get(_RUNTIMES, {}).values():
+        runtime.prune_skill_groups(installed)
 
 
 def remove_function_group_runtime(hass: Any, entry_id: str, subentry_id: str) -> None:

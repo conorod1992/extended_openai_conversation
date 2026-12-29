@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
+import unicodedata
 
 from .const import (
     CONF_VOICE_DEFAULT_USER_ID,
@@ -116,6 +118,19 @@ def valid_voice_user_id(user_id: str) -> bool:
         and not user_id.startswith("user:")
         and user_id != LEGACY_ANONYMOUS_SCOPE_ID
     )
+
+
+def recipient_labels(names: Mapping[str, str]) -> dict[str, str]:
+    """Distinguish matching visible names by the HA ID an admin can verify."""
+    keys = {
+        user_id: " ".join(unicodedata.normalize("NFC", name).casefold().split())
+        for user_id, name in names.items()
+    }
+    counts = Counter(keys.values())
+    return {
+        user_id: f"{name} — HA user ID {user_id}" if counts[keys[user_id]] > 1 else name
+        for user_id, name in names.items()
+    }
 
 
 def user_scope(

@@ -364,3 +364,31 @@ def built_in_function_catalog(
     for preset in result:
         preset["already_configured"] = preset["implementation"] in used
     return result
+
+
+def editor_presets(catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Provide distinct editor choices without adding new executable names."""
+    choices = []
+    for item in catalog:
+        if item["implementation"] == "add_automation":
+            for mode, label, description in (
+                (
+                    "propose",
+                    "Propose an automation for review",
+                    "Prepare a Home Assistant automation for review. Return the proposed YAML to the user. Nothing is saved or activated.",
+                ),
+                (
+                    "managed",
+                    "Create an automation in eoai_automations.yaml",
+                    "Create a Home Assistant automation in the dedicated EOAI automation file.",
+                ),
+            ):
+                variant = deepcopy(item)
+                variant["implementation"] += "_" + mode
+                variant["label"] = label
+                variant["tool"]["function"]["automation_mode"] = mode
+                variant["tool"]["spec"]["description"] = description
+                choices.append(variant)
+            item = {**item, "label": "Create an automation in shared automations.yaml"}
+        choices.append(item)
+    return choices

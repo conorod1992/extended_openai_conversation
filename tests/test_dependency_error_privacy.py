@@ -104,6 +104,7 @@ async def test_scrape_selector_failure_is_private_in_retained_history(
     assert secret not in public
     assert "Malformed attribute selector" not in public
     assert "Invalid Scrape CSS selector" in public
+    assert "Capabilities > Function Tools" in public
 
 
 @pytest.mark.parametrize(

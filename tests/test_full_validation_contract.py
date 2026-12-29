@@ -436,6 +436,8 @@ def test_full_validation_includes_specialists_and_accounts_for_all_workflows():
     } <= set(workflows)
     assert all((root / ".github" / "workflows" / name).is_file() for name in workflows)
     excluded = {
+        # Tests the published tag independently of the candidate being certified.
+        "released-ha-dev.yml",
         "generator-proofs.yml",
         "frontend-latency-diagnostics.yml",
         "post-merge-smoke.yml",
@@ -654,3 +656,105 @@ def test_unseeded_or_unpinned_cohorts_are_not_treated_as_duplicates(
     monkeypatch.delenv("FULL_VALIDATION_HA_DEV_SHA", raising=False)
     assert driver.duplicate_cohort() is None
     api.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "DELETE"])
+def test_api_replays_only_reads(monkeypatch, tmp_path, method):
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from ci import resolve_ha_test_plugin
+
+    driver = _driver(monkeypatch, tmp_path)
+    error = HTTPError("https://example.test", 500, "", {}, BytesIO(b"down"))
+    opening = Mock(side_effect=[error, BytesIO(b'{"ok": true}')])
+    monkeypatch.setattr(driver, "urlopen", opening)
+    monkeypatch.setattr(resolve_ha_test_plugin, "sleep", Mock())
+    if method == "GET":
+        assert driver.api(method, "compare/a...b") == {"ok": True}
+        assert opening.call_count == 2
+    else:
+        with pytest.raises(RuntimeError, match="500"):
+            driver.api(method, "actions/runs/42/rerun")
+        opening.assert_called_once()
+
+
+@pytest.mark.parametrize("workflow,step", [
+    ("side-by-side-isolation.yml", "Resolve stable test versions"),
+    ("haos-supervisor-vm-acceptance.yml", "Download HA OS image"),
+    ("haos-supervisor-vm-acceptance.yml", "Resolve latest stable HA OS image"),
+])
+@pytest.mark.parametrize("case", [
+    "recover", "repeat", "no marker", "test failure", "two jobs", "wrong source",
+    "wrong workflow", "unknown attempt", "post timeout", "cancelled",
+])
+def test_selective_setup_retry(monkeypatch, tmp_path, workflow, step, case):
+    import yaml
+
+    driver = _driver(monkeypatch, tmp_path)
+    spec = yaml.safe_load((Path(".github/workflows") / workflow).read_text())
+    [(job_id, definition)] = spec["jobs"].items()
+    steps = {s["name"]: s for s in definition["steps"]}
+    assert "transient_read" in steps[driver.TRANSIENT_MARKER]["if"]
+    assert steps[step]["id"] in {"download", "haos"}
+    child = {"workflow": workflow, "run_id": 42, "run_attempt": 1, "url": "test"}
+    sibling = {**child, "workflow": "ci.yml", "run_id": 41}
+    first = {
+        "id": 42, "run_attempt": 1, "path": f".github/workflows/{workflow}",
+        "status": "completed", "conclusion": "failure", "event": "workflow_dispatch",
+        "head_sha": driver.TARGET_SHA, "head_branch": driver.REF_NAME,
+    }
+    job = {
+        "name": definition.get("name", job_id), "run_id": 42, "run_attempt": 1,
+        "head_sha": driver.TARGET_SHA, "status": "completed", "conclusion": "failure",
+        "steps": [
+            {"name": step, "conclusion": "failure"},
+            {"name": driver.TRANSIENT_MARKER, "conclusion": "success"},
+        ],
+    }
+    if case == "no marker":
+        job["steps"][1]["conclusion"] = "skipped"
+    if case == "test failure":
+        job["steps"].append({"name": "Run tests", "conclusion": "failure"})
+    if case == "wrong source":
+        job["head_sha"] = "another"
+    if case == "wrong workflow":
+        first["path"] = ".github/workflows/ci.yml"
+    if case == "cancelled":
+        first["conclusion"] = "cancelled"
+    second = {
+        **first, "run_attempt": 3 if case == "unknown attempt" else 2,
+        "conclusion": "failure" if case == "repeat" else "success",
+    }
+    requests = []
+
+    def api(method, endpoint):
+        requests.append((method, endpoint))
+        if endpoint == "actions/runs/41":
+            return {**first, "id": 41, "path": ".github/workflows/ci.yml", "conclusion": "success"}
+        if endpoint == "actions/runs/42":
+            # The first refresh after POST still returns the old failed attempt.
+            return first if requests.count((method, endpoint)) <= 2 else second
+        if endpoint == "actions/runs/42/attempts/1/jobs?per_page=100":
+            return {"total_count": 2 if case == "two jobs" else 1, "jobs": [job]}
+        if method == "POST" and endpoint == "actions/runs/42/rerun":
+            if case == "post timeout":
+                raise TimeoutError
+            return {}
+        pytest.fail(endpoint)
+
+    monkeypatch.setattr(driver, "api", api)
+    monkeypatch.setattr(driver.time, "sleep", Mock())
+    results = driver.wait_for_workflows([child, sibling])
+    assert len(results) == 2
+    assert requests.count(("GET", "actions/runs/41")) == 1
+    posts = [r for r in requests if r[0] == "POST"]
+    expected = case in {"recover", "repeat", "post timeout", "unknown attempt"}
+    assert posts == ([("POST", "actions/runs/42/rerun")] if expected else [])
+    [(item, run)] = [(i, r) for i, r in results if i["run_id"] == 42]
+    assert (run["conclusion"] == "success") == (case == "recover")
+    if case in {"recover", "repeat"}:
+        assert item["run_attempt"] == run["run_attempt"] == 2
+        assert item["retried_step"] == step
+    if case == "post timeout":
+        assert run["status"] == "retry_unavailable"
