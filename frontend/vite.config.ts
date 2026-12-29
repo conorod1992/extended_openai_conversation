@@ -10,7 +10,7 @@ export default defineConfig({
   plugins: [
     parallelStaticImports,
     {
-      name: "compatible-management-bootstrap",
+      name: "compatible-management-loader",
       enforce: "post",
       renderChunk: {
         order: "post",
@@ -26,7 +26,7 @@ export default defineConfig({
     modulePreload: false,
     rolldownOptions: {
       input: {
-        management: `${productionFrontend}/management-bootstrap.js`,
+        management: `${productionFrontend}/management-loader.js`,
       },
       output: {
         // Prevent the final compressor from reintroducing optional chaining.

@@ -72,7 +72,7 @@
     "src": "../custom_components/extended_openai_conversation_responses/frontend/agent-config-tools-base.js",
     "isDynamicEntry": true,
     "imports": [
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js",
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js",
       "_management-core-CvBivvuj.js",
       "_assistant-import-dialog-CVUNS-t_.js",
       "_agent-config-help-DLTWnTo6.js",
@@ -102,7 +102,7 @@
     "isDynamicEntry": true,
     "imports": [
       "_rolldown-runtime-DK3Fl9T5.js",
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js",
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js",
       "_management-core-CvBivvuj.js",
       "_compact-choice-styles-BNamTTm8.js"
     ],
@@ -128,7 +128,7 @@
     "src": "../custom_components/extended_openai_conversation_responses/frontend/debug-management.js",
     "isDynamicEntry": true,
     "imports": [
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js"
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js"
     ],
     "dynamicImports": [
       "../custom_components/extended_openai_conversation_responses/frontend/debug-panel.js"
@@ -185,15 +185,6 @@
       "../custom_components/extended_openai_conversation_responses/frontend/agent-config-tools-base.js"
     ]
   },
-  "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js": {
-    "file": "assets/management-7aZctwWF.js",
-    "name": "management",
-    "src": "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js",
-    "isEntry": true,
-    "dynamicImports": [
-      "_management-core-CvBivvuj.js"
-    ]
-  },
   "../custom_components/extended_openai_conversation_responses/frontend/management-capabilities-ia.js": {
     "file": "assets/management-capabilities-ia-B4t7hKqo.js",
     "name": "management-capabilities-ia",
@@ -229,7 +220,7 @@
     "src": "../custom_components/extended_openai_conversation_responses/frontend/management-function-repair.js",
     "isDynamicEntry": true,
     "imports": [
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js",
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js",
       "_management-core-CvBivvuj.js",
       "_tool-yaml-editor-adapter-Cjrlh4FQ.js"
     ],
@@ -267,6 +258,15 @@
       "_keyed-collection-C-Ygqs3p.js",
       "_collection-identifiers-hBEFue5g.js",
       "_management-feature-status-core-BofLim_3.js"
+    ]
+  },
+  "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js": {
+    "file": "assets/management-7aZctwWF.js",
+    "name": "management",
+    "src": "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js",
+    "isEntry": true,
+    "dynamicImports": [
+      "_management-core-CvBivvuj.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/management-memory-feature.js": {
@@ -361,7 +361,7 @@
     "src": "../custom_components/extended_openai_conversation_responses/frontend/overview-page-impl.js",
     "isDynamicEntry": true,
     "imports": [
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js",
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js",
       "_management-core-CvBivvuj.js"
     ],
     "dynamicImports": [
@@ -393,7 +393,7 @@
     "src": "../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui-impl.js",
     "isDynamicEntry": true,
     "imports": [
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js",
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js",
       "_management-core-CvBivvuj.js",
       "_request-rule-response-summary-2Xo72NhF.js",
       "_request-rules-ui-core-DfF8K7SI.js"
@@ -408,7 +408,7 @@
     "src": "../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js",
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js",
       "_request-rules-ui-core-DfF8K7SI.js"
     ],
     "dynamicImports": [
@@ -442,7 +442,7 @@
     "src": "../custom_components/extended_openai_conversation_responses/frontend/voice-identity-core.js",
     "isDynamicEntry": true,
     "imports": [
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js",
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js",
       "_management-core-CvBivvuj.js"
     ],
     "dynamicImports": [
@@ -476,7 +476,7 @@
     "file": "assets/agent-config-help-DLTWnTo6.js",
     "name": "agent-config-help",
     "imports": [
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js"
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js"
     ],
     "dynamicImports": [
       "../custom_components/extended_openai_conversation_responses/frontend/agent-config-help-content.js"
@@ -525,7 +525,7 @@
     "name": "management-core",
     "imports": [
       "_rolldown-runtime-DK3Fl9T5.js",
-      "../custom_components/extended_openai_conversation_responses/frontend/management-bootstrap.js"
+      "../custom_components/extended_openai_conversation_responses/frontend/management-loader.js"
     ],
     "dynamicImports": [
       "../custom_components/extended_openai_conversation_responses/frontend/guide-page-impl.js",

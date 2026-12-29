@@ -48,6 +48,8 @@ def test_hacs_journey_uses_hacs_for_both_release_and_candidate() -> None:
 
 
 def test_hacs_journey_proves_obsolete_files_and_exact_candidate_tree() -> None:
+    # Exercise the shipped manifest and module references before a live HACS run.
+    journey._assert_obsolete_files_inert(ROOT)
     text = JOURNEY.read_text(encoding="utf-8")
 
     assert '"guest_performance.py"' in text

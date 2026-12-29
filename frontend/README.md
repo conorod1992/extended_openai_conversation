@@ -17,7 +17,7 @@ npm run build
 
 `npm run build` writes the tracked production bundle under
 `custom_components/extended_openai_conversation_responses/frontend/dist/`.
-Home Assistant loads `management-bootstrap.js` first. The entry and Vite's
+Home Assistant loads `management-loader.js` first. The entry and Vite's
 generated helper must parse in Chromium 67. Keep static imports out of this
 entry. It checks browser capabilities before importing `management-panel.js`.
 All panel chunks target Chrome 93, Firefox 98 and Safari 15.4. Older engines

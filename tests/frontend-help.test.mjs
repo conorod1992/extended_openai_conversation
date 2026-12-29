@@ -72,7 +72,7 @@ const root = "../custom_components/extended_openai_conversation_responses/fronte
 const manifest = JSON.parse(await readFile(new URL(root + "dist/manifest.json", import.meta.url), "utf8"));
 const helpContent = root + "agent-config-help-content.js";
 assert.equal(manifest[helpContent].isDynamicEntry, true);
-const bootstrap = root + "management-bootstrap.js";
+const bootstrap = root + "management-loader.js";
 const startup = new Set([bootstrap, ...manifest[bootstrap].dynamicImports]);
 for (const key of startup) {
   for (const dep of manifest[key].imports || []) startup.add(dep);

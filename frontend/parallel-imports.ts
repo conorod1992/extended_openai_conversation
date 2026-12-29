@@ -9,7 +9,7 @@ interface ModuleGraph {
 export function managementCoreChunk(id: string, graph: ModuleGraph): string | null {
   const entry = "/frontend/management-panel.js";
   // Keep Vite's import helper on the safe side of the capability check.
-  if (id.includes("vite/preload-helper") || id.endsWith("/frontend/management-bootstrap.js")) {
+  if (id.includes("vite/preload-helper") || id.endsWith("/frontend/management-loader.js")) {
     return "management";
   }
   const seen = new Set<string>();

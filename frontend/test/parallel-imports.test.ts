@@ -19,7 +19,7 @@ test("only static dependencies of the current panel belong to its shared chunk",
   for (const id of [panel, "common", "shell", "cycle", "cycle-child"]) {
     expect(managementCoreChunk(id, graph)).toBe("management-core");
   }
-  for (const id of ["/integration/frontend/management-bootstrap.js", "\0vite/preload-helper.js"]) {
+  for (const id of ["/integration/frontend/management-loader.js", "\0vite/preload-helper.js"]) {
     expect(managementCoreChunk(id, graph)).toBe("management");
   }
   for (const id of ["editor", "editor-a", "editor-b", "missing", "different"]) {

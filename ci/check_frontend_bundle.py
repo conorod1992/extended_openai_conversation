@@ -72,7 +72,7 @@ def measure(dist: Path) -> dict[str, int]:
     entry = entries[0]
     startup = _static_files(manifest, entry)
     # The compatibility gate imports the panel immediately on capable browsers.
-    if entry.endswith("/management-bootstrap.js"):
+    if entry.endswith("/management-loader.js"):
         targets = manifest[entry].get("dynamicImports", [])
         if manifest[entry].get("imports") or len(targets) != 1:
             raise ValueError("Expected an isolated bootstrap and one panel import")
