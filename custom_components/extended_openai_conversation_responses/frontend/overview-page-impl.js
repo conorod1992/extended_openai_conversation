@@ -95,7 +95,7 @@ export function renderOverview(panel, agent) {
   const usage = result.usage || {};
   const conversations = result.conversations || {};
   const retentionDays = conversations.archive_retention_days;
-  const setupHealth = buildSetupHealth(result.setup_health);
+  const setupHealth = buildSetupHealth(result.setup_health, agent);
   const checks = Object.fromEntries(setupHealth.checks.map(check => [check.id, check]));
   const guest = result.loading?.guest_mode ? {} : snapshot.guest_mode || {};
   const loadErrors = result.load_errors || [];

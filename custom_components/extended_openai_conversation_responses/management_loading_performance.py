@@ -329,6 +329,11 @@ async def async_agent_catalog(
                 snapshot["provider_revision"] = provider_credentials.provider_revision(
                     entry
                 )
+                # A pre-header runtime can still serve Management until restart.
+                if hasattr(provider_credentials, "provider_key_overridden"):
+                    snapshot["provider_key_overridden"] = (
+                        provider_credentials.provider_key_overridden(entry)
+                    )
                 snapshot["provider_validation_skipped"] = bool(
                     entry.data.get(
                         CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION

@@ -231,3 +231,33 @@ async def test_evaluation_fails_closed(hass, monkeypatch, case):
         assert err.value.__suppress_context__
     if case == "timeout":
         assert "timed out" in str(err.value)
+
+
+@pytest.mark.skipif(
+    not hasattr(ai_task, "EvaluationTask"), reason="Core predates evaluation"
+)
+@pytest.mark.parametrize("concurrent", [False, True])
+async def test_evaluation_only_retires_observed_auth_failure(hass, concurrent):
+    from unittest.mock import Mock
+
+    from custom_components.extended_openai_conversation_responses import provider_errors
+
+    entity = entity_for(hass)
+    entry = entity.entry
+    entry.async_start_reauth = Mock()
+    rejected = OpenAIError("denied")
+    rejected.status_code = 401
+    assert provider_errors.request_reauthentication(hass, entry, rejected)
+
+    async def execute(fn, *args):
+        return fn(*args)
+
+    async def success(**kwargs):
+        if concurrent:
+            assert provider_errors.request_reauthentication(hass, entry, rejected)
+        return NS(answers=[NS(name="q", type="predicate", probability=1)])
+
+    hass.async_add_executor_job = execute
+    entity._client.decisions.create.side_effect = success
+    await entity._async_evaluate(task())
+    assert provider_errors.provider_authentication_rejected(hass, entry) is concurrent

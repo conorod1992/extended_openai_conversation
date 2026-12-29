@@ -567,3 +567,24 @@ async def test_bench_protects_custom_header_on_sdk_copy(
     assert marker not in caplog.text
     logger.debug("Outside benchmark")
     assert "Outside benchmark" in caplog.text
+
+
+@pytest.mark.parametrize("concurrent", [False, True])
+async def test_bench_only_retires_observed_auth_failure(bench, concurrent):
+    from openai import OpenAIError
+
+    from custom_components.extended_openai_conversation_responses import provider_errors
+
+    bench.entry.async_start_reauth = Mock()
+    rejected = OpenAIError("denied")
+    rejected.status_code = 401
+    assert provider_errors.request_reauthentication(bench.hass, bench.entry, rejected)
+
+    async def success(**kwargs):
+        if concurrent:
+            assert provider_errors.request_reauthentication(bench.hass, bench.entry, rejected)
+        return bench.response
+
+    bench.create.side_effect = success
+    await bench.command(name="gpt-6-luna")
+    assert provider_errors.provider_authentication_rejected(bench.hass, bench.entry) is concurrent

@@ -1,9 +1,9 @@
 """Report saved references needing human review without changing their targets."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import logging
 import re
-from typing import Any
+from typing import Any, TypedDict
 
 import yaml
 
@@ -114,7 +114,11 @@ async def replaced_tools(hass: HomeAssistant, entry: ConfigEntry) -> list[str] |
     return sorted(set(affected))
 
 
-def issue_owner(entry: ConfigEntry) -> dict[str, str]:
+class _IssueOwner(TypedDict, total=False):
+    config_entry_id: str
+
+
+def issue_owner(entry: ConfigEntry) -> _IssueOwner:
     """Core 2026.11+ hides entry-scoped issues while the entry is disabled."""
     if hasattr(ir.IssueRegistry, "async_is_hidden"):
         return {"config_entry_id": entry.entry_id}
@@ -218,6 +222,7 @@ def watch_references(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if hass.is_running:
         review_references(hass, entry)
     else:
+        cancel_start: Callable[[], None] | None = None
 
         @callback
         def started(event: Any) -> None:

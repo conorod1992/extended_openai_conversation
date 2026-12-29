@@ -498,7 +498,7 @@ def request_reauthentication(hass: Any, entry: Any, error: BaseException) -> boo
         )
     try:
         if header_auth:
-            error._eoai_header_auth = True
+            error.__dict__["_eoai_header_auth"] = True
             from homeassistant.helpers import issue_registry as ir
 
             from .const import DOMAIN

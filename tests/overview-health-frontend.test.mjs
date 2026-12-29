@@ -16,6 +16,12 @@ const defaultFacts = {
   live_provider_tested: false,
 };
 
+const rejected = buildSetupHealth({
+  ...defaultFacts, provider_runtime: {...defaultFacts.provider_runtime, authentication_rejected:true},
+}, {provider_key_overridden:true}).checks.find(check => check.id === "provider_runtime");
+assert.match(rejected.detail, /Custom HTTP headers/);
+assert.doesNotMatch(rejected.detail, /replace the API key/i);
+
 const defaultHealth = buildSetupHealth(defaultFacts);
 const defaultChecks = Object.fromEntries(defaultHealth.checks.map((check) => [check.id, check]));
 assert.equal(defaultHealth.state, "ready");

@@ -5287,6 +5287,10 @@
     "tests_real_ha/test_config_flow.py::test_explicit_apim_edit_keeps_legacy_route_until_changed",
     "tests_real_ha/test_config_flow.py::test_repeat_settings_and_single_use_review",
     "tests_real_ha/test_config_flow.py::test_custom_header_address_recovery",
+    "tests_real_ha/test_connection_lifecycle_regressions.py::test_reference_listener_removed_once[False]",
+    "tests_real_ha/test_connection_lifecycle_regressions.py::test_reference_listener_removed_once[True]",
+    "tests_real_ha/test_connection_lifecycle_regressions.py::test_setup_header_rejection_has_entry_scoped_repair",
+    "tests_real_ha/test_connection_lifecycle_regressions.py::test_migration_warning_follows_disable_and_reenable",
     "tests_real_ha/test_config_flow.py::test_custom_header_admin_draft_probe_save_remove",
     "tests_real_ha/test_config_flow.py::test_custom_header_native_admin_http",
     "tests_real_ha/test_assist_streaming_speech_processing.py::test_assist_custom_replacements_preserve_literal_spacing_and_history[strong]",
@@ -7004,6 +7008,7 @@
     ],
     "setup": [
       "tests_real_ha/test_config_flow.py",
+      "tests_real_ha/test_connection_lifecycle_regressions.py",
       "tests_real_ha/test_config_flow_edges.py",
       "tests_real_ha/test_compatible_setup.py",
       "tests_real_ha/test_config_flow_lifecycle_contracts.py",

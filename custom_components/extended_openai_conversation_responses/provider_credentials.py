@@ -35,7 +35,7 @@ from .const import (
     DEFAULT_SKIP_AUTHENTICATION,
     DOMAIN,
 )
-from .custom_headers import require_visible_key
+from .custom_headers import masks_api_key, require_visible_key
 from .ha_schema import websocket_command as ha_websocket_command
 from .helpers import (
     configured_api_provider,
@@ -70,6 +70,11 @@ _VALIDATION_MESSAGES: dict[ConfigProviderFailure, str] = {
     "provider_unavailable": "The provider is temporarily unavailable, so the new API key could not be validated.",
     "provider_error": "The provider rejected the credential validation request.",
 }
+
+
+def provider_key_overridden(entry: ConfigEntry) -> bool:
+    """Expose only whether the shared key editor can change authentication."""
+    return masks_api_key(entry.data)
 
 
 def provider_revision(entry: ConfigEntry) -> str:

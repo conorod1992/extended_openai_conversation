@@ -17,6 +17,8 @@ from .const import CONF_CHAT_MODEL
 from .helpers import is_native_openai_connection
 from .provider_credentials import require_provider_restore_complete
 from .provider_errors import (
+    clear_provider_authentication_rejection,
+    current_authentication_rejection,
     provider_authentication_snapshot,
     provider_user_message,
     request_reauthentication,
@@ -217,6 +219,7 @@ async def async_evaluate_task(entity: Any, task: Any) -> ai_task.EvaluationTaskR
         async with deadline.limit():
             payload = await hass.async_add_executor_job(_input, task)
             check_connection()
+            rejection = current_authentication_rejection(hass, entry)
             response = await client.decisions.create(
                 model=_MODEL,
                 input=payload,
@@ -235,4 +238,6 @@ async def async_evaluate_task(entity: Any, task: Any) -> ai_task.EvaluationTaskR
     # A connection can be reloaded while Decisions is in flight. A stale
     # probability must not drive the next step of the calling automation.
     check_connection()
-    return _result(task.questions, response)
+    result = _result(task.questions, response)
+    clear_provider_authentication_rejection(hass, entry, rejection)
+    return result
