@@ -856,6 +856,7 @@
     "tests_real_ha/test_agent_store_ownership.py::test_delete_retires_plain_embedding_cache_without_changing_io_policy",
     "tests_real_ha/test_optional_startup_ownership.py::test_optional_cleanup_blocks_maintenance_then_allows_retry[False]",
     "tests_real_ha/test_optional_startup_ownership.py::test_optional_cleanup_blocks_maintenance_then_allows_retry[True]",
+    "tests_real_ha/test_agent_registration_ownership.py::test_connection_alias_follows_saved_order_across_reload",
     "tests_real_ha/test_agent_registration_ownership.py::test_unload_during_rename_initialization_cannot_publish_after_removal",
     "tests_real_ha/test_agent_registration_ownership.py::test_request_waiting_on_retired_readiness_cannot_enter_new_registration",
     "tests_real_ha/test_agent_registration_ownership.py::test_owned_reload_settles_after_cancellation_and_keeps_new_registration[restore]",
