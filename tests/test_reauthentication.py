@@ -14,11 +14,12 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_API_PROVIDER,
     CONF_API_VERSION,
     CONF_BASE_URL,
+    CONF_CUSTOM_HTTP_HEADERS,
     CONF_SKIP_AUTHENTICATION,
 )
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError, ConfigEntryNotReady
 
 
 def _authentication_error() -> AuthenticationError:
@@ -52,6 +53,57 @@ async def test_setup_invalid_credentials_requests_reauthentication(
         pytest.raises(ConfigEntryAuthFailed),
     ):
         await async_setup_entry(hass, entry)
+
+
+@pytest.mark.parametrize("replaced_during_probe", [False, True])
+async def test_setup_header_rejection_only_repairs_current_credentials(
+    hass, monkeypatch, replaced_during_probe
+):
+    """A failed startup probe must not flag credentials saved while it was pending."""
+    from custom_components.extended_openai_conversation_responses import provider_errors
+
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.agent_deletion.async_delete_removed_subentries",
+        AsyncMock(),
+    )
+    entry = SimpleNamespace(
+        title="Provider", entry_id="test", runtime_data=None, async_start_reauth=MagicMock(),
+        data={
+            CONF_API_KEY: "unused-fallback",
+            CONF_CUSTOM_HTTP_HEADERS: {
+                "origin": "https://api.openai.com",
+                "override": True,
+                "headers": {"Authorization": "expired-header"},
+            },
+        },
+    )
+
+    async def reject(**kwargs):
+        if replaced_during_probe:
+            original = entry.data[CONF_CUSTOM_HTTP_HEADERS]
+            entry.data = {
+                **entry.data,
+                CONF_CUSTOM_HTTP_HEADERS: {**original, "headers": {"Authorization": "new-header"}},
+            }
+        raise _authentication_error()
+
+    with (
+        patch("custom_components.extended_openai_conversation_responses.get_authenticated_client", reject),
+        patch("homeassistant.helpers.issue_registry.async_create_issue") as repair,
+        pytest.raises(ConfigEntryError, match="Custom HTTP headers") as failure,
+    ):
+        await async_setup_entry(hass, entry)
+
+    assert not isinstance(failure.value, ConfigEntryAuthFailed)
+    entry.async_start_reauth.assert_not_called()
+    if replaced_during_probe:
+        repair.assert_not_called()
+        assert not provider_errors.provider_authentication_rejected(hass, entry)
+    else:
+        repair.assert_called_once()
+        assert repair.call_args.kwargs["translation_key"] == "header_auth"
+        assert repair.call_args.kwargs["translation_placeholders"] == {"connection": entry.title}
+        assert provider_errors.provider_authentication_rejected(hass, entry)
 
 
 async def test_setup_transient_connection_failure_remains_not_ready(hass, monkeypatch) -> None:
