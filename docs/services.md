@@ -38,13 +38,26 @@ For interactive changes use [Reconfigure](getting-started/manage-connection.md#c
 The action below is intended for automations. It merges the fields you supply
 with the existing connection.
 
-!!! warning "Update provider-switching automations before upgrading"
+!!! warning "Check provider-switching automations before upgrading"
     Search automations, scripts and templates for `extended_openai_conversation_responses.change_config`.
     A change of scheme, host or effective port now stops before contacting the
     new destination unless you supply a different key or explicitly approve
     reuse. **Skip model-list validation** does not bypass this check.
 
-Remove and save any [custom HTTP headers](getting-started/manage-connection.md#custom-http-headers) before changing origins. Approving key reuse does not transfer custom headers. If an authentication header overrides the provider key, update that header in **Configure** or remove it before supplying an API key through this action.
+    EOAI 7.0.0 and 7.0.2 reject the `reuse_saved_key_for` field. If you use
+    either version to switch provider origins, follow these steps in order.
+
+    1. Pause the affected automations and scripts.
+    2. Upgrade EOAI and restart Home Assistant.
+    3. Remove any saved [custom HTTP headers](getting-started/manage-connection.md#custom-http-headers)
+       and save the connection. Approving key reuse does not transfer headers.
+    4. Update each call to supply a different API key or set `reuse_saved_key_for`
+       to the exact trusted origin.
+    5. Test the action before you re-enable the automations and scripts.
+
+If you keep the same origin and an authentication header overrides the provider
+key, update that header in **Configure** or remove it before supplying an API
+key through this action.
 
 To reuse the key, enter the exact trusted origin in **Reuse saved key for**.
 For example, for `https://gateway.example:8443/v1` enter
