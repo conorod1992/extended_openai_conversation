@@ -8,7 +8,10 @@ interface ModuleGraph {
 // keeps lazy editors separate even when they share one of these helpers.
 export function managementCoreChunk(id: string, graph: ModuleGraph): string | null {
   const entry = "/frontend/management-panel.js";
-  if (id.endsWith(entry)) return null;
+  // Keep Vite's import helper on the safe side of the capability check.
+  if (id.includes("vite/preload-helper") || id.endsWith("/frontend/management-bootstrap.js")) {
+    return "management";
+  }
   const seen = new Set<string>();
   const loadsAtStartup = (moduleId: string): boolean => {
     if (seen.has(moduleId)) return false;
@@ -21,6 +24,7 @@ export function managementCoreChunk(id: string, graph: ModuleGraph): string | nu
 
 interface Chunk {
   fileName: string;
+  facadeModuleId?: string | null;
   isEntry: boolean;
   isDynamicEntry: boolean;
   imports: readonly string[];
@@ -40,7 +44,9 @@ export function parallelImports(chunk: Chunk, chunks: Record<string, Chunk>): st
   const eager = new Set<string>();
   if (!chunk.isEntry) {
     for (const part of Object.values(chunks)) {
-      if (part.isEntry) visit(eager, part.fileName);
+      if (part.isEntry || part.facadeModuleId?.endsWith("/frontend/management-panel.js")) {
+        visit(eager, part.fileName);
+      }
     }
   }
   const imports = new Set<string>();

@@ -2,6 +2,13 @@
 
 Start with the simplest possible conversation-agent configuration, confirm it works, then enable advanced features one at a time.
 
+## Management asks me to update my browser
+
+Home Assistant can open in some older browsers that lack features Management uses.
+Update your browser or Android System WebView, then reload Home Assistant. On a
+device that cannot be updated, open Management in a current Chrome, Firefox or
+Safari on another device. Your saved settings stay in Home Assistant.
+
 ## The integration does not appear after installation
 
 Check that the folder is exactly:

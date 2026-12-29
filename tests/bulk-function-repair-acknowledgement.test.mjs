@@ -73,6 +73,10 @@ const dist = new URL("../custom_components/extended_openai_conversation_response
 const manifest = JSON.parse(await readFile(new URL("manifest.json", dist), "utf8"));
 const entry = Object.values(manifest).find(item => item.file.startsWith("assets/management-function-repair-"));
 assert.ok(entry);
+// Production helpers share a chunk with the panel custom element.
+globalThis.HTMLElement = class {};
+globalThis.Element = class {replaceChildren() {}};
+globalThis.customElements = {get: () => HTMLElement};
 const bundledRepair = await import(new URL(entry.file, dist));
 for (const api of [sourceRepair, bundledRepair]) {
   await repairScenario({api});

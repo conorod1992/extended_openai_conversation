@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -89,5 +90,35 @@ test("every served JavaScript and stylesheet has a matching compressed asset", (
       assert.deepEqual(gunzipSync(fs.readFileSync(path.join(assets, `${file}.gz`))), source,
         `gzip content does not match ${file}`);
     }
+  }
+});
+
+test("shipped bootstrap gives upgrade guidance before requesting panel code", () => {
+  const entry = entryByName("management");
+  assert.deepEqual(entry.imports || [], []);
+  assert.equal(entry.dynamicImports.length, 1);
+  const code = fs.readFileSync(path.join(DIST, entry.file), "utf8");
+  // Include generated helpers in the check for syntax rejected by Chrome 67.
+  assert.doesNotMatch(code, /\?\.|\?\?|\|\|=|&&=|catch\s*\{/);
+  const url = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+  // A data URL cannot resolve the relative panel import. With modern APIs
+  // this also exercises a rejected import and its distinct recovery message.
+  for (const legacy of [true, false]) {
+    const output = execFileSync(process.execPath, ["--input-type=module", "-e", `
+      globalThis.HTMLElement = class {
+        attachShadow() {return {appendChild(node) { console.log(node.textContent); }};}
+      };
+      globalThis.Element = class {replaceChildren() {}};
+      globalThis.document = {createElement: () => ({style:{}, setAttribute() {}})};
+      globalThis.customElements = {
+        get() {},
+        define(name, Panel) {
+          if (name === "extended-openai-management-panel") new Panel().connectedCallback();
+        }
+      };
+      if (${legacy}) Object.hasOwn = undefined;
+      await import("${url}");
+    `], {encoding: "utf8"});
+    assert.match(output, legacy ? /Update your browser or Android System WebView/ : /panel could not load/);
   }
 });
