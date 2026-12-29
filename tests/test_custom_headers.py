@@ -367,3 +367,24 @@ def test_debug_masks_metadata_without_losing_prose(name, token, text):
     manager.finish(trace, successful=True)
     for sensitive in ("Bearer " + token, "echo " + SECRET + token, "https://x/" + token):
         assert redact_debug_text(sensitive, secrets) == "<redacted credential>"
+
+
+@pytest.mark.parametrize(("name", "value", "prompt"), [
+    ("X-Title", "Home-Assistant", "Ask Home-Assistant now"),
+    ("X-Region", "en", "Turn on the kitchen lights"),
+])
+def test_debug_masks_only_unambiguous_metadata(name, value, prompt):
+    def secrets(**extra):
+        return _header_secrets({ch.FIELD: {"headers": {name: value, **extra}}})
+
+    assert redact_debug_text(prompt, secrets()) == prompt.replace(value, "•" * len(value))
+    for other in (
+        {"X-Key": value},
+        {"Authorization": "Bearer " + value},
+        {"Cookie": "session=" + value},
+        {"X-Private": "longer-" + value},
+    ):
+        assert redact_debug_text(prompt, secrets(**other)) == "<redacted credential>"
+    for prefix in ("https://example.test/ ", "basic ", "Bearer "):
+        assert redact_debug_text(prefix + prompt, secrets()) == "<redacted credential>"
+    assert redact_debug_text(prompt, secrets(), partial=True) == "<redacted credential>"

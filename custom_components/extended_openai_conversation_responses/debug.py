@@ -2545,9 +2545,15 @@ def _header_secrets(data: Any) -> tuple[str, ...] | None:
         value
         for key, value in headers.items()
         if isinstance(value, str)
-        and (str(key).lower() == "x-title" or value.isdecimal())
+        and (
+            str(key).lower() == "x-title"
+            or (str(key).lower() == "x-region" and re.fullmatch(r"[a-zA-Z]{2}", value))
+            or value.isdecimal()
+        )
         and str(key).lower() not in {"authorization", "cookie", "api-key"}
-        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 ]{0,31}", value)
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 -]{0,31}", value)
+        and not value.lower().startswith("sk-")
+        and not any(other != key and text == value for other, text in headers.items())
         and not any(value.startswith(value[i:]) for i in range(1, len(value)))
         and not any(value in other for other in secrets if other != value)
     }

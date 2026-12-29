@@ -68,8 +68,10 @@ other exported fields. Provider and proxy logs are outside EOAI's control.
 EOAI 7.0.0 and 7.0.2 can export saved header values with the provider connection.
 
 Request Debugging checks for header values and individual cookie values in
-captured text. Simple titles and numeric header values may appear as dots in
-ordinary text. Ambiguous matches can hide a whole field. If a long cookie list would exceed the redaction limit, EOAI
+captured text. Simple `X-Title` values (including hyphenated titles), two-letter
+`X-Region` codes and numeric header values may appear as dots in ordinary text.
+A match in a field containing a URL or authentication text can hide the whole
+field. If a long cookie list would exceed the redaction limit, EOAI
 skips that debug trace. If a redaction could cover only the beginning of a
 long credential, EOAI stops saving the contents of later events in that
 response stream. The assistant still receives the response and EOAI can
