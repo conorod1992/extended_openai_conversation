@@ -20,6 +20,7 @@ from custom_components.extended_openai_conversation_responses.native_action_plan
     require_current_action,
 )
 from homeassistant.components import ai_task
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from tests_real_ha.test_ai_task_provider_wire import _task_entity, _wire
@@ -112,6 +113,7 @@ async def test_removed_task_cannot_return_an_evaluation(hass):
         return SimpleNamespace(answers=[answer])
 
     create = AsyncMock(side_effect=decide)
+    entry.mock_state(hass, ConfigEntryState.LOADED)
     entry.runtime_data = SimpleNamespace(decisions=SimpleNamespace(create=create))
     entity = ExtendedOpenAITaskEntity(entry, sub)
     entity.hass = hass

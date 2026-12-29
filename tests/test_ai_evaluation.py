@@ -14,12 +14,19 @@ from custom_components.extended_openai_conversation_responses.ai_task import (
     ExtendedOpenAITaskEntity,
 )
 from homeassistant.components import ai_task
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 
 
 def entity_for(hass, *, model="gpt-6-luna", data=None):
     client = NS(decisions=NS(create=AsyncMock()), base_url="https://api.openai.com/v1")
-    entry = NS(data=data or {}, entry_id="test", runtime_data=client)
+    entry = NS(
+        data=data or {},
+        entry_id="test",
+        runtime_data=client,
+        state=ConfigEntryState.LOADED,
+        disabled_by=None,
+    )
     sub = NS(subentry_id="task", title="Task", data={"chat_model": model})
     entry.subentries = {sub.subentry_id: sub}
     entity = ExtendedOpenAITaskEntity(entry, sub)
@@ -156,6 +163,8 @@ def test_evaluation_input_is_bounded_and_private(tmp_path, monkeypatch):
         "unloaded_error",
         "removed_error",
         "removed_before_send",
+        "disabled_before_send",
+        "unloading_success",
         "timeout",
         "cancel",
         "duplicate",
@@ -172,6 +181,8 @@ async def test_evaluation_fails_closed(hass, monkeypatch, case):
         result = fn(*args)
         if case == "removed_before_send":
             entity.entry.subentries.clear()
+        if case == "disabled_before_send":
+            entity.entry.disabled_by = ConfigEntryDisabler.USER
         return result
 
     hass.async_add_executor_job = execute
@@ -179,10 +190,13 @@ async def test_evaluation_fails_closed(hass, monkeypatch, case):
         create.side_effect = OpenAIError("secret-in-provider-message")
     elif case == "unloaded":
         del entity.entry.runtime_data
-    elif case == "stale_success":
+    elif case in {"stale_success", "unloading_success"}:
 
         async def late_success(**kwargs):
-            entity.entry.runtime_data = entity_for(hass)._client
+            if case == "unloading_success":
+                entity.entry.state = ConfigEntryState.UNLOAD_IN_PROGRESS
+            else:
+                entity.entry.runtime_data = entity_for(hass)._client
             return NS(answers=[NS(name="q", type="predicate", probability=1)])
 
         create.side_effect = late_success
@@ -225,8 +239,16 @@ async def test_evaluation_fails_closed(hass, monkeypatch, case):
     ) as err:
         await entity._async_evaluate(task())
     assert "secret-in-provider-message" not in str(err.value)
-    if case in {"changed", "unsupported", "unloaded", "removed_before_send"}:
+    if case in {
+        "changed",
+        "unsupported",
+        "unloaded",
+        "removed_before_send",
+        "disabled_before_send",
+    }:
         create.assert_not_awaited()
+    if case == "unloading_success":
+        create.assert_awaited_once()
     if case == "removed_error":
         assert err.value.__suppress_context__
     if case == "timeout":

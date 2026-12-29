@@ -11,6 +11,7 @@ from typing import Any
 from openai import OpenAIError
 
 from homeassistant.components import ai_task
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import CONF_CHAT_MODEL
@@ -189,6 +190,12 @@ async def async_evaluate_task(entity: Any, task: Any) -> ai_task.EvaluationTaskR
     subentry = entity.subentry
 
     def require_current_task() -> None:
+        # Core keeps runtime_data until unload completes, including when
+        # disabling the connection while an attachment or response is pending.
+        if entry.disabled_by is not None or entry.state is not ConfigEntryState.LOADED:
+            raise HomeAssistantError(
+                "Provider connection is unavailable. Retry the evaluation."
+            ) from None
         # Removing a task updates the parent immediately. Its SDK client can
         # stay live until the asynchronous reload has finished.
         if entry.subentries.get(subentry.subentry_id) is not subentry:
