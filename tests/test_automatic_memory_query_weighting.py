@@ -353,6 +353,14 @@ def test_reminder_keeps_leading_topic_punctuation_and_quoted_content():
     ):
         assert _recall_topic(query) == query
         assert _recall_topic(f"{query} {_RECALL}?!") == query
+        assert _recall_topic(f"{query} {_STANDALONE}?") == query
+
+
+def test_reminder_preserves_quoted_messages_after_colons():
+    for separator in (":", "\uff1a"):
+        quoted = f'Note{separator}"Where are the spare garage keys? {_RECALL}?!"'
+        assert _recall_topic(quoted) == quoted
+        assert _recall_topic(f"{quoted} {_STANDALONE}…") == quoted
 
 
 def test_reminder_punctuation_long_runs_and_near_misses():

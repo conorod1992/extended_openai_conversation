@@ -277,7 +277,7 @@ _RECALL_BOUNDARY = rf"(?:(?<={_RECALL_MARK})|(?<={_RECALL_MARK}{_RECALL_CLOSE}))
 # A reminder can itself be the last sentence of a quoted message. Don't
 # detach it from that message just because it ends in a closing quote.
 _RECALL_QUOTED_TAIL = re.compile(
-    r"""(?<!\S)(?:"[^"]*+"|'(?:[^']++|\b'\b)*+'|“[^“”]*+”"""
+    r"""(?:^|(?<=[\s:\uff1a]))(?:"[^"]*+"|'(?:[^']++|\b'\b)*+'|“[^“”]*+”"""
     r"|\u2018(?:[^\u2018\u2019]++|\b\u2019\b)*+\u2019"
     r"|«[^«»]*+»|\u2039[^\u2039\u203a]*+\u203a|「[^「」]*+」|『[^『』]*+』)\s*+\Z"
 )
@@ -313,9 +313,12 @@ def _strip_recall_edges(query: str) -> str:
     """Strip one layer of recognized reminder clauses."""
     # Strip the trailing clauses first so their sentence boundary is present
     # even when the request consists entirely of reminder clauses.
-    without_suffix = _RECALL_STANDALONE_SUFFIX.sub("", query)
-    legacy_topic = _RECALL_REQUEST_FRAMING.sub("", without_suffix)
-    topic = _RECALL_STANDALONE_PREFIX.sub("", legacy_topic)
+    # Remove at most one suffix per pass. The newly exposed sentence may
+    # end a quoted message, so check it against its own closing quote.
+    topic = _RECALL_STANDALONE_SUFFIX.sub("", query)
+    if topic == query:
+        topic = _RECALL_REQUEST_FRAMING.sub("", query)
+    topic = _RECALL_STANDALONE_PREFIX.sub("", topic)
     if not query.endswith(topic) and _RECALL_QUOTED_TAIL.search(query):
         return query
     return topic
