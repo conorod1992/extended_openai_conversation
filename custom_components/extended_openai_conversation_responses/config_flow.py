@@ -118,10 +118,13 @@ from .helpers import (
     valid_model_id,
 )
 from .model_capabilities import (
+    ModelCapabilityError,
     get_model_capabilities,
     model_capability_snapshot,
     parameter_is_allowed,
     recommended_reasoning_effort,
+    select_api_path,
+    service_tiers_for_api,
 )
 from .model_catalog import catalog_generation
 from .operational_errors import log_handled_failure
@@ -1844,26 +1847,48 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
                 )
             )
 
-        service_tiers = list(
-            dict.fromkeys([DEFAULT_SERVICE_TIER, *metadata["service_tiers"]])
+        tier_api = api_mode
+        if tier_api == "auto" and "ultrafast" in metadata["service_tiers"]:
+            with model_capability_snapshot(capability_model, metadata):
+                try:
+                    tier_api = select_api_path(
+                        capability_model, tier_api, False, display_effort
+                    )
+                except ModelCapabilityError:
+                    # An invalid draft still needs to render for repair.
+                    tier_api = None
+        supported_tiers = service_tiers_for_api(
+            capability_model,
+            tier_api or "",
+            metadata,
+            direct_openai=is_native_openai_connection(entry_data, allow_query=True),
         )
+        service_tiers = list(dict.fromkeys([DEFAULT_SERVICE_TIER, *supported_tiers]))
+        display_tier = effective_options.get(CONF_SERVICE_TIER, DEFAULT_SERVICE_TIER)
+        if display_tier == "ultrafast" and display_tier not in service_tiers:
+            # Keep the authored value until the user explicitly repairs it.
+            service_tiers.append(display_tier)
+        elif display_tier not in service_tiers:
+            display_tier = DEFAULT_SERVICE_TIER
         schema[
             vol.Optional(
                 CONF_SERVICE_TIER,
-                default=DEFAULT_SERVICE_TIER,
+                default=display_tier,
             )
         ] = SelectSelector(
             SelectSelectorConfig(
                 options=[
-                    SelectOptionDict(value=opt, label=opt.capitalize())
+                    SelectOptionDict(
+                        value=opt,
+                        label="Ultrafast (unsupported)"
+                        if opt == "ultrafast" and opt not in supported_tiers
+                        else opt.capitalize(),
+                    )
                     for opt in service_tiers
                 ],
                 mode=SelectSelectorMode.DROPDOWN,
             )
         )
-        display_tier = effective_options.get(CONF_SERVICE_TIER, DEFAULT_SERVICE_TIER)
-        if display_tier not in service_tiers:
-            display_tier = DEFAULT_SERVICE_TIER
 
         schema[
             vol.Optional(

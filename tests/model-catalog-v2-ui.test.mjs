@@ -170,3 +170,22 @@ import {modelFieldPresentation, resetReasoningEffort, webSearchControlState} fro
   );
   assert.equal(pickerModels(result, "").some((item) => item.id === "gpt-5.3"), false);
 }
+
+{
+  const panel = {
+    _draft:{api_mode:"auto", reasoning_effort:"low"},
+    _result:{direct_openai:true, model_capabilities:{
+      auto_paths:{"low:1:0":"responses"},
+      service_tier_options:["default","fast","ultrafast"],
+      openai_service_tiers:{responses:["default","fast","ultrafast"],chat_completions:["default","fast"]},
+    }},
+  };
+  const tiers = value => modelFieldPresentation(panel, "service_tier", value);
+  assert.equal(tiers("ultrafast").disabledOption("ultrafast"),false);
+  panel._draft.api_mode = "chat_completions";
+  assert.deepEqual(tiers("fast").options.map(item=>item.value),["default","fast"]);
+  assert.equal(tiers("ultrafast").disabledOption("ultrafast"),true);
+  assert.match(tiers("ultrafast").note,/unsupported/);
+  panel._result.direct_openai = false;
+  assert.equal(tiers("ultrafast").disabledOption("ultrafast"),false);
+}
