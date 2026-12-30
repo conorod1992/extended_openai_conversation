@@ -614,14 +614,14 @@
     "gpt-5.2": {
       "capabilities": {
         "api:chat_completions": {
-          "count": 38,
+          "count": 39,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:26:30.050418+00:00"
+          "last_tested": "2026-12-30T23:10:33.237934+00:00"
         },
         "api:responses": {
-          "count": 61,
+          "count": 62,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:26:14.089541+00:00"
+          "last_tested": "2026-12-30T23:10:34.469828+00:00"
         },
         "conformance:api_reasoning": {
           "count": 30,
@@ -649,9 +649,9 @@
           "last_tested": "2026-12-05T21:26:14.089541+00:00"
         },
         "function_tools": {
-          "count": 33,
+          "count": 34,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:26:30.050418+00:00"
+          "last_tested": "2026-12-30T23:10:34.469828+00:00"
         },
         "profile:context-heavy": {
           "count": 2,
@@ -689,9 +689,9 @@
           "last_tested": "2026-12-05T21:26:20.496059+00:00"
         },
         "reasoning:xhigh": {
-          "count": 17,
+          "count": 19,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:26:30.050418+00:00"
+          "last_tested": "2026-12-30T23:10:34.469828+00:00"
         },
         "service_tier:auto": {
           "count": 2,
@@ -699,9 +699,9 @@
           "last_tested": "2026-09-30T23:15:43.834779+00:00"
         },
         "service_tier:default": {
-          "count": 1,
+          "count": 2,
           "last_status": "passed",
-          "last_tested": "2026-09-26T12:26:10.636720+00:00"
+          "last_tested": "2026-12-30T23:10:33.237934+00:00"
         },
         "temperature": {
           "count": 7,
@@ -720,9 +720,9 @@
         }
       },
       "cases": {
-        "count": 99,
+        "count": 101,
         "last_status": "passed",
-        "last_tested": "2026-12-05T21:26:30.050418+00:00"
+        "last_tested": "2026-12-30T23:10:34.469828+00:00"
       }
     },
     "gpt-5.4": {
@@ -847,9 +847,9 @@
           "last_tested": "2026-12-05T21:27:12.717483+00:00"
         },
         "api:responses": {
-          "count": 59,
+          "count": 61,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:27:07.773168+00:00"
+          "last_tested": "2026-12-30T23:10:32.808110+00:00"
         },
         "conformance:api_reasoning": {
           "count": 30,
@@ -907,9 +907,9 @@
           "last_tested": "2026-12-05T21:27:10.730096+00:00"
         },
         "reasoning:medium": {
-          "count": 15,
+          "count": 16,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:27:11.335174+00:00"
+          "last_tested": "2026-12-30T23:10:32.352857+00:00"
         },
         "reasoning:none": {
           "count": 30,
@@ -917,9 +917,9 @@
           "last_tested": "2026-12-05T21:27:10.191136+00:00"
         },
         "reasoning:xhigh": {
-          "count": 14,
+          "count": 15,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:27:12.717483+00:00"
+          "last_tested": "2026-12-30T23:10:32.808110+00:00"
         },
         "service_tier:auto": {
           "count": 1,
@@ -927,9 +927,9 @@
           "last_tested": "2026-09-26T12:22:52.458885+00:00"
         },
         "service_tier:default": {
-          "count": 2,
+          "count": 4,
           "last_status": "passed",
-          "last_tested": "2026-09-26T12:22:53.782334+00:00"
+          "last_tested": "2026-12-30T23:10:32.808110+00:00"
         },
         "temperature": {
           "count": 6,
@@ -948,9 +948,9 @@
         }
       },
       "cases": {
-        "count": 90,
+        "count": 92,
         "last_status": "passed",
-        "last_tested": "2026-12-05T21:27:12.717483+00:00"
+        "last_tested": "2026-12-30T23:10:32.808110+00:00"
       }
     },
     "gpt-5.4-nano": {
@@ -1035,14 +1035,14 @@
     "gpt-5.5": {
       "capabilities": {
         "api:chat_completions": {
-          "count": 28,
+          "count": 29,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:27:34.887595+00:00"
+          "last_tested": "2026-12-30T23:10:30.811712+00:00"
         },
         "api:responses": {
-          "count": 61,
+          "count": 62,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:27:29.145854+00:00"
+          "last_tested": "2026-12-30T23:10:30.179713+00:00"
         },
         "conformance:api_reasoning": {
           "count": 30,
@@ -1105,14 +1105,14 @@
           "last_tested": "2026-09-27T11:27:03.034415+00:00"
         },
         "reasoning:high": {
-          "count": 17,
+          "count": 18,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:27:34.211108+00:00"
+          "last_tested": "2026-12-30T23:10:30.811712+00:00"
         },
         "reasoning:low": {
-          "count": 13,
+          "count": 14,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:27:32.948004+00:00"
+          "last_tested": "2026-12-30T23:10:30.179713+00:00"
         },
         "reasoning:medium": {
           "count": 14,
@@ -1130,9 +1130,9 @@
           "last_tested": "2026-12-05T21:27:34.887595+00:00"
         },
         "service_tier:auto": {
-          "count": 1,
+          "count": 3,
           "last_status": "passed",
-          "last_tested": "2026-09-26T12:25:36.999803+00:00"
+          "last_tested": "2026-12-30T23:10:30.811712+00:00"
         },
         "service_tier:default": {
           "count": 1,
@@ -1156,9 +1156,9 @@
         }
       },
       "cases": {
-        "count": 89,
+        "count": 91,
         "last_status": "passed",
-        "last_tested": "2026-12-05T21:27:34.887595+00:00"
+        "last_tested": "2026-12-30T23:10:30.811712+00:00"
       }
     },
     "gpt-5.6": {
@@ -1749,14 +1749,14 @@
     "gpt-6-luna": {
       "capabilities": {
         "api:chat_completions": {
-          "count": 29,
+          "count": 30,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:30:24.387773+00:00"
+          "last_tested": "2026-12-30T23:10:29.164016+00:00"
         },
         "api:responses": {
-          "count": 67,
+          "count": 68,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:30:18.866422+00:00"
+          "last_tested": "2026-12-30T23:10:28.772737+00:00"
         },
         "conformance:api_reasoning": {
           "count": 33,
@@ -1804,9 +1804,9 @@
           "last_tested": "2026-12-05T21:30:22.322420+00:00"
         },
         "profile:context-heavy": {
-          "count": 1,
+          "count": 2,
           "last_status": "passed",
-          "last_tested": "2026-09-27T11:27:25.465012+00:00"
+          "last_tested": "2026-12-30T23:10:29.164016+00:00"
         },
         "profile:kitchen-sink": {
           "count": 2,
@@ -1834,9 +1834,9 @@
           "last_tested": "2026-12-05T21:30:18.866422+00:00"
         },
         "reasoning:medium": {
-          "count": 13,
+          "count": 14,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:30:23.320225+00:00"
+          "last_tested": "2026-12-30T23:10:28.772737+00:00"
         },
         "reasoning:none": {
           "count": 32,
@@ -1844,14 +1844,14 @@
           "last_tested": "2026-12-05T21:30:22.322420+00:00"
         },
         "reasoning:xhigh": {
-          "count": 13,
+          "count": 14,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:30:24.387773+00:00"
+          "last_tested": "2026-12-30T23:10:29.164016+00:00"
         },
         "service_tier:auto": {
-          "count": 1,
-          "last_status": "failed",
-          "last_tested": "2026-09-26T14:19:51.085437+00:00"
+          "count": 2,
+          "last_status": "passed",
+          "last_tested": "2026-12-30T23:10:28.772737+00:00"
         },
         "service_tier:default": {
           "count": 1,
@@ -1875,9 +1875,9 @@
         }
       },
       "cases": {
-        "count": 96,
+        "count": 98,
         "last_status": "passed",
-        "last_tested": "2026-12-05T21:30:24.387773+00:00"
+        "last_tested": "2026-12-30T23:10:29.164016+00:00"
       }
     },
     "gpt-6-sol": {
@@ -2012,14 +2012,14 @@
     "gpt-6.1-sol": {
       "capabilities": {
         "api:chat_completions": {
-          "count": 13,
+          "count": 14,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:31:25.682074+00:00"
+          "last_tested": "2026-12-30T23:10:38.639810+00:00"
         },
         "api:responses": {
-          "count": 45,
+          "count": 46,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:31:20.716346+00:00"
+          "last_tested": "2026-12-30T23:10:36.814329+00:00"
         },
         "conformance:api_reasoning": {
           "count": 28,
@@ -2041,15 +2041,20 @@
           "last_status": "passed",
           "last_tested": "2026-12-05T21:31:19.059897+00:00"
         },
+        "profile:context-heavy": {
+          "count": 2,
+          "last_status": "passed",
+          "last_tested": "2026-12-30T23:10:38.639810+00:00"
+        },
         "reasoning:high": {
           "count": 12,
           "last_status": "passed",
           "last_tested": "2026-12-05T21:31:24.740889+00:00"
         },
         "reasoning:low": {
-          "count": 12,
+          "count": 13,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:31:22.818737+00:00"
+          "last_tested": "2026-12-30T23:10:38.639810+00:00"
         },
         "reasoning:max": {
           "count": 10,
@@ -2057,9 +2062,9 @@
           "last_tested": "2026-12-05T21:31:20.716346+00:00"
         },
         "reasoning:medium": {
-          "count": 12,
+          "count": 13,
           "last_status": "passed",
-          "last_tested": "2026-12-05T21:31:23.891941+00:00"
+          "last_tested": "2026-12-30T23:10:36.814329+00:00"
         },
         "reasoning:xhigh": {
           "count": 12,
@@ -2073,9 +2078,9 @@
         }
       },
       "cases": {
-        "count": 58,
+        "count": 60,
         "last_status": "passed",
-        "last_tested": "2026-12-05T21:31:25.682074+00:00"
+        "last_tested": "2026-12-30T23:10:38.639810+00:00"
       }
     },
     "gpt-6.1-terra": {
@@ -2288,6 +2293,50 @@
         "count": 58,
         "last_status": "passed",
         "last_tested": "2026-12-05T21:34:13.411928+00:00"
+      }
+    },
+    "gpt-6.3-astra": {
+      "capabilities": {
+        "api:responses": {
+          "count": 2,
+          "last_status": "passed",
+          "last_tested": "2026-12-30T23:10:25.574696+00:00"
+        },
+        "function_tools": {
+          "count": 1,
+          "last_status": "passed",
+          "last_tested": "2026-12-30T23:10:25.574696+00:00"
+        },
+        "profile:context-heavy": {
+          "count": 1,
+          "last_status": "passed",
+          "last_tested": "2026-12-30T23:10:22.858254+00:00"
+        },
+        "profile:kitchen-sink": {
+          "count": 1,
+          "last_status": "passed",
+          "last_tested": "2026-12-30T23:10:25.574696+00:00"
+        },
+        "reasoning:low": {
+          "count": 1,
+          "last_status": "passed",
+          "last_tested": "2026-12-30T23:10:22.858254+00:00"
+        },
+        "reasoning:max": {
+          "count": 1,
+          "last_status": "passed",
+          "last_tested": "2026-12-30T23:10:25.574696+00:00"
+        },
+        "web_search": {
+          "count": 1,
+          "last_status": "passed",
+          "last_tested": "2026-12-30T23:10:25.574696+00:00"
+        }
+      },
+      "cases": {
+        "count": 2,
+        "last_status": "passed",
+        "last_tested": "2026-12-30T23:10:25.574696+00:00"
       }
     },
     "o3": {
