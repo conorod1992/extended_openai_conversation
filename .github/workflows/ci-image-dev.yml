@@ -59,12 +59,6 @@ jobs:
           test -n "$PYTHON_VERSION"
           echo "sha=$HA_CORE_SHA" >> "$GITHUB_OUTPUT"
           echo "python-version=$PYTHON_VERSION" >> "$GITHUB_OUTPUT"
-          get_package_version() {
-            local manifest="$1"
-            local package="$2"
-            echo "$manifest" | grep -o "\"$package==[^\"]*\"" | sed "s/\"$package==//;s/\"//"
-          }
-
           OPENAI_MANIFEST="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" homeassistant/components/openai_conversation/manifest.json)"
           CONVERSATION_MANIFEST="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" homeassistant/components/conversation/manifest.json)"
           REST_MANIFEST="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" homeassistant/components/rest/manifest.json)"

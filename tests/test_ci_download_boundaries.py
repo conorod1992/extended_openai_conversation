@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
@@ -128,7 +129,7 @@ def test_prepare_step_never_publishes_an_empty_python_version(
             "requirements": [
                 f"{package}==1.2.3"
                 for package in (
-                    "openai",
+                    "openai[realtime]" if source == "api" else "openai",
                     "hassil",
                     "home-assistant-intents",
                     "xmltodict",
@@ -157,7 +158,10 @@ def test_prepare_step_never_publishes_an_empty_python_version(
         'case "$1" in */.python-version) ' + python_result + ";; "
         "*) printf '%s' '" + manifest + "';; esac; }\n"
     )
-    stubs = "python3() { printf '" + "a" * 40 + "'; }\n"
+    stubs = (
+        'python3() { if [[ $1 == ci/ha_dev_snapshot.py ]]; then printf "%s" "$REQUESTED_HA_DEV_SHA"; '
+        'else "$TEST_PYTHON" "$@"; fi; }\n'
+    )
     if source == "api":
         stubs += (
             'gh() { local request="${@: -1}"; '
@@ -174,6 +178,7 @@ def test_prepare_step_never_publishes_an_empty_python_version(
         env={
             **os.environ,
             "GH_TOKEN": "fixture",
+            "TEST_PYTHON": Path(sys.executable).as_posix(),
             "REQUESTED_HA_DEV_SHA": "a" * 40,
             "GITHUB_OUTPUT": output.as_posix(),
         },
@@ -188,6 +193,7 @@ def test_prepare_step_never_publishes_an_empty_python_version(
     if python_reply == "healthy":
         assert result.returncode == 0, result.stderr
         assert "python-version=3.14.10\n" in outputs
+        assert "openai-version=1.2.3\n" in outputs
         assert "lxml-version=1.2.3\n" in outputs
     else:
         assert result.returncode != 0

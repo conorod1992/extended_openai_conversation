@@ -113,13 +113,6 @@ jobs:
         run: |
           set -euo pipefail
           source ci/ha_core_metadata.sh
-          # Function to extract package version from manifest
-          get_package_version() {
-            local manifest="$1"
-            local package="$2"
-            echo "$manifest" | grep -o "\"$package==[^\"]*\"" | sed "s/\"$package==//;s/\"//"
-          }
-
           # Resolve one exact HA Core dev snapshot and use it consistently for
           # Python, dependency metadata, and the cached HA-dev wheel.
           HA_CORE_SHA="$(python3 ci/ha_dev_snapshot.py --sha "$REQUESTED_HA_DEV_SHA")"
