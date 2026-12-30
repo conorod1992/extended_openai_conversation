@@ -241,6 +241,7 @@
 .config-section-heading .eyebrow{font-size:17px;font-weight:600;letter-spacing:normal;text-transform:none}
 .rule-page-intro{max-width:none;padding-bottom:20px;border-bottom:1px solid var(--divider-color)}
 .rule-page-intro p{max-width:none}
+.setup-health,.metric,.rule-collection,.request-rule-dialog{overflow-wrap:anywhere}
 .rule-collection{display:grid;gap:16px}
 .rule-list-heading{display:flex;align-items:start;justify-content:space-between;gap:18px;flex-wrap:wrap}
 .rule-list-heading h2{margin:0;font-size:19px;font-weight:600}

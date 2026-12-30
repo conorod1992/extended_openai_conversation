@@ -19,6 +19,7 @@ from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.components.recorder import history as recorder_history
 from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 from tests_real_ha.test_knowledge_provider_wire_e2e import _chat_sse_tool_call
 from tests_real_ha.test_provider_wire_e2e import _chat_sse_text
@@ -35,6 +36,9 @@ async def test_history_dependency_failure_is_tool_scoped_and_recovers(
     degradation: str,
 ) -> None:
     """A recorder failure cannot fabricate history or poison the next Assist turn."""
+    # Recorder is optional for EOAI. Exercise the query failure inside a real
+    # database session rather than failing before the injected fault is reached.
+    assert await async_setup_component(hass, "recorder", {})
     MockUser(id=_OWNER, name="History owner", is_owner=True).add_to_hass(hass)
     entity_id = "sensor.history_fault_probe"
     hass.states.async_set(entity_id, "ready")

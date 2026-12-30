@@ -17,6 +17,7 @@ from .model_capabilities import (
     get_model_capabilities,
     model_capability_snapshot,
     recommended_reasoning_effort,
+    service_tiers_for_api,
 )
 from .model_catalog import catalog_generation, catalog_picker_models
 from .prompt_cache import (
@@ -158,7 +159,7 @@ def _passed(response: Any, target: str) -> bool:
 def _tiers(model: str) -> dict[str, str | None]:
     """Map UI choices to supported wire values. Flex can exceed our deadline."""
     caps = get_model_capabilities(model)
-    supported = caps["service_tiers"]
+    supported = service_tiers_for_api(model, "responses", caps, direct_openai=True)
     result: dict[str, str | None] = {}
     with model_capability_snapshot(model, caps):
         effort = recommended_reasoning_effort(model)

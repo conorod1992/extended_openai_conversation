@@ -75,11 +75,25 @@ export function modelFieldPresentation(panel, key, value) {
   const data = catalog?.requested_model === capabilityModelForPanel(panel, config)
     && (!catalog.requested_provider || catalog.requested_provider === modelProviderForPanel(panel)) ? catalog : null;
   const metadata = modelCapabilitiesForDraft(panel);
-  if (key === "response_verbosity") {
+  if (key === "response_verbosity" || key === "service_tier") {
     const effort = config.reasoning_effort ?? metadata.recommended_profile?.reasoning_effort ?? "null";
     const route = config.api_mode === "auto"
       ? metadata.auto_paths?.[`${effort}:${Number(toolsRequired(config))}:${Number(Boolean(config.web_search))}`]
       : config.api_mode;
+    if (key === "service_tier") {
+      const native = panel?._result?.direct_openai ?? panel?._configData?.direct_openai;
+      const available = native && metadata.openai_service_tiers
+        ? metadata.openai_service_tiers[route] || []
+        : metadata.service_tier_options || metadata.service_tiers || [];
+      const tiers = [...new Set(["default", ...available])];
+      const selected = String(value || "default");
+      const unsupported = !tiers.includes(selected);
+      return {
+        options:[...tiers, ...(unsupported ? [selected] : [])].map(value => ({value, label:String(value)})),
+        disabledOption: choice => unsupported && choice === selected,
+        note:unsupported ? `The saved processing tier ${selected} is unsupported by this model and API. Choose a supported tier before saving.` : "",
+      };
+    }
     const direct = panel?._result?.hosted_web_search_provider_supported
       ?? panel?._configData?.hosted_web_search_provider_supported;
     const supported = direct === true
@@ -96,16 +110,6 @@ export function modelFieldPresentation(panel, key, value) {
         ? "Custom or unknown model. Extended OpenAI will use conservative capabilities until explicit metadata is available."
         : "";
     return {models:data.catalog_models || [], note, noteClass:"model-lifecycle-note"};
-  }
-  if (key === "service_tier") {
-    const tiers = [...new Set(["default", ...(metadata.service_tier_options || metadata.service_tiers || [])])];
-    const selected = String(value || "default");
-    const unsupported = !tiers.includes(selected);
-    return {
-      options:[...tiers, ...(unsupported ? [selected] : [])].map(value => ({value, label:String(value)})),
-      disabledOption: choice => unsupported && choice === selected,
-      note:unsupported ? `The saved processing tier ${selected} is unsupported by this model. Choose a supported tier before saving.` : "",
-    };
   }
   if (key === "max_tokens") {
     const max = Number(metadata.limits?.max_output_tokens);
@@ -215,6 +219,20 @@ export function refreshMountedParameters(panel) {
 // Catalogue work can finish after focus moves to another editable field. Keep
 // the mounted API selector current without replacing controls or moving focus.
 export function refreshApiModePresentation(panel) {
+  const tier = panel.shadowRoot?.querySelector?.('[data-config="service_tier"]');
+  if (tier) {
+    const value = panel._draft?.service_tier ?? tier.value;
+    const state = modelFieldPresentation(panel, "service_tier", value);
+    tier.replaceChildren(...state.options.map(choice => {
+      const option = tier.ownerDocument.createElement("option");
+      option.value = choice.value;
+      option.textContent = choice.label;
+      option.disabled = state.disabledOption(choice.value);
+      return option;
+    }));
+    tier.value = value;
+    updateCapabilityNote(tier, tier.closest("[data-setting]"), state.note);
+  }
   const verbosity = panel.shadowRoot?.querySelector?.('[data-config="response_verbosity"]');
   if (verbosity) {
     const state = modelFieldPresentation(panel, "response_verbosity", verbosity.value);

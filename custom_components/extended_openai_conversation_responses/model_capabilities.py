@@ -64,12 +64,35 @@ def get_model_capabilities(
     return model_metadata(model_id, provider=provider)
 
 
+# Catalogue tiers are shared with compatible gateways and can be refreshed
+# independently of the integration. Constrain direct OpenAI at point of use.
+_OPENAI_ULTRAFAST_MODELS = frozenset(
+    {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"}
+)
+
+
+def service_tiers_for_api(
+    model: str, api: str, metadata: Mapping[str, Any], *, direct_openai: bool
+) -> list[str]:
+    """Intersect advertised tiers with the provider's endpoint contract."""
+    tiers = list(metadata.get("service_tiers", ()))
+    if direct_openai and (
+        api != API_MODE_RESPONSES or model not in _OPENAI_ULTRAFAST_MODELS
+    ):
+        return [tier for tier in tiers if tier != "ultrafast"]
+    return tiers
+
+
 def frontend_capabilities(
     model: str, metadata: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """Send evaluated choices to the UI without browser-side provider rules."""
     metadata = metadata or model_metadata(model)
     result = compatibility_capabilities(model, metadata=metadata)
+    result["openai_service_tiers"] = {
+        api: service_tiers_for_api(model, api, metadata, direct_openai=True)
+        for api in (API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS)
+    }
     with model_capability_snapshot(model, metadata):
         result["auto_paths"] = {}
         for effort in (None, *metadata["reasoning"]["efforts"]):

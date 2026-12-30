@@ -119,11 +119,18 @@ def test_selectable_representative_choices_build_safe_requests(model):
         assert "temperature" not in snapshot.api_kwargs
         assert "top_p" not in snapshot.api_kwargs
         assert bool(snapshot.provider_tools) == web_search
-        if projection["service_tier_options"]:
-            for tier in projection["service_tier_options"]:
-                selected = build_provider_request_snapshot(
-                    {**options, "service_tier": tier},
-                    {"api_provider": "openai"},
-                    tools_required=functions,
-                )
-                assert selected.api_kwargs["service_tier"] == tier
+        for tier in projection["service_tier_options"]:
+            if tier not in projection["openai_service_tiers"][expected]:
+                with pytest.raises(HomeAssistantError, match="tier"):
+                    build_provider_request_snapshot(
+                        {**options, "service_tier": tier},
+                        {"api_provider": "openai"},
+                        tools_required=functions,
+                    )
+                continue
+            selected = build_provider_request_snapshot(
+                {**options, "service_tier": tier},
+                {"api_provider": "openai"},
+                tools_required=functions,
+            )
+            assert selected.api_kwargs["service_tier"] == tier

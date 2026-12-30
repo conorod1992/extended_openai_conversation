@@ -11,7 +11,9 @@
     "APIPathError:o3-pro does not support Web Search through the Responses API. Disable Web Search": 1,
     "APIPathError:o3-pro does not support chat_completions.": 11,
     "APIPathError:o3-pro-2025-06-10 does not support chat_completions.": 11,
-    "AgentConfigError:service_tier": 156,
+    "AgentConfigError:service_tier": 157,
+    "HomeAssistantError:gpt-5.6 does not support processing tier 'ultrafast'.": 1,
+    "HomeAssistantError:gpt-5.6-sol does not support processing tier 'ultrafast'.": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'low' for gpt-5-pro through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'low' for gpt-5-pro-2025-10-06 through responses; allow": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'low' for gpt-5.2-pro through responses; allowed": 1,
@@ -171,7 +173,7 @@
     "ModelCapabilityError:Invalid reasoning_effort 'xhigh' for o3-2025-04-16 through chat_completions; all": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'xhigh' for o3-2025-04-16 through responses; allowed": 1,
     "ModelCapabilityError:gpt-4-turbo does not support reasoning_effort; omit the setting.": 18,
-    "ModelCapabilityError:gpt-4-turbo has no supported API path for function/tool calling.": 18,
+    "ModelCapabilityError:gpt-4-turbo has no supported API path for function/tool calling.": 19,
     "ModelCapabilityError:gpt-4.1 does not support reasoning_effort; omit the setting.": 14,
     "ModelCapabilityError:gpt-4.1 has no supported API path for function/tool calling.": 14,
     "ModelCapabilityError:gpt-4.1-2025-04-14 does not support reasoning_effort; omit the setting.": 14,
@@ -245,6 +247,6 @@
     "ModelCapabilityError:o3-pro-2025-06-10 does not support reasoning_effort; omit the setting.": 7,
     "ModelCapabilityError:o3-pro-2025-06-10 has no supported API path for function/tool calling.": 14
   },
-  "obligation_count": 9076,
-  "obligation_digest": "7b465aac411825ac31c9b7ce3c330c44a731d3b210e7a144eae24e6bcb5529e5"
+  "obligation_count": 9072,
+  "obligation_digest": "c3d29fef398455f48b62834da6e69ba1c51d582d17cda61ed1be8309e82c0689"
 }

@@ -11,3 +11,26 @@ read_ha_core_file() {
     --connect-timeout 10 --max-time 30 \
     "https://raw.githubusercontent.com/$repository/$ref/$path"
 }
+
+# The HA manifest can request extras (e.g. openai[realtime]). Only the
+# distribution's exact pin belongs in the downstream version outputs.
+get_package_version() {
+  python3 -c '
+import json
+import re
+import sys
+
+package = sys.argv[1]
+pin = re.compile(
+    re.escape(package) + r"(?:\[[\w., -]+\])?\s*==\s*([0-9][a-z0-9.+_-]*)",
+    re.IGNORECASE | re.ASCII,
+)
+versions = [
+    match[1] for requirement in json.load(sys.stdin)["requirements"]
+    if (match := pin.fullmatch(requirement.strip()))
+]
+if len(versions) != 1:
+    sys.exit(f"Expected one exact pin for {package} in the HA Core manifest")
+print(versions[0])
+' "$2" <<< "$1"
+}

@@ -327,6 +327,35 @@ async def test_required_sdk_initialization_errors_propagate(
         optional_warmup.assert_not_called()
 
 
+def test_tagged_stream_warmup_selects_only_cached_supported_factories(monkeypatch):
+    """Cover both SDK dispatch paths even when HA pins an older SDK."""
+    from functools import lru_cache
+    from typing import get_args
+
+    from openai import _models
+    from openai.types.responses import ResponseStreamEvent
+
+    union, metadata = get_args(ResponseStreamEvent)
+    if not hasattr(metadata, "discriminator"):
+        pytest.skip("No SDK discriminator")
+    key = (union, metadata.discriminator)
+    legacy = Mock()
+    tagged = Mock()
+    monkeypatch.setattr(_models, "TypeAdapter", lru_cache()(legacy))
+    monkeypatch.setattr(_models, "_tagged_adapter", lru_cache()(tagged), raising=False)
+    variants = Mock(return_value={"tag": object})
+    monkeypatch.setattr(_models, "_tagged_variants", lru_cache()(variants), raising=False)
+    helpers._warm_response_stream_adapter()
+    variants.assert_called_once_with(*key)
+    tagged.assert_called_once_with(*key)
+    legacy.assert_not_called()
+
+    # An unindexable union still takes the legacy validation path.
+    monkeypatch.setattr(_models, "_tagged_variants", lru_cache()(lambda *_: {}))
+    helpers._warm_response_stream_adapter()
+    legacy.assert_called_once_with(union)
+
+
 async def test_stream_adapter_warmup_reuses_real_stream_validator(monkeypatch):
     """The exact cache used by real SSE decoding is filled on the worker."""
     from typing import get_args
@@ -337,18 +366,22 @@ async def test_stream_adapter_warmup_reuses_real_stream_validator(monkeypatch):
 
     from tests.test_openai_sdk_wire import _close_client
 
-    factory = _models.TypeAdapter
+    tagged = hasattr(_models, "_tagged_adapter") and hasattr(_models, "_tagged_variants")
+    factory_name = "_tagged_adapter" if tagged else "TypeAdapter"
+    factory = getattr(_models, factory_name)
+    if tagged:
+        _models._tagged_variants.cache_clear()
     if not callable(getattr(factory, "cache_info", None)):
         pytest.skip("SDK does not cache validation adapters; optimization is skipped")
     factory.cache_clear()
     threads = []
 
-    def tracked_factory(type_):
+    def tracked_factory(*args):
         threads.append(get_ident())
-        return factory(type_)
+        return factory(*args)
 
     tracked_factory.cache_info = factory.cache_info
-    monkeypatch.setattr(_models, "TypeAdapter", tracked_factory)
+    monkeypatch.setattr(_models, factory_name, tracked_factory)
     loop_thread = get_ident()
     event = {
         "type": "response.output_text.delta", "delta": "Hello",
@@ -356,12 +389,18 @@ async def test_stream_adapter_warmup_reuses_real_stream_validator(monkeypatch):
         "sequence_number": 0, "logprobs": [],
     }
     requests = []
+    nested = {
+        "type": "response.output_item.added", "output_index": 0, "sequence_number": 1,
+        "item": {"id": "msg_test", "type": "message", "role": "assistant",
+                 "content": [], "status": "in_progress"},
+    }
+    payload = "".join(f"data: {json.dumps(item)}\n\n" for item in (event, nested))
 
     async def respond(request):
         requests.append(request)
         return httpx.Response(
             200, headers={"content-type": "text/event-stream"},
-            content=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode(),
+            content=f"{payload}data: [DONE]\n\n".encode(),
         )
 
     async def executor(function, *args):
@@ -379,7 +418,13 @@ async def test_stream_adapter_warmup_reuses_real_stream_validator(monkeypatch):
         warmed = factory.cache_info()
         assert warmed.misses == 1 and warmed.currsize == 1
         # construct_type unwraps the Annotated event union before validation.
-        adapter = factory(get_args(ResponseStreamEvent)[0])
+        union, metadata = get_args(ResponseStreamEvent)
+        if tagged:
+            variants = _models._tagged_variants.cache_info()
+            assert variants.misses == 1 and variants.currsize == 1
+            adapter = factory(union, metadata.discriminator)
+        else:
+            adapter = factory(union)
         assert factory.cache_info().misses == warmed.misses
         with pytest.raises(ValidationError):
             adapter.validate_python({"type": "response.output_text.delta"})
@@ -387,12 +432,17 @@ async def test_stream_adapter_warmup_reuses_real_stream_validator(monkeypatch):
             stream = await client.responses.create(model="gpt-test", input="Hi", stream=True)
             async with stream:
                 events = [item async for item in stream]
-            assert len(events) == 1
+            assert len(events) == 2
             assert isinstance(events[0], ResponseTextDeltaEvent)
             assert events[0].delta == "Hello"
+            assert events[1].item.id == "msg_test"
         assert len(requests) == 2
         assert factory.cache_info().misses == warmed.misses
         assert factory.cache_info().hits >= warmed.hits + 3
+        if tagged:
+            used = _models._tagged_variants.cache_info()
+            assert used.misses == variants.misses
+            assert used.hits >= variants.hits + 4
         assert threads[-1] == loop_thread
         await _close_client(client)
 
@@ -441,6 +491,8 @@ async def test_optional_adapter_incompatibility_does_not_break_setup(
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as shared:
         monkeypatch.setattr(helpers, "get_async_client", lambda _hass: shared)
         with monkeypatch.context() as internals:
+            # Exercise the original union factory even on tagged SDK releases.
+            internals.delattr(_models, "_tagged_adapter", raising=False)
             if incompatibility == "missing_factory":
                 internals.delattr(_models, "TypeAdapter")
             elif incompatibility == "missing_event":

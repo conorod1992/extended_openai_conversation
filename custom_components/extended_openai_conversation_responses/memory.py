@@ -262,12 +262,31 @@ _RECALL_COURTESY_CLAUSE = (
     r"(?:covered|discussed|talked\s+about)\s+(?:earlier|before|previously)"
     r")"
 )
+# Only consume punctuation attached to known framing. Spaced runs must end
+# at a boundary so a topic starting with e.g. ".env" keeps its leading dot.
+# Possessive repeats avoid repartitioning long runs on a near miss.
+_RECALL_MARK = r"[.!?。\uff01\uff1f…؟‽‼⁇⁈⁉]"
+_RECALL_CLOSE = r"""["'\u2019”»\u203a」』]"""
+_RECALL_STOP = (
+    rf"{_RECALL_MARK}++(?:\s++{_RECALL_MARK}++(?=\s|{_RECALL_CLOSE}|\Z))*+"
+    rf"(?:{_RECALL_CLOSE}(?=\s|\Z))?+"
+)
+_RECALL_END = rf"\s*+(?:{_RECALL_STOP}\s*+)?+\Z"
+# Look behind the separator to leave the topic's punctuation and quotes intact.
+_RECALL_BOUNDARY = rf"(?:(?<={_RECALL_MARK})|(?<={_RECALL_MARK}{_RECALL_CLOSE}))"
+# A reminder can itself be the last sentence of a quoted message. Don't
+# detach it from that message just because it ends in a closing quote.
+_RECALL_QUOTED_TAIL = re.compile(
+    r"""(?:^|(?<=[\s:\uff1a]))(?:"[^"]*+"|'(?:[^']++|\b'\b)*+'|“[^“”]*+”"""
+    r"|\u2018(?:[^\u2018\u2019]++|\b\u2019\b)*+\u2019"
+    r"|«[^«»]*+»|\u2039[^\u2039\u203a]*+\u203a|「[^「」]*+」|『[^『』]*+』)\s*+\Z"
+)
 _RECALL_REQUEST_FRAMING = re.compile(
-    rf"^\s*(?:{_REMINDER_REQUEST}|{_RECALL_COURTESY_CLAUSE})\s*[.!?,:;]\s*"
-    rf"|(?<=[\s.!?,:;]){_REMINDER_REQUEST}(?:\s*[.!?])?\s*\Z"
-    rf"|(?<=[.!?])\s+{_RECALL_COURTESY_CLAUSE}(?:\s*[.!?])?\s*\Z"
+    rf"^\s*(?:{_REMINDER_REQUEST}|{_RECALL_COURTESY_CLAUSE})\s*+(?:{_RECALL_STOP}|[,:;])\s*"
+    rf"|(?:(?<=\S)\s++|(?<=[,:;])|{_RECALL_BOUNDARY}){_REMINDER_REQUEST}{_RECALL_END}"
+    rf"|{_RECALL_BOUNDARY}\s+{_RECALL_COURTESY_CLAUSE}{_RECALL_END}"
     rf"|^\s*{_RECALL_CONVERSATIONAL_CLAUSE}\s+(?=(?:who|what|when|where|why|which|how)\s)"
-    rf"|,\s*{_RECALL_CONVERSATIONAL_CLAUSE}(?:\s*[.!?])?\s*\Z",
+    rf"|,\s*{_RECALL_CONVERSATIONAL_CLAUSE}{_RECALL_END}",
     re.IGNORECASE,
 )
 _RECALL_STANDALONE_CLAUSE = (
@@ -277,15 +296,15 @@ _RECALL_STANDALONE_CLAUSE = (
     r"|i\s+would\s+appreciate\s+a\s+reminder,\s+thank\s+you)"
 )
 _RECALL_STANDALONE_PREFIX = re.compile(
-    rf"^\s*{_RECALL_STANDALONE_CLAUSE}\s*[.!?]\s*", re.IGNORECASE
+    rf"^\s*{_RECALL_STANDALONE_CLAUSE}\s*+{_RECALL_STOP}\s*", re.IGNORECASE
 )
 _RECALL_STANDALONE_SUFFIX = re.compile(
-    rf"(?<=[.!?])\s+{_RECALL_STANDALONE_CLAUSE}(?:\s*[.!?])?\s*\Z",
+    rf"{_RECALL_BOUNDARY}\s+{_RECALL_STANDALONE_CLAUSE}{_RECALL_END}",
     re.IGNORECASE,
 )
 _RECALL_FRAMING_ONLY = re.compile(
     rf"\s*(?:{_REMINDER_REQUEST}|{_RECALL_COURTESY_CLAUSE}|{_RECALL_STANDALONE_CLAUSE})"
-    r"(?:\s*[.!?])?\s*",
+    rf"{_RECALL_END}",
     re.IGNORECASE,
 )
 
@@ -294,9 +313,15 @@ def _strip_recall_edges(query: str) -> str:
     """Strip one layer of recognized reminder clauses."""
     # Strip the trailing clauses first so their sentence boundary is present
     # even when the request consists entirely of reminder clauses.
-    without_suffix = _RECALL_STANDALONE_SUFFIX.sub("", query)
-    legacy_topic = _RECALL_REQUEST_FRAMING.sub("", without_suffix)
-    return _RECALL_STANDALONE_PREFIX.sub("", legacy_topic)
+    # Remove at most one suffix per pass. The newly exposed sentence may
+    # end a quoted message, so check it against its own closing quote.
+    topic = _RECALL_STANDALONE_SUFFIX.sub("", query)
+    if topic == query:
+        topic = _RECALL_REQUEST_FRAMING.sub("", query)
+    topic = _RECALL_STANDALONE_PREFIX.sub("", topic)
+    if not query.endswith(topic) and _RECALL_QUOTED_TAIL.search(query):
+        return query
+    return topic
 
 
 def _recall_topic(query: str) -> str:

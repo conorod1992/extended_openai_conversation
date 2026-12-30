@@ -84,6 +84,7 @@ from .model_capabilities import (
     recommended_reasoning_effort,
     sampling_value_is_configured,
     select_api_path,
+    service_tiers_for_api,
     validate_reasoning_effort,
 )
 from .model_payload import count_model_function_tools, prepare_model_function_tools
@@ -787,22 +788,27 @@ def build_provider_request_snapshot(
                 api_kwargs[CONF_TOP_P] = top_p
 
             service_tier = options.get(CONF_SERVICE_TIER, DEFAULT_SERVICE_TIER)
-            if (
-                service_tier == "ultrafast"
-                and api_mode == API_MODE_CHAT_COMPLETIONS
-                and model in {"gpt-6.2-astra", "gpt-6.2-sol"}
-            ):
-                raise ModelCapabilityError(
-                    f"{model} requires Responses for the Ultrafast processing tier."
-                )
-            if (
-                service_tier != DEFAULT_SERVICE_TIER
-                and service_tier not in capabilities.get("service_tiers", [])
-            ):
+            tiers = service_tiers_for_api(
+                model,
+                api_mode,
+                capabilities,
+                direct_openai=is_native_openai_connection(
+                    entry_data, client=client, allow_query=True
+                ),
+            )
+            if service_tier != DEFAULT_SERVICE_TIER and service_tier not in tiers:
+                if (
+                    service_tier == "ultrafast"
+                    and api_mode == API_MODE_CHAT_COMPLETIONS
+                ):
+                    raise ModelCapabilityError(
+                        f"{model} requires Responses for the Ultrafast processing tier. "
+                        "Select a supported model or choose another tier."
+                    )
                 raise ModelCapabilityError(
                     f"{model} does not support processing tier {service_tier!r}."
                 )
-            if service_tier in capabilities.get("service_tiers", []) and (
+            if service_tier in tiers and (
                 CONF_SERVICE_TIER in options
                 or not legacy_processing_tier_was_omitted(model)
             ):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from annotationlib import Format
 from inspect import Parameter, signature
 
 from homeassistant.components import conversation, panel_custom, websocket_api
@@ -13,7 +14,9 @@ from homeassistant.helpers.storage import Store
 
 def _require_parameters(callable_obj, *names: str) -> None:
     """Fail with a focused message when an HA callable changes its usable contract."""
-    params = signature(callable_obj).parameters
+    # HA may import types such as Store's ConfigEntry only under TYPE_CHECKING.
+    # This contract needs parameter names and kinds, never evaluated annotations.
+    params = signature(callable_obj, annotation_format=Format.STRING).parameters
     missing = [name for name in names if name not in params]
     assert not missing, (
         f"Home Assistant contract drift in {callable_obj!r}: "

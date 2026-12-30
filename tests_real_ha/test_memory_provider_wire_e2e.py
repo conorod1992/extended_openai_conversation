@@ -488,6 +488,7 @@ async def test_temporary_memory_search_reaches_beyond_injection_on_provider_wire
         "jog-bare-prefix", "jog-comma-suffix",
         "recall-bare-prefix", "recall-comma-suffix",
         "retained-reminder",
+        "punctuated-reminder",
     ],
 )
 async def test_reminder_request_preserves_memory_recall_on_provider_wire(
@@ -504,6 +505,7 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     _, agent = await _memory_agent(hass, api_mode)
     fact = "The Selene indigo laboratory envelope is in the locked lower drawer."
     query = "Where is the Selene indigo laboratory envelope?"
+    answer = "It's in the locked lower drawer."
     if reminder in {"paired-framing", "last-time-prefix"}:
         fact = "The Avery violet station badge is in the locked lower drawer."
         query = "Where is the Avery violet station badge?"
@@ -522,6 +524,13 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
             await agent._memory.async_add(_USER_ID, distractor, "general", "explicit")
     elif reminder == "padded":
         query += " I would appreciate a quick reminder of something from before."
+    elif reminder == "punctuated-reminder":
+        fact = "The spare garage keys are in the kitchen drawer."
+        answer = "They're in the kitchen drawer."
+        query = (
+            "Where are the spare garage keys? "
+            "Can you help me recall what we said about this before?!"
+        )
     elif reminder == "retained-reminder":
         fact = "Avery amber harbor permit: cedar cabinet, locker 44."
         query = (
@@ -552,7 +561,6 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
         if api_mode == API_MODE_CHAT_COMPLETIONS
         else (_responses_sse_text, _responses_sse_tool_call)
     )
-    answer = "It's in the locked lower drawer."
     final = text_reply(answer)
     if tool_search:
         first = tool_reply(_TOOL_CALL_ID, "memory_search", {"query": query})
