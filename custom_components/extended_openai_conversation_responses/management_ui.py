@@ -2149,7 +2149,9 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             "model_capabilities": capabilities,
             **_inactive_reasoning_metadata(projection.data, config),
             "direct_openai": is_native_openai_connection(
-                entry.data, client=getattr(entry, "runtime_data", None), allow_query=True
+                entry.data,
+                client=getattr(entry, "runtime_data", None),
+                allow_query=True,
             ),
             "hosted_web_search_provider_supported": provider != "azure"
             and is_native_openai_connection(
