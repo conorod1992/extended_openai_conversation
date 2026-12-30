@@ -64,6 +64,17 @@ except ImportError:
         release_workflow_names,
     )
 
+# The release caller leaves both opt-in camera matrices disabled. GitHub
+# reports their job names before expanding the matrix expressions.
+OPTIONAL_LIVE_CAMERA_JOBS = frozenset(
+    f"Live release journey ({model}) / {suffix}"
+    for model in LIVE_OPENAI_MODELS
+    for suffix in (
+        "Camera Responses continuation / SDK ${{ matrix.sdk }}",
+        "Camera Assist journey / HA ${{ matrix.ha }}",
+    )
+)
+
 SPECIALIST_CERTIFICATION_WORKFLOWS = (
     "android-companion-app.yml",
     "haos-supervisor-vm-acceptance.yml",
@@ -654,7 +665,11 @@ def _verify_live_openai_attempt(
             journey = journeys[name]
             if not isinstance(journey, dict) or journey.get("status") != "success":
                 raise RuntimeError(f"Live journey {name} did not pass for {model}")
-    if any(job.get("conclusion") == "skipped" for job in jobs):
+    if any(
+        job.get("conclusion") == "skipped"
+        and job.get("name") not in OPTIONAL_LIVE_CAMERA_JOBS
+        for job in jobs
+    ):
         raise RuntimeError("Live workflow attempt contains a skipped job")
 
 

@@ -349,6 +349,41 @@ def test_release_requires_successful_live_run_on_final_develop_sha(field, value)
         certify(actions, SOURCE)
 
 
+def test_release_accepts_skipped_opt_in_camera_jobs_for_both_models():
+    actions = CohortActions()
+    # GitHub leaves matrix expressions unexpanded for these job-level skips.
+    for model in LIVE_OPENAI_MODELS:
+        for suffix in (
+            "Camera Responses continuation / SDK ${{ matrix.sdk }}",
+            "Camera Assist journey / HA ${{ matrix.ha }}",
+        ):
+            actions.jobs[LIVE_RUN_ID].append(
+                {
+                    **actions.jobs[LIVE_RUN_ID][0],
+                    "name": f"Live release journey ({model}) / {suffix}",
+                    "conclusion": "skipped",
+                }
+            )
+    assert LIVE_OPENAI_WORKFLOW in certify(actions, SOURCE)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Live release journey (gpt-6.2-sol) / Camera Assist journey / HA required",
+        "Live release journey (other) / Camera Responses continuation / SDK ${{ matrix.sdk }}",
+        "Additional release check",
+    ],
+)
+def test_release_rejects_unexpected_live_job_skips(name):
+    actions = CohortActions()
+    actions.jobs[LIVE_RUN_ID].append(
+        {**actions.jobs[LIVE_RUN_ID][0], "name": name, "conclusion": "skipped"}
+    )
+    with pytest.raises(RuntimeError, match="Live workflow attempt contains a skipped job"):
+        certify(actions, SOURCE)
+
+
 @pytest.mark.parametrize("conclusion", ["failure", "skipped"])
 def test_green_live_run_does_not_replace_required_job_success(conclusion):
     actions = CohortActions()
