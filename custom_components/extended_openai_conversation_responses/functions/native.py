@@ -14,7 +14,7 @@ import re
 import stat
 from tempfile import NamedTemporaryFile
 from textwrap import indent
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -523,6 +523,25 @@ def _append_yaml_block(prefix: str, body: str) -> str:
     return prefix + body
 
 
+class _YamlMark(Protocol):
+    """Source coordinates shared by the Python and C YAML scanners."""
+
+    @property
+    def index(self) -> int: ...
+
+    @property
+    def column(self) -> int: ...
+
+
+def _require_yaml_mark(mark: _YamlMark | None) -> _YamlMark:
+    """Refuse to splice automation YAML without an exact source position."""
+    if mark is None:
+        raise HomeAssistantError(
+            "Cannot safely edit automation YAML without source positions"
+        )
+    return mark
+
+
 def _preserve_yaml_eof_scalar(prefix: str, tokens: list[yaml.Token]) -> str:
     """Keep an existing block scalar's value when its EOF becomes a line break."""
     if prefix.endswith(("\n", "\r")):
@@ -534,15 +553,16 @@ def _preserve_yaml_eof_scalar(prefix: str, tokens: list[yaml.Token]) -> str:
     if (
         scalar is None
         or scalar.style not in {"|", ">"}
-        or prefix[scalar.end_mark.index :].strip(" \t")
+        or prefix[_require_yaml_mark(scalar.end_mark).index :].strip(" \t")
     ):
         return prefix
 
-    start = scalar.start_mark.index
+    start = _require_yaml_mark(scalar.start_mark).index
     terminated = next(
         token
         for token in yaml.scan(prefix + "\n", Loader=yaml.SafeLoader)
-        if isinstance(token, yaml.ScalarToken) and token.start_mark.index == start
+        if isinstance(token, yaml.ScalarToken)
+        and _require_yaml_mark(token.start_mark).index == start
     )
     if terminated.value == scalar.value:
         return prefix
@@ -582,7 +602,8 @@ def _disambiguate_yaml_anchors(body: str, reserved: set[str]) -> str:
         renamed[name] = candidate
     for token in reversed(references):
         if token.value in renamed:
-            start, end = token.start_mark.index + 1, token.end_mark.index
+            start = _require_yaml_mark(token.start_mark).index + 1
+            end = _require_yaml_mark(token.end_mark).index
             body = body[:start] + renamed[token.value] + body[end:]
     return body
 
@@ -622,7 +643,7 @@ def _append_automation_atomic(
                 for index in reversed(range(len(tokens)))
                 if isinstance(tokens[index], yaml.FlowSequenceEndToken)
             )
-            end = tokens[closing].start_mark.index
+            end = _require_yaml_mark(tokens[closing].start_mark).index
             separator = (
                 ","
                 if current and not isinstance(tokens[closing - 1], yaml.FlowEntryToken)
@@ -641,13 +662,13 @@ def _append_automation_atomic(
             )
         else:
             indentation = next(
-                token.start_mark.column
+                _require_yaml_mark(token.start_mark).column
                 for token in tokens
                 if isinstance(token, yaml.BlockSequenceStartToken)
             )
             end = next(
                 (
-                    token.start_mark.index
+                    _require_yaml_mark(token.start_mark).index
                     for token in tokens
                     if isinstance(token, yaml.DocumentEndToken)
                 ),

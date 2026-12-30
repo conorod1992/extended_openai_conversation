@@ -12,6 +12,34 @@ from homeassistant.exceptions import HomeAssistantError
 from custom_components.extended_openai_conversation_responses.functions import native
 
 
+@pytest.mark.parametrize(
+    ("source", "kind", "attribute"),
+    [
+        ("[]", yaml.FlowSequenceEndToken, "start_mark"),
+        ("- id: existing\n", yaml.BlockSequenceStartToken, "start_mark"),
+        ("- id: existing\n  alias: |\n    Example", yaml.ScalarToken, "end_mark"),
+    ],
+)
+def test_missing_yaml_position_leaves_automations_untouched(
+    tmp_path, monkeypatch, source, kind, attribute
+):
+    path = tmp_path / "automations.yaml"
+    path.write_bytes(source.encode())
+    scan = yaml.scan
+
+    def missing_position(*args, **kwargs):
+        for token in scan(*args, **kwargs):
+            if isinstance(token, kind):
+                setattr(token, attribute, None)
+            yield token
+
+    monkeypatch.setattr(yaml, "scan", missing_position)
+    with pytest.raises(HomeAssistantError, match="without source positions"):
+        native._append_automation_atomic(path, {"id": "new"})
+    assert path.read_bytes() == source.encode()
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_remapping_colliding_yaml_anchor_preserves_unrelated_aliases():
     original = """- id: existing
   variables:
