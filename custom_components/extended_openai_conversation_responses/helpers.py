@@ -493,17 +493,32 @@ def _convert_to_template(
 def _warm_response_stream_adapter() -> None:
     """Best-effort compatibility shim for the SDK's cached union validator."""
     try:
+        from openai import _models
         from openai._models import TypeAdapter
         from openai.types.responses import ResponseStreamEvent
 
-        # SDK 2.21/2.45/3.10/3.26 construct_type strips Annotated before
-        # validate_type uses this cached factory. A public Pydantic TypeAdapter
-        # would not populate that cache. Skip unfamiliar/uncached SDK versions.
+        # construct_type strips Annotated before looking up its cached validator.
         if get_origin(ResponseStreamEvent) is not Annotated or not callable(
             getattr(TypeAdapter, "cache_info", None)
         ):
             return
-        TypeAdapter(get_args(ResponseStreamEvent)[0])
+        union, metadata = get_args(ResponseStreamEvent)
+        field = getattr(metadata, "discriminator", None)
+        variants = getattr(_models, "_tagged_variants", None)
+        adapter = getattr(_models, "_tagged_adapter", None)
+        # Newer SDKs dispatch flat events by tag and use a separate cached
+        # validator for events with nested objects. Warm both on the worker.
+        if (
+            field
+            and callable(variants)
+            and callable(adapter)
+            and callable(getattr(variants, "cache_info", None))
+            and callable(getattr(adapter, "cache_info", None))
+            and variants(union, field)
+        ):
+            adapter(union, field)
+            return
+        TypeAdapter(union)
     except Exception:
         # Private imports, type shapes and adapter construction may change.
         # Only this optional optimization may fail without affecting setup.
