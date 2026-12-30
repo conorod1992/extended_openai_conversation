@@ -241,16 +241,7 @@
 .config-section-heading .eyebrow{font-size:17px;font-weight:600;letter-spacing:normal;text-transform:none}
 .rule-page-intro{max-width:none;padding-bottom:20px;border-bottom:1px solid var(--divider-color)}
 .rule-page-intro p{max-width:none}
-/* Keep long assistant names and trigger URLs from setting the minimum
-   width of a whole dashboard, rule list or editor. */
-.setup-health,.metric,.rule-collection,.rule-list,.rule-test-tools,.request-rule-dialog .dialog-body{
-  grid-template-columns:minmax(0,1fr);
-  overflow-wrap:anywhere;
-}
-:is(.setup-health,.metric,.rule-collection,.rule-list,.rule-list-heading,.rule-card-heading,.phrase-chips,.request-rule-dialog .dialog-body)>*{
-  min-width:0;
-}
-.phrase-chips>span{max-width:100%;overflow-wrap:anywhere}
+.setup-health,.metric,.rule-collection,.request-rule-dialog{overflow-wrap:anywhere}
 .rule-collection{display:grid;gap:16px}
 .rule-list-heading{display:flex;align-items:start;justify-content:space-between;gap:18px;flex-wrap:wrap}
 .rule-list-heading h2{margin:0;font-size:19px;font-weight:600}
