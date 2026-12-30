@@ -254,6 +254,115 @@ async def test_retained_reminder_variants_preserve_the_scoped_topic(automatic_re
         assert not await memory.async_search("alice", query, **options), query
 
 
+_RECALL = "Can you help me recall what we said about this before"
+_STANDALONE = "Could you remind me about something we talked about earlier"
+_REMINDER = "I'd appreciate a quick reminder of something from before"
+_ENDINGS = (
+    "?!", "??", "!!", "...", "? \n!", "…", "\uff1f\uff01", "。", "؟", "?!”", '?"', "…»"
+)
+
+
+@pytest.mark.parametrize("automatic_recall", [False, True])
+@pytest.mark.parametrize("hybrid", [False, True], ids=["lexical", "hybrid-fallback"])
+@pytest.mark.parametrize(
+    ("question", "target", "distractors"),
+    [
+        (
+            "Where are the spare garage keys?",
+            "The spare garage keys are in the kitchen drawer.",
+            (),
+        ),
+        (
+            "When did we replace the upstairs air filter?",
+            "We replaced the upstairs air filter in June.",
+            ("Upstairs is warm.", "The coffee filter is paper."),
+        ),
+        (
+            "What is the favourite food of Luna?",
+            "The favourite food of Luna is chicken.",
+            ("Luna is a cat.", "Cat food is in the pantry."),
+        ),
+    ],
+    ids=["keys", "filter", "food"],
+)
+async def test_reminder_punctuation_preserves_scoped_recall(
+    automatic_recall, hybrid, question, target, distractors
+):
+    memory = PersistentMemory(_Storage())
+    await memory.async_initialize()
+    for fact in (target, *distractors):
+        await memory.async_add("alice", fact, "general", "explicit")
+    await memory.async_add("bob", f"Private note: {target}", "general", "explicit")
+    options = {
+        "automatic_recall": automatic_recall,
+        "allow_fuzzy_only": not automatic_recall,
+        "hybrid": hybrid,
+    }
+
+    async def search(query):
+        results = await memory.async_search("alice", query, **options)
+        return [item.content for item in results]
+
+    for clause in (_RECALL, _STANDALONE, _REMINDER):
+        baseline = await search(f"{question} {clause}?")
+        assert baseline == [target]
+        for ending in _ENDINGS:
+            assert await search(f"{question} {clause}{ending}") == baseline
+            assert not await search(f"Where is the turquoise compass? {clause}{ending}")
+            assert not await search(f"{clause}{ending}")
+
+
+@pytest.mark.parametrize("ending", _ENDINGS)
+def test_reminder_punctuation_only_affects_recognized_edges(ending):
+    topic = 'Where is "Garage.A-7?!" stored, not Garage.A-8?'
+    for clause in (_RECALL, _STANDALONE, _REMINDER):
+        framed = f"{clause}{ending}"
+        assert _recall_topic(f"{framed} {topic}") == topic
+        assert _recall_topic(f"{topic} {framed}") == topic
+        separator = topic[:-1] + ending
+        assert _recall_topic(f"{separator} {framed}") == separator
+        assert _recall_topic(f"{_STANDALONE}… {framed} {topic} {_RECALL}?!") == topic
+        assert _recall_topic(f"{_RECALL}?! {framed}") == ""
+        for query in (
+            f"{topic} {clause} about the old key{ending}",
+            f"{topic} {clause}, but only before the move{ending}",
+            f"{topic} {clause}{ending} Was it moved yesterday?",
+            f'Did she write "{clause}{ending}" in the letter?',
+        ):
+            assert _recall_topic(query) == query
+    assert _recall_topic(f"{topic[:-1]}, {_RECALL}{ending}") == topic[:-1]
+    for query in (
+        f"{topic} I wouldn't appreciate a reminder of something from before{ending}",
+        f"{topic} Please don't recall the details right now{ending}",
+    ):
+        assert _recall_topic(query) == query
+
+
+def test_reminder_keeps_leading_topic_punctuation_and_quoted_content():
+    for topic in (".env file location?", "!important setting?", '"Garage.A-7?!"'):
+        assert _recall_topic(f"{_RECALL}? ! {topic}") == topic
+    quoted = f'Where was the sign saying "{_RECALL}?!"'
+    assert _recall_topic(quoted) == quoted
+    assert _recall_topic(f"{quoted} {_STANDALONE}…") == quoted
+    for query in (
+        f'Did she write "Where are the keys? {_RECALL}?!"',
+        f"Did she write 'Where are Luna's keys? {_RECALL}?!'",
+        f"Did she write \u2018Where are Luna\u2019s keys? {_RECALL}?!\u2019",
+        f"Did she write “Where are the keys? {_STANDALONE}…”",
+        f"Do not repeat «Where are the keys? {_REMINDER}?!»",
+    ):
+        assert _recall_topic(query) == query
+        assert _recall_topic(f"{query} {_RECALL}?!") == query
+
+
+def test_reminder_punctuation_long_runs_and_near_misses():
+    topic = "Where are the spare garage keys?"
+    framing = f"{_RECALL}{'? ' * 900}!"
+    assert _recall_topic(f"{topic} {framing}") == topic
+    for query in (f"{topic} {framing} no", f"{topic} {_RECALL}{' ' * 1900}later"):
+        assert _recall_topic(query) == query
+
+
 def test_extended_reminder_framing_keeps_qualifiers_and_needs_a_topic():
     lead = "Could you remind me about something we talked about earlier"
     tail = "I would appreciate a reminder, thank you"
