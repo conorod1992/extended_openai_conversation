@@ -713,6 +713,9 @@ function publishCatalogScopes(panel,data) {
   panel._applyScopes(panel._baseScopes);
 }
 
+// Never reuse the mutable agent objects updated by Overview detail reads.
+const catalogCopies = new WeakMap();
+
 export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, owner = null, context = null) {
   const load=context || captureCatalogLoad(panel,owner);
   if(!catalogMayPublish(panel,load)) return;
@@ -730,8 +733,12 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
   const prefetch = startStoredOverviewPrefetch(panel, preferred, routeAsset);
   const configurationPrefetch = startStoredConfigurationPrefetch(panel, preferred);
 
-  const data = await panel._hass.callWS({type: WS_TYPE, action: "agents"});
+  const cached = catalogCopies.get(panel);
+  const revision = cached?.current() ? cached.revision : "";
+  const reply = await panel._hass.callWS({type: WS_TYPE, action: "agents", revision});
   if(!catalogMayPublish(panel,load)) return;
+  const data = reply?.unchanged === true && revision && revision === reply.catalog_revision && cached.current()
+    ? {...reply, agents:JSON.parse(cached.agents)} : reply;
   const seen = new Set();
   const validId = id => typeof id === "string" && id.trim().length > 0;
   if (!Array.isArray(data?.agents) || typeof data.is_admin !== "boolean"
@@ -743,6 +750,9 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
   if (panel.hass?.user?.is_admin === false && data.is_admin) {
     throw new Error("Assistant permissions are still changing.");
   }
+  if (typeof data.catalog_revision === "string" && data.catalog_revision && !data.unchanged) {
+    catalogCopies.set(panel, {revision:data.catalog_revision, current:captureAuthentication(panel), agents:JSON.stringify(data.agents)});
+  } else if (!data.unchanged) catalogCopies.delete(panel);
   if (panel._eocAssistantAccess?.admin === data.is_admin) panel._eocAssistantAccess = null;
   const agents=data.agents;
   // Only a complete membership read accepted by this authentication/sequence

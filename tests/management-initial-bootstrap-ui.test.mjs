@@ -365,3 +365,24 @@ for (const preferred of ["agent-b", "deleted-agent"]) {
   await module.loadAgentsWithOverviewPrefetch(switchedPanel, "agent-b");
   assert.equal(switchedPanel._ruleGroupFilter, "agent-b-group", "refreshing the same assistant preserves its selected filter");
 }
+
+{
+  const revisions = [];
+  const target = {
+    ...panel, _agentId:null, _data:null, _viewKey:() => "usage-maintenance/usage",
+    _hass:{async callWS(message) {
+      if (message.action !== "agents") return {};
+      revisions.push(message.revision);
+      return message.revision
+        ? {unchanged:true, catalog_revision:"r1", is_admin:true}
+        : {agents:[{...selectedAgent, title:"Saved"}], catalog_revision:"r1", is_admin:true};
+    }},
+  };
+  await module.loadAgentsWithOverviewPrefetch(target);
+  target._data.agents[0].title = "Local edit";
+  await module.loadAgentsWithOverviewPrefetch(target);
+  assert.equal(target._data.agents[0].title, "Saved");
+  target._eocAuthenticationGeneration = 2;
+  await module.loadAgentsWithOverviewPrefetch(target);
+  assert.deepEqual(revisions, ["", "r1", ""]);
+}

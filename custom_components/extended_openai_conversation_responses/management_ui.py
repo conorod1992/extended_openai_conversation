@@ -8,6 +8,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
+from hashlib import sha256
 import logging
 from time import perf_counter
 from types import MappingProxyType
@@ -23,6 +24,7 @@ from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er, service as service_helper
+from homeassistant.helpers.json import json_bytes
 
 from .agent_config import (
     AGENT_CONFIG_FIELDS,
@@ -4319,7 +4321,21 @@ async def _async_management_request(
     if action == "agents":
         from .management_loading_performance import async_agent_catalog
 
-        return await async_agent_catalog(hass, user_id, is_admin)
+        result = await async_agent_catalog(hass, user_id, is_admin)
+        if "revision" in message:
+            # Always project live membership and permissions. Only the transfer
+            # is conditional, and volatile measurement data is not identity.
+            revision = sha256(
+                json_bytes([user_id, is_admin, result["agents"]])
+            ).hexdigest()
+            if message["revision"] == revision:
+                return {
+                    "unchanged": True,
+                    "catalog_revision": revision,
+                    "is_admin": is_admin,
+                }
+            result["catalog_revision"] = revision
+        return result
 
     entry_id, subentry_id = message.get("entry_id"), message.get("subentry_id")
     if section == "memories" and action in {

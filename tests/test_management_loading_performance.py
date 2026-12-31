@@ -2674,3 +2674,26 @@ async def test_overlapping_health_reads_share_only_the_pending_exposure_scan(mon
     assert await asyncio.gather(read(), read()) == [None, None]
     assert await read() == 0
     assert count.call_count == 4
+
+
+async def test_conditional_assistant_catalog_reprojects_owner_role_and_membership():
+    hass, entry, agent = _hass_with_agent()
+
+    async def read(revision="", user="alice", admin=True):
+        return await management_ui.async_management_command(
+            hass, user, admin, {"action": "agents", "revision": revision}
+        )
+
+    initial = await read()
+    revision = initial["catalog_revision"]
+    assert await read(revision) == {
+        "unchanged": True, "is_admin": True, "catalog_revision": revision
+    }
+    assert "agents" in await read(revision, user="bob")
+    restricted = await read(revision, admin=False)
+    assert "provider_revision" not in restricted["agents"][0]
+    agent.title = "Renamed"
+    renamed = await read(revision)
+    assert renamed["agents"][0]["title"] == "Renamed"
+    entry.subentries.clear()
+    assert (await read(renamed["catalog_revision"]))["agents"] == []
