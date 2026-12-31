@@ -101,6 +101,7 @@ class _PersistedProjection:
     retention: dict[str, Any]
     preparsed_function_tools: Any = field(default_factory=lambda: _MISSING)
     repair_state: FunctionConfigurationRepairState | None = None
+    healthy_repair_key: tuple[object, ...] | None = None
     repair_snapshot: dict[str, Any] | None = None
     repair_issues: dict[str, str] = field(default_factory=dict)
     snapshot_generation: int = field(default_factory=catalog_generation)
@@ -223,7 +224,30 @@ def repair_state_for_projection(
     """Resolve quarantine once for the current persisted Function fields."""
     if projection.repair_state is not None:
         return projection.repair_state, True
+    from . import function_configuration_repair
+
+    # A worker has no authoritative HA validation context. Never let a clean
+    # worker read certify a later loop-side read, or retain the Core itself.
+    validation = tool_validation_state()
+    key = None
+    if validation is not None:
+        key = (
+            validation.setdefault("repair_owner", object()),
+            catalog_generation(),
+            function_configuration_repair.NATIVE_FUNCTION_IMPLEMENTATIONS,
+            agent_config_revision_from_snapshot(
+                {
+                    field: projection.data[field]
+                    for field in (CONF_FUNCTION_TOOLS, CONF_FUNCTION_GROUPS)
+                    if field in projection.data
+                },
+                projection.title,
+            ),
+        )
+        if projection.healthy_repair_key == key:
+            return None, True
     state = function_configuration_repair_state(dict(projection.data))
+    projection.healthy_repair_key = key if state is None else None
     projection.repair_state = state
     return state, False
 

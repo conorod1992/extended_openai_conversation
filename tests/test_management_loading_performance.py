@@ -2617,3 +2617,38 @@ async def test_catalog_only_tells_admins_when_a_header_replaces_the_key():
             hass, "admin", True, {"action": "agents"}
         )
         assert "provider_key_overridden" not in result["agents"][0]
+
+
+def test_healthy_repair_cache_follows_owner_catalog_and_authoritative_fields(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import function_configuration_repair as policy
+
+    _, _, agent = _hass_with_agent()
+    owner = {}
+    generation = 1
+    monkeypatch.setattr(function_repair, "tool_validation_state", lambda: owner)
+    monkeypatch.setattr(function_repair, "catalog_generation", lambda: generation)
+    def read():
+        return function_repair.repair_state_for_projection(
+            function_repair.persisted_config_projection(agent)
+        )
+
+    agent.data = {function_repair.CONF_FUNCTION_TOOLS: "[]"}
+    assert read() == (None, False)
+    assert read() == (None, True)
+    generation += 1
+    assert read() == (None, False)
+    owner = {}
+    assert read() == (None, False)
+    monkeypatch.setattr(policy, "NATIVE_FUNCTION_IMPLEMENTATIONS", frozenset())
+    assert read() == (None, False)
+    assert read() == (None, True)
+    agent.data = dict(agent.data)
+    assert read() == (None, False)
+    agent.data[function_repair.CONF_FUNCTION_GROUPS] = [{"id": "damaged"}]
+    assert read()[0] is not None
+    agent.data = {function_repair.CONF_FUNCTION_TOOLS: "[]"}
+    assert read() == (None, False)
+    assert read() == (None, True)
+    owner = None
+    assert read() == (None, False)
+    assert read() == (None, False)
