@@ -42,6 +42,80 @@ async function contrast(locator, pseudo = null) {
 }
 
 for (const mode of ["light", "dark"]) {
+  test("Overview balances health cards and keeps Broadcast reachable in " + mode, async ({page}) => {
+    await page.setViewportSize({width:1440, height:1000});
+    await page.goto(fixtureUrl("overview", "&broadcast_ready=1&theme=" + mode));
+    const panel = page.locator(panelTag);
+    const intro = panel.locator(".overview-page-intro");
+    const refresh = intro.getByRole("button", {name:"Refresh Overview"});
+    const shortcut = intro.locator(".broadcast-shortcut");
+    const composer = panel.locator("#broadcast-card");
+    const cards = panel.locator(".configuration-health [data-overview-section]");
+    await expect(cards).toHaveCount(6);
+    await expect(panel.locator(".setup-health-warning")).toBeVisible();
+    await expect(intro.locator('[data-subsection="scheduled-actions"]')).toHaveCount(0);
+    await expect(shortcut).toBeHidden();
+    await expect(composer.getByRole("textbox", {name:"Message"})).toBeVisible();
+    const title = await intro.locator("h1").boundingBox();
+    const action = await refresh.boundingBox();
+    expect(action.y + action.height / 2).toBeCloseTo(title.y + title.height / 2, 0);
+    expect(action.x + action.width).toBeCloseTo(await intro.evaluate(el => el.getBoundingClientRect().right), 0);
+    for (const target of [refresh, cards.first().locator("button"), cards.first().locator("p"), panel.locator(".setup-health-summary strong")]) {
+      expect(await contrast(target)).toBeGreaterThanOrEqual(7);
+    }
+    const health = panel.locator(".setup-health");
+    const palette = await health.evaluate(el => {
+      const style = getComputedStyle(el);
+      const background = selector => getComputedStyle(el.querySelector(selector)).backgroundColor;
+      return [style.borderInlineStartColor !== style.borderInlineEndColor,
+        background(".setup-health-summary") !== style.backgroundColor,
+        background(".dashboard-card") !== style.backgroundColor];
+    });
+    expect(palette).toEqual([true, true, true]);
+    const statusColor = () => health.evaluate(el => getComputedStyle(el).borderInlineStartColor);
+    const warning = await statusColor();
+    await panel.evaluate(host => {
+      host._result.setup_health.knowledge.source_count = 1;
+      host._render();
+    });
+    await expect(health.locator(".setup-health-summary strong")).toHaveText("Ready");
+    const ready = await statusColor();
+    await panel.evaluate(host => {
+      host._result.setup_health.provider_runtime.client_loaded = false;
+      host._render();
+    });
+    await expect(health.locator(".setup-health-summary strong")).toHaveText("Needs attention");
+    expect(new Set([ready, warning, await statusColor()]).size).toBe(3);
+    for (const [width, columns] of [[1440,3], [820,2], [390,1], [320,1]]) {
+      await page.setViewportSize({width, height:900});
+      const rows = await cards.evaluateAll(nodes => {
+        const counts = new Map();
+        for (const node of nodes) {
+          const top = node.getBoundingClientRect().top;
+          counts.set(top, (counts.get(top) || 0) + 1);
+        }
+        return [...counts.values()];
+      });
+      expect(rows).toEqual(Array(6 / columns).fill(columns));
+      await expect(cards.first().locator(".dashboard-icon")).toBeVisible();
+      await expect(composer).toBeVisible({visible:width > 800});
+      await expect(shortcut).toBeVisible({visible:width <= 800});
+      await refresh.click({trial:true});
+      if (width <= 800) {
+        await shortcut.click({trial:true});
+        await expect(shortcut.locator("ha-icon")).toHaveAttribute("icon","mdi:bullhorn-outline");
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+    await shortcut.click();
+    await expect(intro.locator("h1")).toHaveText("Broadcast");
+    await page.setViewportSize({width:1440, height:1000});
+    await intro.getByRole("link", {name:"Back to Overview"}).click();
+    await expect(intro.locator("h1")).toHaveText("Overview");
+    await expect(intro.locator("h1")).toBeFocused();
+    await expect(shortcut).toBeHidden();
+  });
+
   test("shared EOAI text, intro spacing, and General fields in " + mode, async ({page}) => {
     await page.setViewportSize({width:1280,height:900});
     await page.goto(fixtureUrl("assistant/basics","&theme=" + mode));

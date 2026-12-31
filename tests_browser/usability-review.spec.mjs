@@ -47,7 +47,8 @@ test("mobile Scheduled Actions cancels only in the selected assistant queue", as
       }]};
     };
   });
-  await panel.getByRole("button", {name:"Scheduled Actions", exact:true}).click();
+  await panel.locator(".mobile-destinations summary").filter({hasText:"Navigate"}).click();
+  await panel.getByRole("link", {name:"Scheduled Actions", exact:true}).click();
   await expect(panel.getByRole("heading", {name:"Scheduled Actions", level:1})).toBeVisible();
   const scope = panel.locator(".mobile-scope-picker summary");
   await scope.click();

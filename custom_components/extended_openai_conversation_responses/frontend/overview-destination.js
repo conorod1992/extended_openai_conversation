@@ -16,11 +16,12 @@ export function syncOverviewBroadcastDestination(panel, moveFocus = false) {
     settings.toggleAttribute("data-focused-view", active);
   }
   if (moveFocus && changed && panel._viewKey() === "overview") {
-    (active ? title : main.querySelector(".broadcast-shortcut"))?.focus();
+    const shortcut = main.querySelector(".broadcast-shortcut");
+    (active || !shortcut?.getClientRects().length ? title : shortcut)?.focus();
   }
 }
 
-export const broadcastShortcut = '<a tabindex="0" class="quiet-link broadcast-shortcut" data-overview-focus="broadcast-shortcut" href="/extended-openai/overview#broadcast">Broadcast</a>';
+export const broadcastShortcut = '<a tabindex="0" class="quiet-link broadcast-shortcut" data-overview-focus="broadcast-shortcut" href="/extended-openai/overview#broadcast"><ha-icon icon="mdi:bullhorn-outline" aria-hidden="true"></ha-icon><span>Broadcast</span></a>';
 
 export const overviewTitle = '<h1 tabindex="-1" data-overview-focus="broadcast-title">Overview</h1>'
   + '<a tabindex="0" class="quiet-link broadcast-back" data-overview-focus="broadcast-back" href="/extended-openai/overview#overview">Back to Overview</a>';

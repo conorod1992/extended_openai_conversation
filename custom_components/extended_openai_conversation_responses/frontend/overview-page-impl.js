@@ -27,7 +27,7 @@ function healthAction(panel, health, check) {
     knowledge: "Manage",
     web_search: check.state === "warning" ? "Fix" : "Configure",
   }[check.id] || "Review";
-  return `<button type="button" class="secondary setup-health-action" data-overview-focus="health:${panel._e(check.id)}" data-page="${panel._e(check.action.page || "")}" data-subsection="${panel._e(check.action.subsection || "")}" data-target="${panel._e(check.action.target || "")}">${panel._e(label)}</button>`;
+  return `<button type="button" class="secondary setup-health-action setup-action" data-overview-focus="health:${panel._e(check.id)}" data-page="${panel._e(check.action.page || "")}" data-subsection="${panel._e(check.action.subsection || "")}" data-target="${panel._e(check.action.target || "")}">${panel._e(label)}</button>`;
 }
 
 function setupHealthMarkup(panel, health, cards) {
@@ -52,18 +52,18 @@ function setupHealthMarkup(panel, health, cards) {
         ? `${unknown} ${unknown === 1 ? "check" : "checks"} unavailable`
         : "Core setup looks ready";
   return `<section class="content-card configuration-health setup-health setup-health-${state}" aria-label="Configuration and health">
-    <div class="setup-health-heading">
+    <div class="setup-heading">
       <h2>Configuration & health</h2>
-      <div class="setup-health-summary" role="status"><strong>${panel._e(summaryTitle)}</strong><span>${panel._e(summaryDetail)}</span></div>
+      <div class="setup-health-summary setup-summary" role="status"><strong>${panel._e(summaryTitle)}</strong><span>${panel._e(summaryDetail)}</span></div>
     </div>
     ${health.checks.some(check => ["error", "warning"].includes(check.state)) ? `<ul class="notice ${errors ? "error" : "warning"} configuration-health-issues" aria-label="Health issues">${health.checks.filter(check => ["error", "warning"].includes(check.state)).map(check => `<li><strong>${panel._e(check.title)}:</strong> ${panel._e(check.value)}${healthAction(panel, health, check)}</li>`).join("")}</ul>` : ""}
     ${cards}
     <details class="eoc-details-base" id="overview-health-details"><summary data-overview-focus="health-details">Detailed health checks</summary>
-    <div class="setup-health-grid">
+    <div class="setup-health-grid setup-grid">
       ${health.checks.map((check) => {
         const checkState = HEALTH_ICONS[check.state] ? check.state : "unknown";
         const actionMarkup = ["error", "warning"].includes(check.state) ? "" : healthAction(panel, health, check);
-        return `<article class="setup-health-check setup-health-check-${checkState}" data-health-check="${panel._e(check.id)}"><ha-icon class="setup-health-icon" icon="${HEALTH_ICONS[checkState]}" aria-hidden="true"></ha-icon><div class="setup-health-copy"><span>${panel._e(check.title)}</span><strong>${panel._e(check.value)}</strong><p>${panel._e(check.detail)}</p></div>${actionMarkup}</article>`;
+        return `<article class="setup-check setup-health-check-${checkState} setup-check-${checkState}" data-health-check="${panel._e(check.id)}"><ha-icon class="setup-icon" icon="${HEALTH_ICONS[checkState]}" aria-hidden="true"></ha-icon><div class="setup-copy"><span>${panel._e(check.title)}</span><strong>${panel._e(check.value)}</strong><p>${panel._e(check.detail)}</p></div>${actionMarkup}</article>`;
       }).join("")}
     </div>
     <p class="setup-health-footnote"><ha-icon icon="mdi:information-outline" aria-hidden="true"></ha-icon> Connection tests only run when you start one from Diagnostics.</p>
@@ -83,7 +83,7 @@ const guestWarning = status => unrestrictedGuest(status)
   : "";
 
 function overviewRefreshButton(refreshing = false) {
-  return `<button type="button" class="secondary" data-overview-refresh="" data-overview-focus="refresh" ${refreshing ? "aria-disabled=true" : ""}>${refreshing ? "Refreshing Overview…" : "Refresh Overview"}</button>`;
+  return `<button type="button" class="secondary" data-overview-refresh="" data-overview-focus="refresh" ${refreshing ? "aria-disabled=true" : ""}><ha-icon icon="mdi:refresh" aria-hidden="true"></ha-icon>${refreshing ? "Refreshing Overview…" : "Refresh Overview"}</button>`;
 }
 
 export function renderOverview(panel, agent) {
@@ -107,6 +107,7 @@ export function renderOverview(panel, agent) {
   const stale = kind => result.stale?.[kind] ? (loading(kind) ? " · refreshing" : " · last available") : "";
   const memoryStatus = checks.memory?.value.toLowerCase() || (loading("memory") ? "loading…" : "status unavailable");
   const knowledgeStatus = checks.knowledge?.value.toLowerCase() || (loading("knowledge") ? "loading…" : "status unavailable");
+  const knowledgeCount = snapshot.knowledge_total_source_count ?? snapshot.knowledge_source_count;
   const countText = (kind, count, label, title) => {
     if (overviewCount(count) && (!loading(kind) || result.stale?.[kind])) return `${count.toLocaleString()} ${label}${stale(kind)}`;
     return loading(kind) ? `Loading ${title.toLowerCase()} count…` : `${title} count unavailable`;
@@ -124,40 +125,61 @@ export function renderOverview(panel, agent) {
   const repairTools = checks.function_tools?.state === "warning" || checks.function_tools?.state === "error";
   const runtime = checks.provider_runtime;
   return `<style>
-      .configuration-health .dashboard-grid{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:var(--eoc-peer-gap)}
-      .configuration-health .dashboard-card{display:flex;flex-direction:column;align-items:stretch;gap:12px;padding:16px;box-shadow:none}
-      .configuration-health .dashboard-card-main{display:flex;align-items:start;gap:12px;min-width:0}
-      .configuration-health .dashboard-icon{display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;color:var(--eoc-accent-text)}
-      .configuration-health .dashboard-icon ha-icon{--mdc-icon-size:23px}
-      .configuration-health .dashboard-card h3{margin:0;font-size:15px;font-weight:600}.configuration-health .dashboard-card strong{margin-top:6px;font-size:14px;line-height:1.4}.configuration-health .dashboard-card p{margin:5px 0 0;font-size:13px;line-height:1.45}
-      .configuration-health .dashboard-action{align-self:start;min-height:34px;padding:5px 12px;margin-top:auto}
-      .configuration-health .dashboard-tone-warning .dashboard-icon{color:var(--warning-color,#b26a00)}.configuration-health .dashboard-tone-positive .dashboard-icon{color:var(--success-color,#0f9d58)}
-      .configuration-health-issues{padding:8px 12px}.configuration-health-issues li{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin:5px 0}.configuration-health-issues .setup-health-action{margin-left:auto}
-      #overview-health-details>summary{font-weight:600}#overview-health-details .setup-health-grid{margin-top:12px}
+      .page-intro.overview-page-intro{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;max-width:none;gap:12px}
+      .overview-actions{display:flex;flex-wrap:wrap;gap:8px}
+      .overview-actions>*{align-items:center;justify-content:center;gap:6px;--mdc-icon-size:19px}
+      .overview-actions button{display:inline-flex}
+      .overview-actions .broadcast-shortcut{border:1px solid var(--primary-color);border-radius:var(--eoc-control-radius);padding:8px 12px;text-decoration:none}
+      .dashboard-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,max(260px,30%)),1fr))}
+      .dashboard-card{flex-direction:column;align-items:stretch;gap:12px;padding:16px;background:color-mix(in srgb,var(--primary-color) 4%,var(--card-background-color))}
+      .configuration-health [data-eoc-model-data-card]{grid-column:1/-1;flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap}
+      .configuration-health [data-eoc-model-data-card] .dashboard-action{align-self:center;margin:0}
+      .dashboard-card-main{display:flex;align-items:start;gap:12px;min-width:0}
+      .dashboard-icon{display:grid;place-items:center;flex:0 0 36px;height:36px;border-radius:10px;color:color-mix(in srgb,var(--primary-color) 68%,var(--primary-text-color));background:color-mix(in srgb,currentColor 12%,transparent)}
+      .dashboard-icon ha-icon{--mdc-icon-size:23px}
+      .dashboard-card h3{margin:0;font-size:15px;font-weight:600}.dashboard-card strong{margin-top:6px;font-size:14px;line-height:1.4}.dashboard-card p{margin:5px 0 0;font-size:13px;line-height:1.45}
+      .dashboard-card .dashboard-action{align-self:start;min-height:34px;padding:5px 12px;margin-top:auto}
+      .dashboard-tone-warning .dashboard-icon{color:var(--warning-color,#b26a00)}.dashboard-tone-positive .dashboard-icon{color:var(--success-color,#0f9d58)}
+      .dashboard-card-main>div{min-width:0}
+      .dashboard-card .dashboard-action,.overview-actions>*{color:color-mix(in srgb,var(--primary-color) 40%,var(--primary-text-color))}
+      .configuration-health-issues{padding:8px 12px}.configuration-health-issues li{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin:5px 0}.configuration-health-issues .setup-action{margin-left:auto}
+      #overview-health-details{margin:0}#overview-health-details>summary{font-weight:600}#overview-health-details .setup-grid{margin-top:12px}
+      .getting-started{margin:0 0 18px;padding:20px;border:1px solid color-mix(in srgb,var(--primary-color) 38%,var(--divider-color));border-left:4px solid var(--primary-color);border-radius:14px;background:color-mix(in srgb,var(--primary-color) 4%,var(--card-background-color))}
+      .getting-started-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:14px}.getting-started-footer p{margin:0;color:var(--eoc-muted-text);font-size:12px;line-height:1.45}.getting-started-dismiss{flex:0 0 auto}
+      .getting-started .setup-grid{margin-top:15px}
       .section-kicker{display:flex;align-items:center;gap:7px;margin-bottom:7px;color:var(--eoc-accent-text);font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.045em}
       .section-kicker ha-icon{--mdc-icon-size:18px}
-      .setup-health{margin:0;padding:16px;display:grid;gap:var(--eoc-peer-gap)}
-      .setup-health-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.setup-health-heading h2{margin:0;font-size:19px}.setup-health-heading p{margin:5px 0 0;color:var(--eoc-muted-text);line-height:1.45}
-      .setup-health-summary{display:grid;gap:2px;flex:0 0 auto;min-width:150px;padding:10px 13px;border-radius:10px;background:var(--card-background-color);border:1px solid var(--divider-color)}.setup-health-summary strong{font-size:15px}.setup-health-summary span{font-size:12px;color:var(--eoc-muted-text)}
-      .setup-health-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.setup-health-check{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:11px;align-items:start;padding:13px;border:1px solid var(--divider-color);border-radius:10px;background:var(--card-background-color)}
-      .setup-health-icon{margin-top:2px;--mdc-icon-size:21px;color:var(--eoc-muted-text)}.setup-health-check-ready .setup-health-icon{color:var(--success-color,#0f9d58)}.setup-health-check-warning .setup-health-icon{color:var(--warning-color,#b26a00)}.setup-health-check-error .setup-health-icon{color:var(--error-color,#db4437)}
-      .setup-health-copy{display:grid;gap:3px;min-width:0}.setup-health-copy>span{font-size:12px;color:var(--eoc-muted-text)}.setup-health-copy>strong{font-size:15px;line-height:1.35}.setup-health-copy p{margin:0;color:var(--eoc-muted-text);font-size:12px;line-height:1.4}.setup-health-action{align-self:center;min-height:34px;padding:5px 10px;white-space:nowrap}
+      .setup-health-ready{--health-color:var(--success-color,#0f9d58)}
+      .setup-health-warning{--health-color:var(--warning-color,#b26a00)}
+      .setup-health-error{--health-color:var(--error-color,#db4437)}
+      .content-card.setup-health{margin:0;padding:16px;display:grid;gap:var(--eoc-peer-gap);border-inline-start:4px solid var(--health-color,var(--divider-color))}
+      .setup-health .setup-summary{background:color-mix(in srgb,var(--health-color) 10%,var(--card-background-color));border-color:color-mix(in srgb,var(--health-color) 45%,var(--divider-color))}
+      .setup-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.setup-heading h2{margin:0;font-size:19px}.setup-heading p{margin:5px 0 0;color:var(--eoc-muted-text);line-height:1.45}
+      .setup-summary{display:grid;gap:2px;flex:0 0 auto;min-width:150px;padding:10px 13px;border-radius:10px;background:var(--card-background-color);border:1px solid var(--divider-color)}.setup-summary strong{font-size:15px}.setup-summary span{font-size:12px;color:var(--eoc-muted-text)}
+      .setup-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.setup-check{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:11px;align-items:start;padding:13px;border:1px solid var(--divider-color);border-radius:10px;background:var(--card-background-color)}
+      .setup-icon{margin-top:2px;--mdc-icon-size:21px;color:var(--eoc-muted-text)}.setup-check-ready .setup-icon{color:var(--success-color,#0f9d58)}.setup-check-warning .setup-icon{color:var(--warning-color,#b26a00)}.setup-check-error .setup-icon{color:var(--error-color,#db4437)}
+      .setup-copy{display:grid;gap:3px;min-width:0}.setup-copy>span{font-size:12px;color:var(--eoc-muted-text)}.setup-copy>strong{font-size:15px;line-height:1.35}.setup-copy p{margin:0;color:var(--eoc-muted-text);font-size:12px;line-height:1.4}.setup-action{align-self:center;min-height:34px;padding:5px 10px;white-space:nowrap}
       .setup-health-footnote{display:flex;align-items:flex-start;gap:7px;margin:13px 0 0;color:var(--eoc-muted-text);font-size:12px;line-height:1.45}.setup-health-footnote ha-icon{flex:0 0 auto;--mdc-icon-size:17px}
       @media (max-width:800px){
-        .configuration-health .dashboard-grid{display:block}
-        .configuration-health .dashboard-card{
+        .overview-actions{flex:1 0 100%}
+        .overview-actions>*{flex:1 1 auto;padding-inline:8px}
+        .dashboard-grid{display:block}
+        .dashboard-card{
           display:flex;flex-direction:row;align-items:center;
-          padding:8px 0;border:0;border-bottom:1px solid var(--divider-color);border-radius:0
+          padding:10px 0;border:0;border-bottom:1px solid var(--divider-color);border-radius:0;background:transparent;gap:8px;justify-content:space-between
         }
-        .configuration-health .dashboard-card .dashboard-icon,
-        .configuration-health .dashboard-tone-neutral p:not([role=status]),
-        .configuration-health .dashboard-tone-positive p:not([role=status]){display:none}
-        .configuration-health .dashboard-card strong{margin:2px 0 0;font-weight:400;color:var(--eoc-muted-text)}
-        .configuration-health .dashboard-action{flex:none;width:auto;margin:0;align-self:center;max-width:50%}
-        .configuration-health .setup-health-summary{padding:0;border:0}
-        .setup-health-grid{grid-template-columns:1fr}.setup-health-heading{display:grid}.setup-health-summary{min-width:0}.setup-health-check{grid-template-columns:auto minmax(0,1fr)}.setup-health-action{grid-column:2;justify-self:start}}
+        .dashboard-card:last-child{border-bottom:0}
+        .dashboard-card-main{gap:8px}
+        .dashboard-card .dashboard-icon{flex-basis:28px;height:28px;border-radius:8px}
+        .dashboard-icon ha-icon{--mdc-icon-size:19px}
+        .dashboard-tone-neutral p:not([role=status]),
+        .dashboard-tone-positive p:not([role=status]){display:none}
+        .dashboard-card strong{margin:2px 0 0;font-weight:400;color:var(--eoc-muted-text)}
+        .dashboard-card .dashboard-action{flex:none;width:auto;margin:0;align-self:center;max-width:50%;min-height:44px}
+        .configuration-health .setup-summary{padding:8px 10px}
+        .setup-grid{grid-template-columns:1fr}.setup-heading{display:grid}.setup-summary{min-width:0}.setup-check{grid-template-columns:auto minmax(0,1fr)}.setup-action{grid-column:2;justify-self:start}}
     </style>
-    <section class="page-intro overview-page-intro">${overviewTitle}<div class="overview-actions">${broadcastShortcut}${panel._data?.is_admin ? '<button type="button" class="quiet inline-route" data-page="capabilities" data-subsection="scheduled-actions">Scheduled Actions</button>' : ""}${overviewRefreshButton(result.refreshing)}</div></section>
+    <section class="page-intro overview-page-intro">${overviewTitle}<div class="overview-actions">${broadcastShortcut}${overviewRefreshButton(result.refreshing)}</div></section>
     <section class="overview-warnings" aria-label="Actionable warnings" ${warnings.length || unrestrictedGuest(guest) ? "" : "hidden"}><div data-overview-guest-warning>${guestWarning(guest)}</div>${warnings.map(({key, label, partial}) => `<div class="notice warning"><strong>Review recommended</strong><p>${panel._e(label)} ${partial ? "is partially available." : "could not be loaded."}</p>${loadErrors.some(issue => issue.key === key) ? `<button type="button" class="secondary" data-overview-focus="retry:${panel._e(key)}" data-overview-refresh="${Object.hasOwn(OVERVIEW_DETAILS, key) ? key : ""}" ${loading(key) ? "aria-disabled=true" : ""}>Retry ${panel._e(label)}</button>` : ""}</div>`).join("")}</section>
     ${setupHealthMarkup(panel, setupHealth, `<section class="dashboard-grid" aria-label="Assistant overview">
       ${card(panel,"Assistant",snapshot.title || agent.title,`${runtime?.state === "error" ? "Provider needs attention" : runtime?.state === "ready" ? "Provider runtime loaded" : !panel._result ? "Loading provider status…" : "Provider status unavailable"} · ${checks.instructions?.value || "Instructions unavailable"}`,"assistant","basics","Configure","mdi:robot-outline")}
@@ -165,7 +187,7 @@ export function renderOverview(panel, agent) {
         ? `${snapshot.effective_function_count.toLocaleString()} configured functions`
         : overviewCount(snapshot.function_count) && !failed("setup_health") ? `${snapshot.function_count.toLocaleString()} individually enabled`
           : loading("setup_health") ? "Loading…" : "Function count unavailable"} · ${overviewCount(snapshot.function_group_count) ? `${snapshot.function_group_count.toLocaleString()} group${snapshot.function_group_count === 1 ? "" : "s"}` : "Group count unavailable"}`,`${checks.home_assistant_exposure?.value || "Assist exposure unavailable"}${repairTools ? ` · ${checks.function_tools.value}` : ""}`,"capabilities","home-assistant","Manage","mdi:tools")}
-      ${card(panel,"Memory & Knowledge",`Long-term memory ${memoryStatus} · Knowledge ${knowledgeStatus}`,`${countText("memory", snapshot.memory_count, snapshot.memory_count === 1 ? "memory" : "memories", "Memory")} · ${countText("knowledge", snapshot.knowledge_total_source_count ?? snapshot.knowledge_source_count, "Knowledge sources", "Knowledge")}`,"data-memory","memories","Manage","mdi:brain")}
+      ${card(panel,"Memory & Knowledge",`Long-term memory ${memoryStatus} · Knowledge ${knowledgeStatus}`,`${countText("memory", snapshot.memory_count, snapshot.memory_count === 1 ? "memory" : "memories", "Memory")} · ${countText("knowledge", knowledgeCount, knowledgeCount === 1 ? "Knowledge source" : "Knowledge sources", "Knowledge")}`,"data-memory","memories","Manage","mdi:brain")}
       ${card(panel,"Conversation history",archiveEnabled == null ? "Archive status unavailable" : archiveEnabled ? "Archive enabled" : "Archive disabled",Number.isInteger(retentionDays) ? `Retention: ${retentionDays} days` : "Retention unavailable","data-memory","conversations","View","mdi:message-text-clock-outline",archiveTone)}
       ${card(panel,"Guest Mode",guestStatus,guest.currently_active ? "Restrictions are in effect." : "","capabilities","guest-mode","Configure","mdi:account-lock-outline",guestTone)}
       ${card(panel,"Usage",usageStatus,usageDetail,"usage-maintenance","usage","View","mdi:chart-line",usage.storage_warning || usage.totals_available === false ? "warning" : "neutral",usage.storage_warning || (usage.totals_available === false ? "Stored totals could be incomplete." : ""))}

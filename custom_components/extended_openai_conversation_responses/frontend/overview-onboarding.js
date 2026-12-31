@@ -218,40 +218,21 @@ const STEP_ICONS = {
   unknown: "mdi:help-circle-outline",
 };
 
-function ensureStyles(panel) {
-  const root = panel.shadowRoot;
-  if (!root || root.querySelector("style[data-eoc-getting-started]")) return;
-  const style = document.createElement("style");
-  style.dataset.eocGettingStarted = "";
-  style.textContent = `
-    .getting-started{margin:0 0 18px;padding:20px;border:1px solid color-mix(in srgb,var(--primary-color) 38%,var(--divider-color));border-left:4px solid var(--primary-color);border-radius:14px;background:color-mix(in srgb,var(--primary-color) 4%,var(--card-background-color))}
-    .getting-started-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}.getting-started-heading h2{margin:0;font-size:21px}.getting-started-heading p{margin:5px 0 0;color:var(--eoc-muted-text);line-height:1.45}
-    .getting-started-progress{display:grid;gap:2px;flex:0 0 auto;min-width:150px;padding:10px 13px;border:1px solid var(--divider-color);border-radius:10px;background:var(--card-background-color)}.getting-started-progress strong{font-size:15px}.getting-started-progress span{font-size:12px;color:var(--eoc-muted-text)}
-    .getting-started-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:15px}.getting-started-step{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:11px;align-items:start;padding:13px;border:1px solid var(--divider-color);border-radius:10px;background:var(--card-background-color)}
-    .getting-started-icon{margin-top:2px;--mdc-icon-size:21px;color:var(--eoc-muted-text)}.getting-started-step-ready .getting-started-icon{color:var(--success-color,#0f9d58)}.getting-started-step-warning .getting-started-icon{color:var(--warning-color,#b26a00)}.getting-started-step-unknown .getting-started-icon{color:var(--eoc-muted-text)}
-    .getting-started-copy{display:grid;gap:3px;min-width:0}.getting-started-copy>span{font-size:12px;color:var(--eoc-muted-text)}.getting-started-copy>strong{font-size:15px;line-height:1.35}.getting-started-copy p{margin:0;color:var(--eoc-muted-text);font-size:12px;line-height:1.4}.getting-started-action{align-self:center;min-height:34px;padding:5px 10px;white-space:nowrap}
-    .getting-started-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:14px}.getting-started-footer p{margin:0;color:var(--eoc-muted-text);font-size:12px;line-height:1.45}.getting-started-dismiss{flex:0 0 auto}
-    @media (max-width:800px){.getting-started-heading{display:grid}.getting-started-progress{min-width:0}.getting-started-grid{grid-template-columns:1fr}.getting-started-step{grid-template-columns:auto minmax(0,1fr)}.getting-started-action{grid-column:2;justify-self:start}}
-    @media (max-width:600px){.getting-started-footer{align-items:stretch;flex-direction:column}.getting-started-dismiss{width:100%}}
-  `;
-  root.append(style);
-}
-
 function renderGettingStarted(panel, model) {
   const steps = model.steps.map((step) => {
     const state = STEP_ICONS[step.state] ? step.state : "pending";
     const action = !step.reviewed
-      ? `<button type="button" class="secondary getting-started-action" data-overview-focus="onboarding:${panel._e(step.id)}" data-onboarding-step="${panel._e(step.id)}" data-page="${panel._e(step.action.page)}" data-subsection="${panel._e(step.action.subsection)}" data-target="${panel._e(step.action.target || "")}">${panel._e(step.actionLabel)}</button>`
+      ? `<button type="button" class="secondary setup-action" data-overview-focus="onboarding:${panel._e(step.id)}" data-onboarding-step="${panel._e(step.id)}" data-page="${panel._e(step.action.page)}" data-subsection="${panel._e(step.action.subsection)}" data-target="${panel._e(step.action.target || "")}">${panel._e(step.actionLabel)}</button>`
       : "";
-    return `<article class="getting-started-step getting-started-step-${state}"><ha-icon class="getting-started-icon" icon="${STEP_ICONS[state]}" aria-hidden="true"></ha-icon><div class="getting-started-copy"><span>${panel._e(step.title)}</span><strong>${panel._e(step.value)}</strong><p>${panel._e(step.detail)}</p></div>${action}</article>`;
+    return `<article class="setup-check setup-check-${state}"><ha-icon class="setup-icon" icon="${STEP_ICONS[state]}" aria-hidden="true"></ha-icon><div class="setup-copy"><span>${panel._e(step.title)}</span><strong>${panel._e(step.value)}</strong><p>${panel._e(step.detail)}</p></div>${action}</article>`;
   }).join("");
   return `
     <section id="eoc-getting-started" class="getting-started" aria-label="Getting started">
-      <div class="getting-started-heading">
+      <div class="setup-heading">
         <div><span class="section-kicker"><ha-icon icon="mdi:map-marker-path"></ha-icon> First-time setup</span><h2>Getting started</h2><p>Review the core setup for this assistant. Optional capabilities such as Memory, Knowledge, Web Search and Function Tools are not required here.</p></div>
-        <div class="getting-started-progress" role="status"><strong>${model.reviewed_count} of ${model.total_count} setup steps reviewed</strong><span>${model.remaining_count} ${model.remaining_count === 1 ? "step" : "steps"} remaining</span></div>
+        <div class="setup-summary" role="status"><strong>${model.reviewed_count} of ${model.total_count} setup steps reviewed</strong><span>${model.remaining_count} ${model.remaining_count === 1 ? "step" : "steps"} remaining</span></div>
       </div>
-      <div class="getting-started-grid">${steps}</div>
+      <div class="setup-grid">${steps}</div>
       <div class="getting-started-footer"><p>Configuration & health below remains the ongoing source of truth even after this one-time checklist is dismissed or completed.</p><button type="button" class="secondary getting-started-dismiss" id="eoc-dismiss-getting-started" data-overview-focus="onboarding:dismiss">Dismiss</button></div>
     </section>`;
 }
@@ -279,7 +260,6 @@ export function bindGettingStarted(panel) {
   }
   const intro = root.querySelector(".page-intro");
   if (!intro) return;
-  ensureStyles(panel);
   const host = document.createElement("div");
   const markup = renderGettingStarted(panel, model).trim();
   if (previous?.__eocMarkup === markup) return;

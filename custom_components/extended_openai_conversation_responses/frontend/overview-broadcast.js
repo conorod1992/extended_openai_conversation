@@ -505,7 +505,7 @@ function applyBroadcastSnapshot(panel, snapshot, {authoritative = true} = {}) {
   panel._eocBroadcastSnapshot = snapshot;
   panel._eocBroadcastSnapshotVisit = panel._loadToken;
   panel._eocBroadcastSnapshotIsCurrent = captureAuthentication(panel);
-  const shortcut = panel.shadowRoot.querySelector(".broadcast-shortcut");
+  const shortcut = panel.shadowRoot.querySelector(".broadcast-shortcut span");
   if (shortcut) shortcut.textContent = snapshot.enabled === true ? "Send a broadcast"
     : snapshot.enabled === false && snapshot.can_manage === true ? "Set up Broadcast" : "Broadcast";
   if (previous && host.querySelector?.(".broadcast-history")) {
