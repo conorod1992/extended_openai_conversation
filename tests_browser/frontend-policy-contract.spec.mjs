@@ -209,6 +209,7 @@ test("response verbosity fields keep an older default and show unavailable prefe
   await page.setViewportSize({width: 390, height: 844});
   await page.goto(fixtureUrl("assistant/model-responses", "&bundle=1"));
   const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#config-chat_model")).toBeVisible();
   await panel.evaluate(host => {
     host._configData.options.response_verbosity = [
       {value: "default", label: "Provider default"},

@@ -4,7 +4,8 @@ import {expectHarnessClean,fixtureUrl,trackPageErrors} from "./browser-helpers.m
 async function openVoice(page,bundled) {
   await page.goto(fixtureUrl("assistant/voice",bundled ? "&bundle=1" : ""));
   const panel=page.locator("extended-openai-management-panel");
-  await expect.poll(() => panel.evaluate(host => Boolean(host._selectedAgent()) && !host._busy)).toBe(true);
+  // The bundle can mount the element before its lazy module defines the class.
+  await expect.poll(() => panel.evaluate(host => Boolean(host._selectedAgent?.()) && !host._busy)).toBe(true);
   return panel;
 }
 

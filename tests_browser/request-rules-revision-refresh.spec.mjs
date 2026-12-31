@@ -94,7 +94,7 @@ test("authoritative refresh drops only missing group filters and restores priori
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("overview"));
   const panel = page.locator("extended-openai-management-panel");
-  await expect.poll(() => panel.evaluate(host => Boolean(host._selectedAgent()))).toBe(true);
+  await expect.poll(() => panel.evaluate(host => Boolean(host._selectedAgent?.()))).toBe(true);
   await panel.evaluate(async host => {
     const original = browserHarness.hass.callWS.bind(browserHarness.hass);
     window.ruleGroupPresent = true;

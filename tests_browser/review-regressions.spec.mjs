@@ -109,11 +109,12 @@ for (const bundled of [false, true]) {
     })).toBe(true);
     await expect(heading).toBeFocused();
     expect(await page.evaluate(() => window.scrollY)).toBe(originalY);
-    await strip.evaluate(node => { node.scrollLeft = 0; });
+    expect(await strip.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
     await page.setViewportSize({width:850, height:900});
     await expect.poll(() => page.evaluate(() => innerWidth)).toBe(850);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await expect(strip).toHaveJSProperty("scrollLeft", 0);
+    expect(await strip.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   });
 
   test(`intermediate subsection strip reveals deep links and history (${bundled})`, async ({page}) => {
