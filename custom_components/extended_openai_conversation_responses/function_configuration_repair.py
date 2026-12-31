@@ -23,7 +23,9 @@ from .agent_config import (
     validate_function_tools,
 )
 from .const import CONF_FUNCTION_GROUPS, CONF_FUNCTION_TOOLS, DEFAULT_FUNCTION_GROUPS
-from .function_tool_policy import NATIVE_FUNCTION_IMPLEMENTATIONS
+from .function_tool_policy import (
+    NATIVE_FUNCTION_IMPLEMENTATIONS as NATIVE_FUNCTION_IMPLEMENTATIONS,
+)
 from .function_yaml import dump_authored_function_configuration
 from .yaml_serialization import (
     cacheable_authored_config,
