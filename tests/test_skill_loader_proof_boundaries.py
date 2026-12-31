@@ -21,7 +21,7 @@ def test_loader_declines_pattern_when_search_work_cannot_be_proven(pattern):
 
 def test_loader_declines_pattern_when_work_budget_expires_between_keys(monkeypatch):
     times = iter((0.0, 0.001, 0.002, 0.02))
-    monkeypatch.setattr(skills, "monotonic", lambda: next(times))
+    monkeypatch.setattr(skills, "thread_time", lambda: next(times))
     assert skills._patterned_loader_keys({"name", "file"}, {"^[a-z]+$": {}}) is None
 
 
