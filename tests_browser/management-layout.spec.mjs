@@ -6,6 +6,83 @@ const headingStyle = heading => heading.evaluate(node => {
   return {fontSize, fontWeight, lineHeight};
 });
 
+for (const width of [320, 390, 820, 1440]) {
+  test(`Management actions and status cards fit at ${width}px`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({width, height:880});
+    const panel = page.locator("extended-openai-management-panel");
+    const open = route => page.goto(fixtureUrl(route, "&bundle=1"));
+    const rowSizes = locator => locator.evaluateAll(nodes => {
+      const rows = new Map();
+      for (const node of nodes) {
+        const top = Math.round(node.getBoundingClientRect().top);
+        rows.set(top, (rows.get(top) || 0) + 1);
+      }
+      return [...rows.values()];
+    });
+    const fits = async () => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    };
+
+    await open("capabilities/request-rules");
+    await expect(panel.locator("#rule-add")).toBeVisible();
+    expect(await panel.locator(".rule-show-filter bdi").evaluate(label => {
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return range.getClientRects().length;
+    })).toBe(1);
+    if (width > 800) {
+      const nav = panel.locator(".subsection-nav");
+      await expect(nav.getByRole("button", {name:"Guest Mode", exact:true})).toBeInViewport({ratio:1});
+      expect(await nav.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    } else {
+      expect(await rowSizes(panel.locator(".rule-heading-actions > *"))).toEqual([2,2]);
+    }
+    await fits();
+    await panel.locator("#rule-jump-test").click();
+    await expect(panel.locator("#rule-test-title")).toBeFocused();
+
+    await open("capabilities/functions");
+    const help = panel.locator(".function-groups-help");
+    const queue = panel.locator('.tools-surface [data-subsection="scheduled-actions"]');
+    await expect(queue).toBeVisible();
+    const gap = (await queue.boundingBox()).y - await help.evaluate(el => el.getBoundingClientRect().bottom);
+    expect(gap).toBeLessThanOrEqual(16);
+    await help.locator("summary").click();
+    await expect(help.locator("p")).toBeVisible();
+    await fits();
+    await queue.click();
+    const refresh = panel.locator("#refresh-scheduled-actions");
+    await expect(refresh).toBeVisible();
+    const middle = locator => locator.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.y + box.height / 2;
+    });
+    expect(await middle(refresh)).toBeCloseTo(await middle(panel.locator("h1")), 0);
+    await refresh.click();
+    await expect(panel.getByText(/Scheduled tools appear here/)).toBeVisible();
+    await fits();
+
+    await open("usage-maintenance/diagnostics");
+    const metrics = panel.locator(".diagnostic-metrics > .metric");
+    await expect(metrics).toHaveCount(5);
+    expect(await rowSizes(metrics)).toEqual(width <= 800 ? [1,2,2] : [5]);
+    await expect(panel.locator("#test-agent")).toBeInViewport();
+    await fits();
+
+    await open("usage-maintenance/usage");
+    for (const destination of ["retention", "usage"]) {
+      const link = panel.locator(`.page-intro [data-subsection="${destination}"]`);
+      await expect(link).toBeVisible();
+      expect(await link.evaluate(el => parseFloat(getComputedStyle(el).marginTop))).toBe(0);
+      await fits();
+      await link.click();
+      await expect(panel.locator("h1")).toHaveText(destination === "usage" ? "Usage" : "Usage data retention");
+    }
+    await expectHarnessClean(page, errors);
+  });
+}
+
 for (const width of [390, 1600]) {
   test(`management headings, refresh controls, and Assistant actions line up at ${width}px`, async ({page}) => {
     await page.setViewportSize({width, height:900});
