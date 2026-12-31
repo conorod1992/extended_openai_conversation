@@ -451,7 +451,7 @@ async def test_nonobject_knowledge_arguments_follow_error_recovery(
     else:
         assert len(wire.requests) == 1
         assert result.response.error_code is not None
-        assert "Function input must be an object" in result.response.as_dict()["speech"]["plain"]["speech"]
+        assert "Please clarify your request." in result.response.as_dict()["speech"]["plain"]["speech"]
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
@@ -500,7 +500,7 @@ async def test_invalid_provider_json_arguments_follow_error_recovery(
         assert len(wire.requests) == 1
         assert result.response.error_code is not None
         speech = result.response.as_dict()["speech"]["plain"]["speech"]
-        assert "unparseable tool-call arguments" in speech
+        assert "couldn't understand the details" in speech
         return
 
     assert _speech(result) == "Recovered"
@@ -580,7 +580,7 @@ async def test_whitespace_search_query_is_rejected_before_spending_execution_slo
         assert len(wire.requests) == 1
         assert result.response.error_code is not None
         speech = result.response.as_dict()["speech"]["plain"]["speech"]
-        assert "query must not be blank" in speech
+        assert speech == "What would you like me to search for?"
         return
 
     assert _speech(result) == "Recovered"

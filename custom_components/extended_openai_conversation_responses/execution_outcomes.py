@@ -460,13 +460,15 @@ async def execute_backend(
                         execution_refused()
                 else:
                     execution_refused()
-            from .public_errors import sanitize_backend_error
+            from .public_errors import SanitizedBackendError, sanitize_backend_error
 
             public_error = sanitize_backend_error(error)
             if public_error is not error:
                 from .operational_errors import log_handled_failure
 
                 diagnostic = "Function backend failed"
+                impact = "A Function Tool failed."
+                advice = "Check the tool configuration and permissions."
                 if attempt is not None:
                     spec = attempt.tool.get("spec", {})
                     backend = str(config.get("type") or "unknown")
@@ -489,10 +491,13 @@ async def execute_backend(
                         f"backend={backend} operation={operation} outcome={attempt.outcome}"
                     )
                     if attempt.outcome in {"uncertain", "partial", "completed"}:
-                        diagnostic += ". An action may already have taken effect. Check the actual result before retrying."
-                    if guidance := _BACKEND_GUIDANCE.get(backend):
-                        diagnostic += f" {guidance}"
-                log_handled_failure(logging.getLogger(__name__), diagnostic, error)
+                        impact += " An action may already have taken effect. Check the actual result before retrying."
+                    advice = _BACKEND_GUIDANCE.get(backend, advice)
+                logger = logging.getLogger(__name__)
+                logger.warning("%s %s", impact, advice)
+                if isinstance(public_error, SanitizedBackendError):
+                    public_error.reported = True
+                log_handled_failure(logger, diagnostic, error, level=logging.DEBUG)
                 raise public_error from None
             raise
         if not owns_receipts:

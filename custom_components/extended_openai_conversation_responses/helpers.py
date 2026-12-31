@@ -58,6 +58,7 @@ from .model_catalog import compatibility_capabilities, model_metadata
 from .provider_errors import (
     ProviderStreamError,
     classify_config_provider_error,
+    log_provider_failure,
     provider_transport_error,
     raise_for_provider_error,
 )
@@ -723,12 +724,16 @@ async def get_authenticated_client(
             or classify_config_provider_error(err) == "invalid_auth"
         ):
             raise
+        probe_failure: BaseException = err
     except (TimeoutError, ConnectionError, httpx.RequestError) as err:
         if not allow_transient_probe_failure:
             raise provider_transport_error(err) from err
-    except APIConnectionError:
+        probe_failure = provider_transport_error(err)
+        probe_failure.__cause__ = err
+    except APIConnectionError as err:
         if not allow_transient_probe_failure:
             raise
+        probe_failure = err
     except APIStatusError as err:
         if not allow_transient_probe_failure or err.status_code not in (
             429,
@@ -738,8 +743,16 @@ async def get_authenticated_client(
             504,
         ):
             raise
+        probe_failure = err
     else:
         # Returning a client alone is not evidence that authentication passed.
         if on_probe_success is not None:
             on_probe_success()
+        return client
+    log_provider_failure(
+        _LOGGER,
+        "Setup continued without verifying the provider model list",
+        probe_failure,
+        degraded=True,
+    )
     return client

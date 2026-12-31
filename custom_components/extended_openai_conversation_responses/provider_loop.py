@@ -48,13 +48,22 @@ class ProviderDeadline:
     """Charge elapsed time across rounds. Cancel only waits for model output."""
 
     def __init__(self, options: Mapping[str, Any], purpose: str) -> None:
-        self._end = asyncio.get_running_loop().time() + reply_timeout(options, purpose)
+        self._start = asyncio.get_running_loop().time()
+        self._end = self._start + reply_timeout(options, purpose)
+        self._satellite = purpose != "ai_task" and bool(get_request_satellite())
+
+    def _expired(self) -> ProviderDeadlineExceeded:
+        return ProviderDeadlineExceeded(
+            "The model reply timed out.",
+            satellite=self._satellite,
+            elapsed=asyncio.get_running_loop().time() - self._start,
+        )
 
     def remaining(self) -> float:
         """Check synchronously too, including after non-yielding SDK callbacks."""
         seconds = self._end - asyncio.get_running_loop().time()
         if seconds <= 0:
-            raise ProviderDeadlineExceeded("The model reply timed out.")
+            raise self._expired()
         return seconds
 
     def http_timeout(self) -> httpx.Timeout:
@@ -74,7 +83,7 @@ class ProviderDeadline:
         except TimeoutError as err:
             if not timer.expired():
                 raise
-            raise ProviderDeadlineExceeded("The model reply timed out.") from err
+            raise self._expired() from err
 
 
 def assert_provider_loop_completed(chat_log: object, request_limit: int) -> None:

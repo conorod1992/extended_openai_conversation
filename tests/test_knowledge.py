@@ -443,7 +443,7 @@ async def test_malformed_stored_record_preserves_sibling_reads_and_blocks_lossy_
     original_payload = {"sources": [valid_a, corrupt_b, valid_c]}
     storage = FakeStorage(original_payload)
     logger_name = "custom_components.extended_openai_conversation_responses.knowledge"
-    warning = "Ignoring malformed Knowledge Library record"
+    warning = "Ignoring 1 malformed Knowledge Library record. Check Settings → Repairs."
     caplog.set_level("WARNING", logger=logger_name)
 
     library = await _library(storage)

@@ -267,6 +267,7 @@ def _load_index(
     if ambiguous:
         _LOGGER.warning("Quarantining ambiguous Knowledge Library source IDs")
     sources: dict[str, KnowledgeSource] = {}
+    malformed = 0
     for raw in raw_sources:
         if len(sources) >= MAX_SOURCES_PER_AGENT:
             _LOGGER.warning(
@@ -276,7 +277,7 @@ def _load_index(
         try:
             source = _source_from_stored(raw)
         except KeyError, TypeError, ValueError:
-            _LOGGER.warning("Ignoring malformed Knowledge Library record")
+            malformed += 1
             continue
         if source.source_id in ambiguous:
             continue
@@ -284,6 +285,12 @@ def _load_index(
             _LOGGER.warning("Ignoring duplicate Knowledge Library source ID")
             continue
         sources[source.source_id] = source
+    if malformed:
+        _LOGGER.warning(
+            "Ignoring %d malformed Knowledge Library %s. Check Settings → Repairs.",
+            malformed,
+            "record" if malformed == 1 else "records",
+        )
     return sources, _build_index(tuple(sources.values()))
 
 
@@ -414,8 +421,7 @@ class KnowledgeLibrary:
                 self._repair_required = len(sources) != len(raw_sources)
                 if self._repair_required:
                     _LOGGER.warning(
-                        "Knowledge Library store=%s needs repair; %d of %d records remain readable. Writes and backup export are blocked; the original data was kept",
-                        getattr(self._storage, "key", "unknown"),
+                        "Knowledge Library needs repair. %d of %d records remain readable. Writes and backup export are blocked. The original data was kept",
                         len(sources),
                         len(raw_sources),
                     )

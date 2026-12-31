@@ -279,7 +279,7 @@ from .native_read_scope import (
     withhold_hidden_history,
 )
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
-from .operational_errors import log_handled_failure
+from .operational_errors import log_handled_failure, log_recovery
 from .persistence_hardening import StorageRepairRequired
 from .prompt import (
     admitted_prompt_tools,
@@ -618,10 +618,11 @@ class ExtendedOpenAIAgentEntity(
             # An unavailable manager denies requests and lets reconciliation retry.
             # None would represent an unrestricted assistant.
             guest_mode = manager
-            log_handled_failure(
+            log_recovery(
                 _LOGGER,
-                "Guest Mode could not be initialized; requests remain blocked",
+                "Guest Mode could not be initialized. Requests remain blocked",
                 err,
+                advice="Check Guest Mode storage and review Repairs.",
             )
         require_current_registration(self)
         self._guest_mode = guest_mode
@@ -630,9 +631,12 @@ class ExtendedOpenAIAgentEntity(
         self._usage.run_retention_days = retention["run_retention_days"]
         try:
             await self._usage.async_prune_details()
-        except Exception:
-            _LOGGER.exception(
-                "Usage retention maintenance failed; initialization continues"
+        except Exception as err:
+            log_recovery(
+                _LOGGER,
+                "Usage retention maintenance failed. Setup will continue",
+                err,
+                advice="Review the retention settings and check Home Assistant storage.",
             )
         require_current_registration(self)
         self._continuity = async_get_continuity(

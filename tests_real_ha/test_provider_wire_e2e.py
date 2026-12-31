@@ -1029,7 +1029,7 @@ async def test_second_provider_request_failure_does_not_repeat_side_effect(
 
     assert result.response.error_code is not None
     assert (
-        "problem talking to OpenAI"
+        "The AI service couldn't complete this request."
         in result.response.as_dict()["speech"]["plain"]["speech"]
     )
     speech = result.response.as_dict()["speech"]["plain"]["speech"]
@@ -1276,3 +1276,30 @@ async def test_native_chat_log_eviction_keeps_fitting_recent_turns(hass, kind, s
     from tests.test_context_followup_chat import test_prepared_eviction_preserves_newer_turns
 
     await test_prepared_eviction_preserves_newer_turns(hass, kind, strategy)
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_provider_burst_preserves_turns_and_resets_after_success(
+    hass, monkeypatch, caplog, status
+):
+    """Suppress matching warnings until recovery, while answering every turn."""
+    agent = await _agent(hass, API_MODE_RESPONSES)
+    failure = (status, {"error": {"message": "PRIVATE_PROVIDER_DETAIL"}})
+    wire = _install_wire(
+        monkeypatch, agent, [failure] * 6 + [_responses_sse_text("Recovered."), failure]
+    )
+    caplog.set_level(
+        "INFO", logger="custom_components.extended_openai_conversation_responses"
+    )
+    caplog.clear()
+    for _ in range(6):
+        result = await _say(hass, agent)
+        assert result.response.error_code
+        assert "AI service" in result.response.speech["plain"]["speech"]
+    warning = "OpenAI conversation request failed."
+    assert sum(warning in msg for msg in caplog.messages) == 1
+    assert (await _say(hass, agent)).response.error_code is None
+    assert any("after 5 additional failures" in msg for msg in caplog.messages)
+    assert (await _say(hass, agent)).response.error_code
+    assert sum(warning in msg for msg in caplog.messages) == 2
+    assert len(wire.requests) == 8

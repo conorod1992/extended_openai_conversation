@@ -212,7 +212,7 @@ def test_openai_conversation_error_uses_provider_failure_path(monkeypatch) -> No
     monkeypatch.setattr(hardening, "request_reauthentication", reauth)
     monkeypatch.setattr(hardening, "record_current_provider_failure", record)
     monkeypatch.setattr(hardening, "log_provider_failure", log)
-    monkeypatch.setattr(hardening, "provider_user_message", lambda _err: "try again")
+    monkeypatch.setattr(hardening, "provider_assist_message", lambda _err: "try again")
 
     result = hardening._conversation_error_result(
         entity, user_input, SimpleNamespace(), error
@@ -237,7 +237,7 @@ def test_conversation_error_helper_preserves_phase_logger_and_reset_id(
     monkeypatch.setattr(hardening, "request_reauthentication", Mock())
     monkeypatch.setattr(hardening, "record_current_provider_failure", Mock())
     monkeypatch.setattr(hardening, "log_provider_failure", log)
-    monkeypatch.setattr(hardening, "provider_user_message", lambda _err: "try again")
+    monkeypatch.setattr(hardening, "provider_assist_message", lambda _err: "try again")
 
     result = hardening._conversation_error_result(
         entity,
@@ -252,8 +252,8 @@ def test_conversation_error_helper_preserves_phase_logger_and_reset_id(
     assert result.conversation_id is None
     log.assert_called_once()
     assert log.call_args.args[0] is logger
-    assert log.call_args.args[1].startswith("OpenAI conversation request failed entry=")
-    assert "configured_api_mode=auto" in log.call_args.args[1]
+    assert log.call_args.args[1] == "OpenAI conversation request failed"
+    assert log.call_args.kwargs["owner"] is entity
     assert log.call_args.args[2] is error
     assert entity.finished == [("error", "OpenAIError")]
 
@@ -330,7 +330,7 @@ def test_httpx_request_error_uses_provider_transport_path_without_usage_manager(
     monkeypatch.setattr(hardening, "record_current_provider_failure", record)
     monkeypatch.setattr(hardening, "log_provider_failure", log)
     monkeypatch.setattr(
-        hardening, "provider_user_message", lambda _err: "temporarily unavailable"
+        hardening, "provider_assist_message", lambda _err: "temporarily unavailable"
     )
 
     result = hardening._conversation_error_result(
@@ -349,7 +349,7 @@ def test_httpx_request_error_uses_provider_transport_path_without_usage_manager(
     record.assert_called_once_with(converted)
     log.assert_called_once()
     assert log.call_args.args[0] is hardening._LOGGER
-    assert log.call_args.args[1].startswith("provider stream failed entry=")
+    assert log.call_args.args[1] == "provider stream failed"
     assert log.call_args.args[2] is converted
 
 

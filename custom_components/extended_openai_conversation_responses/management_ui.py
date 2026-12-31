@@ -242,7 +242,7 @@ from .mutation_outcomes import (
     mutation_failure,
 )
 from .operation_settlement import async_settle_owned_operation
-from .operational_errors import log_handled_failure
+from .operational_errors import log_handled_failure, log_recovery
 from .persistence_hardening import StorageRepairRequired
 from .read_only import read_only_enabled, require_read_only_preserved
 from .regex_execution import async_process_speech_text
@@ -4104,11 +4104,29 @@ async def async_overview_command(request: _ManagementRequest) -> dict[str, Any]:
             )
         return overview_projection(result, is_admin=request.is_admin)
     except (HomeAssistantError, RuntimeError, ValueError, OSError) as err:
-        if request.is_admin:
+        # Only translate reads here. Mutation acknowledgement has its own contract.
+        if isinstance(err, OSError) and kind in {"knowledge", "memory", "guest_mode"}:
+            label = {
+                "knowledge": "Knowledge Library",
+                "memory": "Memory",
+                "guest_mode": "Guest Mode",
+            }[kind]
+            log_recovery(
+                _LOGGER,
+                f"Home Assistant could not read {label} status for Overview",
+                err,
+                advice="Check Home Assistant storage and refresh Overview.",
+            )
+            if request.is_admin:
+                raise HomeAssistantError(
+                    f"{label} status is unavailable. Check Home Assistant storage, then refresh Overview."
+                ) from None
+        elif request.is_admin:
             raise
-        log_handled_failure(
-            _LOGGER, f"Overview status unavailable ({kind or action})", err
-        )
+        else:
+            log_handled_failure(
+                _LOGGER, f"Overview status unavailable ({kind or action})", err
+            )
     raise HomeAssistantError(
         "Overview status is unavailable. Try again later."
     ) from None

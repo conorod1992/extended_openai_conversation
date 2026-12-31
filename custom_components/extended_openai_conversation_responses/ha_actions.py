@@ -46,7 +46,7 @@ from .ha_service_compat import (
     same_power_delegates,
 )
 from .indirect_targets import validate_indirect_targets
-from .operational_errors import log_handled_failure
+from .operational_errors import log_recovery
 from .schema_errors import SCHEMA_ERRORS as _SERVICE_SCHEMA_ERRORS
 
 if TYPE_CHECKING:
@@ -323,10 +323,15 @@ async def async_dispatch_ha_service(
         if receipt is not None and should_report_uncertain_effects():
             # The dispatcher already crossed the effect boundary. Even a
             # schema error from an adapter or delegated handler is ambiguous.
-            log_handled_failure(
-                _LOGGER, "Home Assistant action acknowledgement failed", err
+            failure = EffectOutcomeUnknown(lookup_failed=receipt.lookup)
+            log_recovery(
+                _LOGGER,
+                f"Home Assistant did not confirm the action. {str(failure).rstrip('.')}",
+                err,
+                advice="Check the target device and integration.",
             )
-            raise EffectOutcomeUnknown(lookup_failed=receipt.lookup) from None
+            failure.reported = True
+            raise failure from None
         if isinstance(err, _SERVICE_SCHEMA_ERRORS):
             raise HomeAssistantError(str(err)) from err
         raise

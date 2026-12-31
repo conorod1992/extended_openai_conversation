@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from pathlib import Path
 from typing import Any
@@ -272,3 +273,58 @@ async def test_each_admin_action_denies_non_admin_before_any_mutation(
     after = await backup.async_collect_backup_snapshot(hass, entry, subentry)
     after.pop("created_at", None)
     assert after == snapshot
+
+
+@pytest.mark.parametrize("number", [errno.EACCES, errno.EIO])
+@pytest.mark.parametrize("kind", ["knowledge", "memory", "guest_mode"])
+async def test_overview_read_fault_is_handled_and_retryable(
+    hass, hass_ws_client, monkeypatch, caplog, number, kind
+):
+    """Expected storage failures cannot escape to Core or disclose a path."""
+    entry = _entry("Overview storage")
+    await _setup_entry(hass, entry)
+    admin = await _admin_client(hass, hass_ws_client)
+    restricted = MockUser(id="overview-reader", is_owner=False)
+    restricted.add_to_hass(hass)
+    token = await hass.auth.async_create_refresh_token(restricted, CLIENT_ID)
+    user = await hass_ws_client(hass, hass.auth.async_create_access_token(token))
+
+    async def detail(client, key):
+        return await _management_response(
+            client, entry=entry, section="overview", action="detail", kind=key
+        )
+
+    marker = "PRIVATE_STORAGE_PATH"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            overview,
+            f"async_get_{kind}",
+            AsyncMock(side_effect=OSError(number, marker, "/fake/" + marker)),
+        )
+        for client in (admin, user):
+            caplog.clear()
+            result = await detail(client, kind)
+            assert not result["success"]
+            assert result["error"]["code"] != "unknown_error"
+            message = result["error"]["message"]
+            if client is admin:
+                assert "refresh Overview" in message
+            else:
+                assert message == "Overview status is unavailable. Try again later."
+            assert marker not in message + caplog.text
+            assert not any(
+                r.exc_info for r in caplog.records if "websocket_api" in r.name
+            )
+            warnings = [
+                r
+                for r in caplog.records
+                if r.name
+                == "custom_components.extended_openai_conversation_responses.management_ui"
+                and r.levelno >= 30
+            ]
+            assert len(warnings) == 1
+            assert (
+                "permissions" if number == errno.EACCES else "storage device"
+            ) in warnings[0].getMessage()
+            assert (await detail(client, "usage"))["success"]
+    assert (await detail(admin, kind))["success"]

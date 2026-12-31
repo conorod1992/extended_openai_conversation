@@ -282,7 +282,7 @@ async def test_public_empty_after_tool_is_a_bounded_error(
     result = await invoke()
     assert result.response.error_code is not None
     assert (
-        "completed without assistant output after tool results"
+        "I didn't receive a usable answer from the AI service."
         in result.response.speech["plain"]["speech"]
     )
     assert client.responses.create.await_count == 2

@@ -68,7 +68,7 @@ from .management_setup_health import (
     memory_health_facts,
 )
 from .memory import async_get_memory, get_memory_mode
-from .operational_errors import log_handled_failure
+from .operational_errors import log_handled_failure, log_recovery
 from .read_only import read_only_enabled
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
@@ -580,7 +580,12 @@ async def async_overview_detail(
 
             exposure = _exposed_entity_count(hass)
         except Exception as err:
-            log_handled_failure(_LOGGER, "Overview Assist exposure unavailable", err)
+            log_recovery(
+                _LOGGER,
+                "Overview could not count entities exposed to Assist",
+                err,
+                advice="Check Voice assistants → Expose, then refresh Overview.",
+            )
             exposure = None
         return {
             "kind": kind,

@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import errno
 from functools import wraps
+from itertools import islice
 from json import JSONDecodeError
 import logging
 from pathlib import Path
@@ -19,6 +20,7 @@ import yaml
 
 _LOGGER_NAMESPACE = "custom_components.extended_openai_conversation_responses"
 _STORAGE_REASONS = {
+    errno.EIO: "storage read or write failed. Check the storage device and its connection",
     errno.ENOSPC: "storage is full; free disk space",
     errno.EDQUOT: "storage quota exceeded; free space or increase the quota",
     errno.EACCES: "permission denied; check Home Assistant storage permissions",
@@ -158,14 +160,14 @@ def _stack_locations(error: BaseException) -> str:
     """Keep causal types and code locations, excluding lines, locals and prose."""
     locations = []
     for current in failure_causes(error):
-        frames = traceback.extract_tb(current.__traceback__, limit=16)
+        frames = islice(traceback.walk_tb(current.__traceback__), 16)
         locations.append(
             type(current).__name__
             + ":"
             + (
                 " -> ".join(
-                    f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
-                    for frame in frames
+                    f"{Path(frame.f_code.co_filename).name}:{line}:{frame.f_code.co_name}"
+                    for frame, line in frames
                 )
                 or "<no stack>"
             )
@@ -259,17 +261,37 @@ def log_handled_failure(
     if not logger.isEnabledFor(logging.DEBUG):
         return
     for current in failure_causes(error):
-        frames = traceback.extract_tb(current.__traceback__, limit=16)
+        frames = islice(traceback.walk_tb(current.__traceback__), 16)
         logger.debug(
             "%s; cause_type=%s traceback=%s",
             operation,
             type(current).__name__,
             " -> ".join(
-                f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
-                for frame in frames
+                f"{Path(frame.f_code.co_filename).name}:{line}:{frame.f_code.co_name}"
+                for frame, line in frames
             )
             or "<no stack>",
         )
 
 
 install_source_free_diagnostics()
+
+
+def log_recovery(
+    logger: logging.Logger,
+    impact: str,
+    error: BaseException,
+    *,
+    advice: str,
+    level: int = logging.WARNING,
+) -> None:
+    """Describe a handled failure without exposing paths, payloads or source."""
+    diagnostic = failure_diagnostic(error)
+    if diagnostic.category == "storage" and diagnostic.number in _STORAGE_REASONS:
+        reason = storage_failure_reason(diagnostic.number).replace("; ", ". ")
+        advice = (
+            ". ".join(part[:1].upper() + part[1:] for part in reason.split(". ")) + "."
+        )
+    logger.log(level, "%s. %s", impact, advice)
+    if logger.isEnabledFor(logging.DEBUG):
+        log_handled_failure(logger, impact, error, level=logging.DEBUG)

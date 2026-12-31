@@ -114,7 +114,8 @@ async def test_truncated_streamed_tool_call_never_executes_and_next_request_reco
 
     assert failed.response.error_code is not None
     failed_speech = failed.response.as_dict()["speech"]["plain"]["speech"]
-    assert "stream ended before" in failed_speech
+    assert "reply was interrupted" in failed_speech
+    assert "terminal" not in failed_speech
     assert service_calls == []
     assert len(wire.requests) == 1
     assert wire.requests[0]["path"] == expected_path

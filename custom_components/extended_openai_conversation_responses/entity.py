@@ -221,6 +221,7 @@ from .provider_chat_filter import (
 )
 from .provider_content import ChatReasoningReplay, RoutedReasoning, answer_text
 from .provider_errors import (
+    IncompleteProviderStream,
     ProviderStreamError,
     annotate_provider_request,
     clear_provider_authentication_rejection,
@@ -228,6 +229,7 @@ from .provider_errors import (
     ensure_successful_responses_result,
     malformed_provider_output,
     provider_authentication_snapshot,
+    provider_request_recovered,
     provider_stream_error,
     provider_transport_error,
     raise_for_provider_error,
@@ -2352,6 +2354,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 else:
                     duration_ms = int((time.monotonic() - request_started) * 1000)
                     debug_attempt.finish(missing_answer, measurements=request_usage)
+                    if missing_answer is None:
+                        provider_request_recovered(self, _LOGGER)
                     clear_provider_authentication_rejection(hass, self.entry, rejection)
                     try:
                         if usage_manager is not None:
@@ -3523,8 +3527,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 effective_output_limit, partial_answer=partial
             )
         if not terminal_finish_seen:
-            raise HomeAssistantError(
-                "OpenAI Chat Completions stream ended before a terminal finish reason"
+            raise IncompleteProviderStream(
+                "OpenAI Chat Completions stream ended before a terminal finish reason",
+                empty=event_count == 0,
             )
         if reasoning_route is not None and reasoning_parts is not None:
             reasoning_text = "".join(reasoning_parts)
@@ -3892,8 +3897,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         if not terminal_event_seen:
             if incomplete_item_error is not None:
                 raise incomplete_item_error
-            raise HomeAssistantError(
-                "OpenAI Responses stream ended before a terminal event"
+            raise IncompleteProviderStream(
+                "OpenAI Responses stream ended before a terminal event",
+                empty=event_count == 0,
             )
         _LOGGER.debug(
             "Provider stream ended api_mode=responses events=%d outcome=completed",

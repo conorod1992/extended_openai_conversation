@@ -526,7 +526,7 @@ class ExtendedOpenAITaskEntity(
             if message is None:
                 log_provider_failure(
                     _LOGGER,
-                    f"OpenAI AI Task request failed entity={self.entity_id}. Review the Home Assistant automation trace",
+                    "AI Task provider request failed. Review the Home Assistant automation trace",
                     err,
                 )
                 message = provider_user_message(err)

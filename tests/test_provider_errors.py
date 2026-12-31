@@ -430,16 +430,17 @@ def test_log_provider_failure_serializes_only_safe_metadata() -> None:
 
     log_provider_failure(logger, "request failed", error)
 
-    logger.error.assert_called_once()
-    arguments = logger.error.call_args.args
-    assert arguments[0] == "%s. %s. Technical details: %s"
+    logger.warning.assert_called_once()
+    arguments = logger.warning.call_args.args
     assert arguments[1] == "request failed"
     assert "provider is currently unavailable" in arguments[2]
-    payload = json.loads(arguments[3])
+    assert "routed-model" not in str(arguments)
+    assert "super-secret" not in str(arguments)
+    payload = json.loads(logger.debug.call_args.args[2])
     assert payload["status_code"] == 500
     assert "message" not in payload
     assert "super-secret" not in str(payload)
-    assert payload["classification"] == "provider_unavailable"
+    assert payload["code"] == "provider_unavailable"
     assert payload["effective_request"]["model"] == "routed-model"
     assert payload["effective_request"]["routing_rule"] == "rule-1"
     assert len(payload["effective_request"]["operation"]) == 12

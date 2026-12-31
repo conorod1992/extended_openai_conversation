@@ -39,7 +39,7 @@ from .const import (
 from .helpers import api_provider_from_data
 from .memory import EmbeddingResult, PersistentMemory, memory_enabled
 from .operation_settlement import async_wait_owned_cleanup
-from .operational_errors import failure_diagnostic, log_handled_failure
+from .operational_errors import failure_diagnostic, log_handled_failure, log_recovery
 from .persistence_hardening import StorageRepairRequired
 from .speech import has_custom_speech_replacements
 from .usage import usage_retention_policy
@@ -328,10 +328,11 @@ async def async_ensure_optional_manager(
                 or now >= previous[1] + 300
             ):
                 diagnostics[subsystem] = (diagnostic, now)
-                log_handled_failure(
+                log_recovery(
                     _LOGGER,
-                    f"{failure_message} entry={entity.entry.entry_id} assistant={entity.subentry.subentry_id}",
+                    failure_message,
                     err,
+                    advice="Check the feature settings and Home Assistant storage.",
                 )
             return False
         setattr(entity, attribute, manager)

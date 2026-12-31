@@ -595,8 +595,7 @@ class PersistentMemory:
                 self._repair_required = repair_required
                 if repair_required:
                     _LOGGER.warning(
-                        "Persistent Memory store=%s needs repair; %d records remain readable. Writes and backup export are blocked; the original data was kept",
-                        getattr(self._storage, "key", "unknown"),
+                        "Persistent Memory needs repair. %d records remain readable. Writes and backup export are blocked. The original data was kept",
                         len(memories),
                     )
                 if persist_migrations and not repair_required:
@@ -3384,6 +3383,7 @@ def _prepare_stored_memories(
                 repair_required = True
 
     legacy_embeddings_found = False
+    malformed = 0
     seen_ids: set[str] = set()
     seen_keys: set[tuple[str, str]] = set()
     for raw in raw_memories:
@@ -3403,7 +3403,7 @@ def _prepare_stored_memories(
         except TypeError, ValueError:
             needs_save = True
             repair_required = True
-            _LOGGER.warning("Ignoring malformed persistent memory record")
+            malformed += 1
             continue
         seen_ids.add(memory.memory_id)
         memories[memory.memory_id] = memory
@@ -3414,6 +3414,12 @@ def _prepare_stored_memories(
         if legacy_embeddings_found or needs_save
         else None
     )
+    if malformed:
+        _LOGGER.warning(
+            "Ignoring %d malformed persistent memory %s. Check Settings → Repairs.",
+            malformed,
+            "record" if malformed == 1 else "records",
+        )
     if repair_required:
         # Keep corruption in place, including overflow records and opaque fields.
         payload = None

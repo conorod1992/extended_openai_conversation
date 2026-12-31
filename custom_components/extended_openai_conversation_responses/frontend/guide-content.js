@@ -191,7 +191,7 @@ export const GUIDE_TOPICS = [
     body: [
       paragraph("Choose + Add → Use a Home Assistant tool to preview Assist and registered MCP tools. Select the right satellite and individual tools. Refresh tools after fixing a permission or connection. For your own YAML choose Function Tool."),
       paragraph("Always available sends full schemas. Load when needed reduces the initial request and may add one model exchange. Disabling a group hides its members and keeps their settings."),
-      paragraph("In Assistant → General → Advanced request settings, Correct safe tool-call errors automatically starts off. It lets the model fix eligible mistakes before dispatch. It never repeats an uncertain action."),
+      paragraph("In Assistant → General → Advanced request settings, Correct safe tool-call errors automatically starts off. It can fix missing or invalid details before an action starts. Permission or execution failures can end the turn. An action with an uncertain result is never retried automatically."),
       {type: "docs-link", path: "functions/", text: "Function Tool examples, groups and error correction"},
       {type: "docs-link", path: "functions/recipes/", text: "Try five examples with a preview first"},
     ],

@@ -43,7 +43,7 @@ async def test_reasoning_only_completion_after_tools_does_not_repeat_the_effect(
     result = await invoke()
     assert result.response.error_code is not None
     assert (
-        "completed without assistant output after tool results"
+        "I didn't receive a usable answer from the AI service."
         in result.response.speech["plain"]["speech"]
     )
     assert client.responses.create.await_count == 2
