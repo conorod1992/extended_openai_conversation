@@ -50,8 +50,10 @@ test("Broadcast mounts during stalled Overview detail and reconciles live contro
       }
       if (request.type?.endsWith("/broadcast") && request.action === "snapshot") {
         const {updated, enabled} = host._broadcastFixture;
+        const revision = String([updated, enabled]);
+        if (request.revision === revision) return {unchanged:true, revision, retry_token:"renewed"};
         return {
-          enabled, can_manage:true, builtin_voice_command:!updated,
+          enabled, can_manage:true, builtin_voice_command:!updated, revision, retry_token:"initial",
           catalog:{areas:[], satellites:[{
             id:"assist_satellite.kitchen", name:"Kitchen", state:updated ? "busy" : "idle",
           }]},
@@ -69,6 +71,9 @@ test("Broadcast mounts during stalled Overview detail and reconciles live contro
   await target.check();
   await message.fill("Keep this draft");
   await message.evaluate(input => input.setSelectionRange(2, 6));
+  await expect.poll(() => panel.evaluate(host => host._eocBroadcastSnapshot?.retry_token)).toBe("renewed");
+  await expect(message).toHaveValue("Keep this draft");
+  await expect(target).toBeChecked();
   await panel.evaluate(host => {
     host._broadcastFixture.updated = true;
     host._releaseOverviewMemory();

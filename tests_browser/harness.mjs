@@ -62,6 +62,7 @@ const hass = {
     if (message.type === backupTransferType) return backupTransfer(message);
     if (message.type === requestDebugType) return backend.debugCall(message);
     if (message.type === broadcastType) {
+      if (message.action === "status") return {enabled:broadcast.enabled, can_manage:isAdmin, has_pending:broadcast.history.some(item => item.status === "queued")};
       if (message.action === "snapshot") return {enabled: broadcast.enabled, builtin_voice_command:broadcast.builtin_voice_command, can_manage: isAdmin, retry_token: broadcastReady ? "a".repeat(32) + ":1234" : "fixture-window", catalog: {satellites: broadcastSatellites, areas: []}, history: structuredClone(broadcast.history)};
       if (message.action === "set_enabled") {
         if (!isAdmin || typeof message.enabled !== "boolean") throw new Error("Invalid EOAI Broadcast setting request");

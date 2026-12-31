@@ -1,3 +1,4 @@
+import {updateBroadcastShortcut} from "./overview-destination.js";
 import {formatManagementTimestamp} from "./management-data-state.js";
 import {callMutation, captureConfigurationOwner, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
 import {acknowledgeBroadcast, requireBroadcastAdmission} from "./broadcast-acknowledgement.js";
@@ -471,6 +472,10 @@ function reconcileBroadcastPoll(panel, host, previous, result) {
   }
   showSettingsChange(panel, result);
   showBroadcastReadError(panel, host);
+  // A revalidated poll shares these objects and only renews the retry window.
+  if (previous.catalog === result.catalog && previous.pending === result.pending
+      && previous.history === result.history && previous.terminal_history === result.terminal_history
+      && previous.builtin_voice_command === result.builtin_voice_command) return;
   const catalogChanged = JSON.stringify(previous.catalog) !== JSON.stringify(result.catalog);
   const historyChanged = JSON.stringify([previous.pending, previous.terminal_history ?? previous.history])
     !== JSON.stringify([result.pending, result.terminal_history ?? result.history]);
@@ -502,12 +507,10 @@ function applyBroadcastSnapshot(panel, snapshot, {authoritative = true} = {}) {
   const previous = panel._eocBroadcastSnapshotIsCurrent?.() && panel._eocBroadcastSnapshot;
   if (authoritative) panel._eocBroadcastReadError = null;
   panel._eocBroadcastEpoch = (panel._eocBroadcastEpoch || 0) + 1;
-  panel._eocBroadcastSnapshot = snapshot;
+  panel._eocBroadcastSnapshot = authoritative ? snapshot : {...snapshot, revision:""};
   panel._eocBroadcastSnapshotVisit = panel._loadToken;
   panel._eocBroadcastSnapshotIsCurrent = captureAuthentication(panel);
-  const shortcut = panel.shadowRoot.querySelector(".broadcast-shortcut");
-  if (shortcut) shortcut.textContent = snapshot.enabled === true ? "Send a broadcast"
-    : snapshot.enabled === false && snapshot.can_manage === true ? "Set up Broadcast" : "Broadcast";
+  updateBroadcastShortcut(panel, snapshot);
   if (previous && host.querySelector?.(".broadcast-history")) {
     reconcileBroadcastPoll(panel, host, previous, snapshot);
   } else renderBroadcastCard(panel, host, snapshot);
@@ -569,7 +572,13 @@ async function readBroadcast(panel, read, owns, {fromWatch = false, reconcileSet
 }
 
 function loadBroadcast(panel, owns = () => true, options) {
-  return readBroadcast(panel, () => panel._hass.callWS({type: WS_BROADCAST, action: "snapshot"}), owns, options);
+  const previous = options?.fromWatch && panel._eocBroadcastSnapshotIsCurrent?.() && panel._eocBroadcastSnapshot;
+  const revision = previous?.revision || "";
+  return readBroadcast(panel, async () => {
+    const reply = await panel._hass.callWS({type:WS_BROADCAST, action:"snapshot", revision});
+    return revision && reply?.unchanged === true && reply.revision === revision
+      ? {...previous, retry_token:reply.retry_token} : reply;
+  }, owns, options);
 }
 
 export function bindBroadcast(panel, broadcastPromise, owns = () => true) {

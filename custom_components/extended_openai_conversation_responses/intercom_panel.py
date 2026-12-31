@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Any
 
 import voluptuous as vol
@@ -10,6 +11,7 @@ from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.json import json_bytes
 
 from .const import DOMAIN
 from .ha_schema import websocket_command as ha_websocket_command
@@ -24,8 +26,9 @@ _SETUP_KEY = f"{DOMAIN}.broadcast_api_setup"
     {
         vol.Required("type"): WS_BROADCAST,
         vol.Required("action"): vol.In(
-            ["snapshot", "send", "set_enabled", "set_builtin_voice_command"]
+            ["snapshot", "status", "send", "set_enabled", "set_builtin_voice_command"]
         ),
+        vol.Optional("revision"): str,
         vol.Optional("message"): str,
         vol.Optional("whole_home"): bool,
         vol.Optional("entity_ids"): [str],
@@ -41,61 +44,70 @@ async def websocket_broadcast(
 ) -> None:
     try:
         manager = await async_get_intercom(hass)
-        if msg["action"] == "snapshot":
-            catalog, history, pending, terminal_history = (
-                manager.catalog(),
-                manager.history(),
-                manager.pending(),
-                manager.terminal_history(),
-            )
-            if not connection.user.is_admin:
+        if msg["action"] in {"snapshot", "status"}:
+            admin = connection.user.is_admin
 
-                def can_read(entity_id: str) -> bool:
-                    return connection.user.permissions.check_entity(
-                        entity_id, POLICY_READ
+            def can_read(entity_id: str) -> bool:
+                return connection.user.permissions.check_entity(entity_id, POLICY_READ)
+
+            def visible(
+                items: list[BroadcastMessageSnapshot],
+            ) -> list[BroadcastMessageSnapshot]:
+                return [
+                    {**item, "origin_device_id": None}
+                    for item in items
+                    if item.get("targets")
+                    and all(can_read(entity_id) for entity_id in item["targets"])
+                    and all(
+                        can_read(entity_id) for entity_id in item.get("deliveries", {})
                     )
+                    and (
+                        not (origin := item.get("origin_entity_id")) or can_read(origin)
+                    )
+                ]
 
+            pending = manager.pending()
+            if not admin:
+                pending = visible(pending)
+            if msg["action"] == "status":
+                connection.send_result(
+                    msg["id"],
+                    {
+                        "enabled": manager.enabled,
+                        "can_manage": admin,
+                        "has_pending": bool(pending),
+                    },
+                )
+                return
+
+            catalog = manager.catalog()
+            history = manager.history()
+            terminal_history = manager.terminal_history()
+            if not admin:
                 readable = {
                     item["id"] for item in catalog["satellites"] if can_read(item["id"])
                 }
                 catalog = manager.catalog(entity_ids=readable)
-
-                def visible(
-                    items: list[BroadcastMessageSnapshot],
-                ) -> list[BroadcastMessageSnapshot]:
-                    return [
-                        {**item, "origin_device_id": None}
-                        for item in items
-                        if item.get("targets")
-                        and all(can_read(entity_id) for entity_id in item["targets"])
-                        and all(
-                            can_read(entity_id)
-                            for entity_id in item.get("deliveries", {})
-                        )
-                        and (
-                            not (origin := item.get("origin_entity_id"))
-                            or can_read(origin)
-                        )
-                    ]
-
-                history, pending, terminal_history = (
-                    visible(history),
-                    visible(pending),
-                    visible(terminal_history),
-                )
-            connection.send_result(
-                msg["id"],
-                {
-                    "enabled": manager.enabled,
-                    "builtin_voice_command": manager.builtin_voice_command,
-                    "can_manage": connection.user.is_admin,
-                    "catalog": catalog,
-                    "history": history,
-                    "pending": pending,
-                    "terminal_history": terminal_history,
-                    "retry_token": manager.retry_token(),
-                },
-            )
+                history = visible(history)
+                terminal_history = visible(terminal_history)
+            payload: dict[str, Any] = {
+                "enabled": manager.enabled,
+                "builtin_voice_command": manager.builtin_voice_command,
+                "can_manage": admin,
+                "catalog": catalog,
+                "history": history,
+                "pending": pending,
+                "terminal_history": terminal_history,
+            }
+            # Compare only the live, permission-filtered view. The retry window
+            # advances independently and must reach clients even on a hit.
+            if "revision" in msg:
+                revision = sha256(json_bytes(payload)).hexdigest()
+                if revision == msg["revision"]:
+                    payload = {"unchanged": True}
+                payload["revision"] = revision
+            payload["retry_token"] = manager.retry_token()
+            connection.send_result(msg["id"], payload)
             return
         if msg["action"] in {"set_enabled", "set_builtin_voice_command"}:
             if not connection.user.is_admin:

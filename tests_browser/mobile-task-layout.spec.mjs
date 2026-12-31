@@ -11,11 +11,17 @@ test("mobile Broadcast has an addressable composer that retains the draft throug
   const shortcut = panel.getByRole("link", {name:"Send a broadcast",exact:true});
   await expect(shortcut).toBeInViewport();
   await expect(panel.locator("#broadcast-card")).toBeHidden();
+  const actions = () => page.evaluate(() => window.browserHarness.calls
+    .filter(call => call.type.endsWith("/broadcast")).map(call => call.action));
+  expect(await actions()).toEqual(["status"]);
+  await panel.evaluate(host => host._render());
+  await expect(shortcut).toBeVisible();
   await shortcut.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/overview#broadcast$/);
   const broadcastTitle = panel.getByRole("heading", {name:"Broadcast",level:1});
   await expect(panel.locator("h1")).toHaveCount(1);
+  await expect.poll(actions).toContain("snapshot");
   await expect(broadcastTitle).toBeVisible();
   await expect(broadcastTitle).toBeFocused();
   await expect(panel.locator(".configuration-health")).toBeHidden();
@@ -46,6 +52,13 @@ test("mobile Broadcast has an addressable composer that retains the draft throug
   expect(await page.evaluate(() => browserHarness.calls.filter(call => call.action === "send"))).toEqual([
     expect.objectContaining({message:"Please come to the kitchen.",whole_home:true}),
   ]);
+  // A fresh collapsed visit must also promote without a fragment on resize.
+  await page.goto(fixtureUrl("overview", "&broadcast_ready=1&bundle=1&resize=1"));
+  await expect(shortcut).toBeVisible();
+  expect(await actions()).toEqual(["status"]);
+  await page.setViewportSize({width:1024,height:844});
+  await expect(panel.locator("#broadcast-message")).toBeVisible();
+  expect(await actions()).toEqual(["status","snapshot"]);
   await expectHarnessClean(page, diagnostics);
 });
 

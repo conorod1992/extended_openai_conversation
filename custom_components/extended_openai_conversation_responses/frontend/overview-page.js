@@ -1,4 +1,4 @@
-import {broadcastShortcut, overviewTitle} from "./overview-destination.js";
+import {broadcastShortcut, overviewTitle, updateBroadcastShortcut} from "./overview-destination.js";
 import {showFrontendAssetFailure} from "./frontend-assets-ui.js";
 import {captureAuthentication, ownAuthenticationRead} from "./authentication-presentation.js";
 import {cacheOverviewSnapshot, OVERVIEW_DETAILS, overviewDetailPatch, overviewIssue, settleOverviewDetail} from "./overview-snapshot.js";
@@ -28,7 +28,7 @@ export async function ensureOverviewModule() {
 }
 
 export function startOverviewBroadcastSnapshot(panel) {
-  return ownAuthenticationRead(panel, panel._hass.callWS({type: WS_BROADCAST, action: "snapshot"}));
+  return ownAuthenticationRead(panel, panel._hass.callWS({type: WS_BROADCAST, action: "snapshot", revision: ""}));
 }
 
 function queueRender(panel) {
@@ -132,12 +132,23 @@ export function bindOverviewBroadcast(panel) {
   const card = panel.shadowRoot?.querySelector?.("#broadcast-card");
   if (!card || (panel._selectedAgent?.() && !panel._result)) return;
   const token = panel._loadToken;
-  if (broadcastVisits.has(card) && broadcastVisits.get(card) === token) return;
+  if (broadcastVisits.has(card) && broadcastVisits.get(card) === token) {
+    // Detail renders may replace the intro link while retaining the card.
+    if (panel._eocBroadcastSnapshotIsCurrent?.()) updateBroadcastShortcut(panel, panel._eocBroadcastSnapshot);
+    else card.restoreBroadcastShortcut?.();
+    return;
+  }
   broadcastVisits.set(card, token);
   const settingsRevision = panel._eocBroadcastSettingsRevision;
   const current = () => panel.isConnected !== false && panel._viewKey?.() === "overview" && panel._loadToken === token
     && panel._eocBroadcastSettingsRevision === settingsRevision
     && panel.shadowRoot.querySelector("#broadcast-card") === card;
+  card.restoreBroadcastShortcut = card.openBroadcast = null;
+  if (globalThis.matchMedia?.("(max-width: 800px)").matches && window.location.hash !== "#broadcast"
+      && !panel._eocBroadcastSnapshotIsCurrent?.() && !panel._broadcastAttempt) {
+    implementation.watchBroadcastShortcut(panel, card, current, WS_BROADCAST);
+    return;
+  }
   // Keep the eager snapshot for ordinary visits. An explicit refresh starts
   // its read inside Broadcast, where it can capture any uncertain setting.
   const snapshot = panel._eocOverviewBroadcastRefreshVisit === token

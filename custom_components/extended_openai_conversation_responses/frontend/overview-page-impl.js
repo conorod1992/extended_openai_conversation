@@ -1,5 +1,7 @@
+import {watchLiveStatus, stopLiveStatus} from "./management-live-status.js";
+import {captureAuthentication} from "./authentication-presentation.js";
 import {captureActionFocus, destinationHeading} from "./management-focus.js";
-import {broadcastShortcut, overviewTitle} from "./overview-destination.js";
+import {broadcastShortcut, overviewTitle, updateBroadcastShortcut} from "./overview-destination.js";
 import {OVERVIEW_DETAILS, overviewCount} from "./overview-snapshot.js";
 import {buildSetupHealth} from "./overview-health.js";
 import {assistantSetup} from "./assistant-actions-menu.js";
@@ -205,6 +207,38 @@ export function bindOverview(panel, refreshOverview) {
       restore(landed && !button.dataset.target && destinationHeading(panel.shadowRoot));
     }
   }));
+}
+
+// A collapsed mobile shortcut has no composer or history to reconcile yet.
+// Promote once on navigation, resize or active delivery, then keep the usual
+// full watch so drafts, uncertain sends and settings always reconcile.
+export function watchBroadcastShortcut(panel, card, owns, type) {
+  stopLiveStatus(panel, "broadcast");
+  const authenticated = captureAuthentication(panel);
+  const current = () => owns() && authenticated() && card.openBroadcast === open;
+  const open = () => {
+    if (!current()) return;
+    card.restoreBroadcastShortcut = card.openBroadcast = null;
+    stopLiveStatus(panel, "broadcast");
+    bindOverviewBroadcast(panel, null, () => owns() && authenticated());
+  };
+  card.openBroadcast = open;
+  const refresh = async (active = () => true) => {
+    if (!active() || !current()) return;
+    try {
+      const status = await panel._hass.callWS({type, action:"status"});
+      if (!current() || !active()) return;
+      if (status?.has_pending !== false || typeof status.enabled !== "boolean") return open();
+      card.restoreBroadcastShortcut = () => {
+        if (current()) updateBroadcastShortcut(panel, status);
+      };
+      card.restoreBroadcastShortcut();
+    } catch {
+      if (active()) open();
+    }
+  };
+  watchLiveStatus(panel, "broadcast", {view:"overview", delay:20000, refresh});
+  void refresh();
 }
 
 export function bindOverviewBroadcast(panel, broadcastPromise, current) {

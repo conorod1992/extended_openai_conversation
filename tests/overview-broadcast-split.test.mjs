@@ -45,3 +45,33 @@ panel._viewKey = () => "other";
 bindOverviewBroadcast(panel, Promise.resolve({}), current);
 await new Promise((resolve) => setImmediate(resolve));
 assert.equal(host.innerHTML, "Other page");
+
+// Exercise promotion without browser timers or importing the full composer.
+const shortcutSource = overview.slice(overview.indexOf("export function watchBroadcastShortcut"),
+  overview.indexOf("export function bindOverviewBroadcast")).replace("export function", "function");
+for (const scenario of ["pending", "retired", "opened", "unsupported"]) {
+  let resolveStatus, refresh, authenticated = true, promotions = 0, labels = 0;
+  const card = {};
+  const panel = {_hass:{callWS:request => {
+    assert.equal(request.action, "status");
+    return new Promise(resolve => { resolveStatus = resolve; });
+  }}};
+  const watch = new Function("watchLiveStatus", "stopLiveStatus", "captureAuthentication",
+    "bindOverviewBroadcast", "updateBroadcastShortcut", `${shortcutSource}; return watchBroadcastShortcut;`)(
+    (_, key, options) => { assert.equal(key, "broadcast"); refresh = options.refresh; },
+    () => {}, () => () => authenticated, () => { promotions++; }, () => { labels++; });
+  watch(panel, card, () => true, "broadcast");
+  const open = card.openBroadcast;
+  if (scenario === "retired") authenticated = false;
+  if (scenario === "opened") open();
+  resolveStatus(scenario === "unsupported" ? {} : {enabled:true, has_pending:false});
+  await Promise.resolve();
+  if (scenario === "pending") {
+    const poll = refresh();
+    resolveStatus({enabled:true, has_pending:true});
+    await poll;
+  }
+  open();
+  assert.equal(promotions, scenario === "retired" ? 0 : 1, scenario);
+  assert.equal(labels, scenario === "pending" ? 1 : 0, scenario);
+}
