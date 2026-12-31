@@ -295,15 +295,27 @@ _RECALL_STANDALONE_CLAUSE = (
     r"|can\s+you\s+recall\s+what\s+i\s+mentioned\s+before\s+and\s+tell\s+me\s+about\s+it"
     r"|i\s+would\s+appreciate\s+a\s+reminder,\s+thank\s+you)"
 )
+# Match complete sentences only. A greeting or a reason embedded in a
+# fact (for example "the good morning routine") is part of the topic.
+_RECALL_GREETING = (
+    r"(?:(?:hi|hello|hey)(?:\s+there)?(?:,\s+good\s+(?:morning|afternoon|evening))?"
+    r"|good\s+(?:morning|afternoon|evening)|i\s+hope\s+you\s+(?:slept\s+well|are\s+well))"
+)
+_RECALL_ASIDE = (
+    r"(?:(?:thanks|thank\s+you)(?:,?\s+you(?:['\u2019]re|\s+are)\s+a\s+star)?"
+    r"|i(?:['\u2019]m|\s+am)\s+(?:in\s+a\s+hurry|getting\s+ready\s+to\s+leave)"
+    r"|i\s+need\s+to\s+(?:make\s+a\s+note|write\s+it\s+down))"
+)
 _RECALL_STANDALONE_PREFIX = re.compile(
-    rf"^\s*{_RECALL_STANDALONE_CLAUSE}\s*+{_RECALL_STOP}\s*", re.IGNORECASE
+    rf"^\s*(?:{_RECALL_STANDALONE_CLAUSE}|{_RECALL_GREETING})\s*+{_RECALL_STOP}\s*",
+    re.IGNORECASE,
 )
 _RECALL_STANDALONE_SUFFIX = re.compile(
-    rf"{_RECALL_BOUNDARY}\s+{_RECALL_STANDALONE_CLAUSE}{_RECALL_END}",
+    rf"{_RECALL_BOUNDARY}\s+(?:{_RECALL_STANDALONE_CLAUSE}|{_RECALL_ASIDE}){_RECALL_END}",
     re.IGNORECASE,
 )
 _RECALL_FRAMING_ONLY = re.compile(
-    rf"\s*(?:{_REMINDER_REQUEST}|{_RECALL_COURTESY_CLAUSE}|{_RECALL_STANDALONE_CLAUSE})"
+    rf"\s*(?:{_REMINDER_REQUEST}|{_RECALL_COURTESY_CLAUSE}|{_RECALL_STANDALONE_CLAUSE}|{_RECALL_GREETING}|{_RECALL_ASIDE})"
     rf"{_RECALL_END}",
     re.IGNORECASE,
 )
@@ -2676,11 +2688,11 @@ def memory_tools() -> list[dict[str, Any]]:
                         "ranking": {
                             "type": "string",
                             "enum": ["lexical", "hybrid"],
-                            "description": "For the next page, copy the prior result's ranking and use its next_offset.",
+                            "description": "Omit ranking on the first page. For more results, keep the query and filters, copy the returned ranking and set offset to next_offset.",
                         },
                         "ranking_revision": {
                             "type": "string",
-                            "description": "Copy the previous page's ranking_revision when continuing Hybrid Memory search.",
+                            "description": "Omit on the first page. Copy ranking_revision only when continuing a hybrid page. If it expires, restart at offset 0.",
                         },
                         "category": {"type": "string"},
                         "scope": {"type": "string", "enum": ["personal", "household"]},
@@ -2894,6 +2906,29 @@ def _snapshot_embedding(
     return entry.vector
 
 
+_RECALL_SUBJECT_PREFIX = re.compile(
+    r"^(?:(?:where|what)(?: is| are|'s)|where (?:can i find|do i keep)) "
+    r"(?:(?:the|my|our) )?"
+)
+
+
+def _exact_recall_topic(topic: str, normalized_query: str) -> str:
+    """Require the whole subject, without counting stems or aliases twice."""
+    phrase = _RECALL_SUBJECT_PREFIX.sub("", topic)
+    if phrase == normalized_query:
+        # The existing full-query phrase check already covers this case.
+        return ""
+    words = phrase.split()
+    if len(words) == 1:
+        # A complete equipment label or code is useful even on its own.
+        label = words[0]
+        if len(label) >= 4 and any(char.isdigit() for char in label):
+            return phrase
+    anchors = {_stem(word) for word in words if word not in _STOP_WORDS}
+    anchors.difference_update(_AUTOMATIC_MEMORY_FILLER_TERMS)
+    return phrase if len(anchors) >= 2 else ""
+
+
 def _rank_memory_snapshot(
     corpus: tuple[MemoryRecord, ...],
     query: str,
@@ -2930,6 +2965,13 @@ def _rank_memory_snapshot(
         _token_list(topic)[:MAX_MEMORY_SEARCH_QUERY_TERMS] if topic != query else []
     )
     topic_weights = _bm25_term_weights(topic_terms)
+    # In a tiny corpus even two exact matches can have very little IDF.
+    # Preserve the existing phrase bonus for a complete, bounded subject.
+    # Partial matches still have to pass the normal BM25 and topic gates.
+    normalized_query = _normalize(query)
+    exact_topic = _exact_recall_topic(
+        _normalize(topic) if topic_terms else normalized_query, normalized_query
+    )
     document_data: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {}
     document_frequency = dict.fromkeys(query_tokens | topic_weights.keys(), 0)
     total_length = 0
@@ -2953,7 +2995,6 @@ def _rank_memory_snapshot(
     )
     topic_bm25 = _prepare_bm25_query(topic_weights, document_frequency, document_count)
     fuzzy_pairs_remaining = MAX_MEMORY_FUZZY_TERM_PAIRS
-    normalized_query = _normalize(query)
     prepared_query = _prepare_cosine_query(query_embedding) if hybrid else None
     embeddings = (
         {
@@ -3013,7 +3054,10 @@ def _rank_memory_snapshot(
         if (
             normalized_query
             and query_tokens & token_set
-            and bounded_phrase(normalized_query, normalized_content)
+            and (
+                bounded_phrase(normalized_query, normalized_content)
+                or (exact_topic and bounded_phrase(exact_topic, normalized_content))
+            )
         ):
             phrase_bonus = 0.35
         elif len(query_terms) > 1 and ordered_term_phrase(query_terms, terms):

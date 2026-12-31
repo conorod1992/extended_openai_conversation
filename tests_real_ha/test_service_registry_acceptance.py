@@ -368,6 +368,33 @@ async def test_memory_service_schema_and_manager_failures_surface_through_regist
     user.add_to_hass(hass)
     base = {"config_entry": entry.entry_id, "agent_id": subentry.subentry_id}
 
+    memory = await async_get_memory(hass, entry.entry_id, subentry.subentry_id)
+    ids = set()
+    for location in ("garage", "kitchen", "study"):
+        saved = await memory.async_add(
+            user.id, f"The spare key is in the {location}.", "home", "explicit"
+        )
+        ids.add(saved["memory"]["memory_id"])
+    for limit in (0, 1, 2):
+        result = await _response_service_call(
+            hass,
+            SERVICE_MEMORY_LIST,
+            {
+                **base,
+                "query": "Where is the spare key? Thanks, you're a star!",
+                "limit": limit,
+            },
+            user_id=user.id,
+        )
+        assert len(result["memories"]) == max(1, limit)
+        assert {item["memory_id"] for item in result["memories"]} <= ids
+    for extra in ({}, {"confirm": False}):
+        with pytest.raises(HomeAssistantError, match="Set confirm to true"):
+            await _response_service_call(
+                hass, SERVICE_MEMORY_CLEAR, {**base, **extra}, user_id=user.id
+            )
+        assert {item.memory_id for item in await memory.async_list(user.id)} == ids
+
     with pytest.raises(SCHEMA_ERRORS, match="limit"):
         await _response_service_call(
             hass,

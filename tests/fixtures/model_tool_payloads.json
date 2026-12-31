@@ -106,14 +106,14 @@
               "hybrid",
               null
             ],
-            "description": "For the next page, copy the prior result's ranking and use its next_offset."
+            "description": "Omit ranking on the first page. For more results, keep the query and filters, copy the returned ranking and set offset to next_offset."
           },
           "ranking_revision": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Copy the previous page's ranking_revision when continuing Hybrid Memory search."
+            "description": "Omit on the first page. Copy ranking_revision only when continuing a hybrid page. If it expires, restart at offset 0."
           },
           "category": {
             "type": [
@@ -1049,14 +1049,14 @@
                 "hybrid",
                 null
               ],
-              "description": "For the next page, copy the prior result's ranking and use its next_offset."
+              "description": "Omit ranking on the first page. For more results, keep the query and filters, copy the returned ranking and set offset to next_offset."
             },
             "ranking_revision": {
               "type": [
                 "string",
                 "null"
               ],
-              "description": "Copy the previous page's ranking_revision when continuing Hybrid Memory search."
+              "description": "Omit on the first page. Copy ranking_revision only when continuing a hybrid page. If it expires, restart at offset 0."
             },
             "category": {
               "type": [
