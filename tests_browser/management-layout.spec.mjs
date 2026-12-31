@@ -6,7 +6,7 @@ const headingStyle = heading => heading.evaluate(node => {
   return {fontSize, fontWeight, lineHeight};
 });
 
-for (const width of [320, 390, 820, 1440]) {
+for (const width of [320, 360, 390, 420, 430, 820, 960, 1440]) {
   test(`Management actions and status cards fit at ${width}px`, async ({page}) => {
     const errors = trackPageErrors(page);
     await page.setViewportSize({width, height:880});
@@ -31,12 +31,26 @@ for (const width of [320, 390, 820, 1440]) {
       range.selectNodeContents(label);
       return range.getClientRects().length;
     })).toBe(1);
+    const filter = panel.locator("#rule-group-filter");
+    await filter.selectOption("ungrouped");
+    await expect(filter).toHaveValue("ungrouped");
+    const room = await filter.evaluate(async el => {
+      await document.fonts.ready;
+      const style = getComputedStyle(el);
+      const canvas = document.createElement("canvas").getContext("2d");
+      canvas.font = style.font;
+      const selected = el.selectedOptions[0].textContent;
+      return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        - canvas.measureText(selected).width;
+    });
+    // Leave room for the native select arrow as well as the longest built-in value.
+    expect(room).toBeGreaterThanOrEqual(20);
     if (width > 800) {
       const nav = panel.locator(".subsection-nav");
       await expect(nav.getByRole("button", {name:"Guest Mode", exact:true})).toBeInViewport({ratio:1});
       expect(await nav.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     } else {
-      expect(await rowSizes(panel.locator(".rule-heading-actions > *"))).toEqual([2,2]);
+      expect(await rowSizes(panel.locator(".rule-heading-actions > *"))).toEqual(width <= 420 ? [1,2,1] : [2,2]);
     }
     await fits();
     await panel.locator("#rule-jump-test").click();
@@ -66,7 +80,13 @@ for (const width of [320, 390, 820, 1440]) {
     await open("usage-maintenance/diagnostics");
     const metrics = panel.locator(".diagnostic-metrics > .metric");
     await expect(metrics).toHaveCount(5);
-    expect(await rowSizes(metrics)).toEqual(width <= 800 ? [1,2,2] : [5]);
+    if (width <= 800) {
+      expect(await rowSizes(metrics)).toEqual([1,2,2]);
+    } else {
+      const narrowest = await metrics.evaluateAll(els => Math.min(...els.map(el => el.getBoundingClientRect().width)));
+      expect(narrowest).toBeGreaterThanOrEqual(175);
+      if (width >= 1280) expect(await rowSizes(metrics)).toEqual([5]);
+    }
     await expect(panel.locator("#test-agent")).toBeInViewport();
     await fits();
 

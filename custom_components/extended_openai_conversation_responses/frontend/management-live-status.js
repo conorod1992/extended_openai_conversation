@@ -15,6 +15,7 @@ export function stopLiveStatus(panel, key = null) {
   for (const [name, watch] of entries) {
     if (key && name !== key) continue;
     clearTimeout(watch.timer);
+    watch.visibility?.abort();
     watch.stopped = true;
     entries.delete(name);
   }
@@ -39,14 +40,15 @@ export function resumeLiveStatus(panel) {
   }
 }
 
-export function watchLiveStatus(panel, key, {view, delay, refresh, maxRefreshes = Infinity}) {
+export function watchLiveStatus(panel, key, {view, delay, refresh, boundary, maxRefreshes = Infinity}) {
   let entries = watches.get(panel);
   if (!entries) watches.set(panel, entries = new Map());
   const identity = identityFor(panel, view);
   const existing = entries.get(key);
-  if (existing?.identity === identity && !existing.stopped && existing.authCurrent()) return;
+  if (existing?.identity === identity && existing.options.boundary === boundary
+      && !existing.stopped && existing.authCurrent()) return;
   stopLiveStatus(panel, key);
-  const watch = {identity, userId:panel.hass?.user?.id, options:{view, delay, refresh, maxRefreshes},
+  const watch = {identity, userId:panel.hass?.user?.id, options:{view, delay, refresh, boundary, maxRefreshes},
     stopped:false, timer:null, attempts:0, authCurrent:captureAuthentication(panel)};
   entries.set(key, watch);
   const stop = () => {
@@ -58,24 +60,35 @@ export function watchLiveStatus(panel, key, {view, delay, refresh, maxRefreshes 
     && identityFor(panel, view) === identity;
   const schedule = () => {
     if (!current() || watch.attempts >= maxRefreshes) return stop();
-    const milliseconds = typeof delay === "function" ? delay() : delay;
+    // A boundary watch follows the accepted snapshot, even when its deadline
+    // passed during a delayed response. Retry an overdue timestamp only once.
+    const milliseconds = boundary !== undefined
+      ? boundaryDelay(boundary, !watch.attempts)
+      : typeof delay === "function" ? delay() : delay;
     if (milliseconds == null) return stop();
-    watch.timer = setTimeout(async () => {
+    const tick = async () => {
+      watch.visibility?.abort();
       if (!current()) return stop();
-      if (globalThis.document?.hidden) return schedule();
+      if (globalThis.document?.hidden) {
+        if (boundary === undefined) return schedule();
+        watch.visibility = new AbortController();
+        document.addEventListener("visibilitychange", tick, {signal:watch.visibility.signal});
+        return;
+      }
       watch.attempts++;
       try { await refresh(current); }
       catch (_err) { /* A transient read failure must not invalidate the user's draft. */ }
       schedule();
-    }, Math.max(200, milliseconds));
+    };
+    watch.timer = setTimeout(tick, Math.max(200, milliseconds));
   };
   schedule();
 }
 
-export function boundaryDelay(value) {
-  const boundary = Date.parse(value || "");
-  return Number.isFinite(boundary) && boundary > Date.now()
-    ? Math.min(60000, boundary - Date.now() + 200) : 60000;
+export function boundaryDelay(value, catchUp = false) {
+  const remaining = Date.parse(value || "") - Date.now();
+  return Number.isFinite(remaining) && (remaining > 0 || catchUp)
+    ? Math.min(60000, Math.max(0, remaining) + 200) : 60000;
 }
 
 function refreshEditor(panel, current) {

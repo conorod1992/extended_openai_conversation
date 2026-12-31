@@ -78,7 +78,7 @@ for (const mode of ["light", "dark"]) {
       host._result.setup_health.knowledge.source_count = 1;
       host._render();
     });
-    await expect(health.locator(".setup-health-summary strong")).toHaveText("Ready");
+    await expect(health.locator(".setup-health-summary strong")).toHaveText("Core setup ready");
     const ready = await statusColor();
     await panel.evaluate(host => {
       host._result.setup_health.provider_runtime.client_loaded = false;
@@ -190,3 +190,126 @@ for (const mode of ["light", "dark"]) {
     expect(await contrast(privacy.locator("p").first())).toBeGreaterThanOrEqual(7);
   });
 }
+
+test("Overview moves focus only when a breakpoint hides the focused Broadcast control", async ({page}) => {
+  const resize = width => page.setViewportSize({width, height:900});
+  await resize(390);
+  await page.goto(fixtureUrl("overview", "&bundle=1&broadcast_ready=1"));
+  const panel = page.locator(panelTag);
+  const shortcut = panel.locator(".broadcast-shortcut");
+  const message = panel.locator("#broadcast-message");
+  const refresh = panel.locator("[data-overview-refresh='']");
+  await expect(shortcut).toHaveText("Send a broadcast");
+  await shortcut.focus();
+  await resize(801);
+  await expect(panel.locator(".overview-page-intro h1")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(refresh).toBeFocused();
+  await resize(390);
+  await expect(refresh).toBeFocused();
+  await resize(801);
+  await message.fill("Keep this draft");
+  await resize(390);
+  await expect(shortcut).toBeFocused();
+  await shortcut.click();
+  await expect(message).toHaveValue("Keep this draft");
+  await message.focus();
+  await resize(801);
+  await resize(390);
+  await expect(message).toBeFocused();
+});
+
+test("Diagnostics constrains a long model identifier independently of the assistant name", async ({page}) => {
+  await page.goto(fixtureUrl("usage-maintenance/diagnostics", "&bundle=1"));
+  const panel = page.locator(panelTag);
+  await expect(panel.locator("#test-agent")).toBeVisible();
+  for (const width of [801, 820]) {
+    await page.setViewportSize({width, height:900});
+    for (const [title, model] of [["Kitchen assistant", "model".repeat(25)], ["Küchenassistent".repeat(8), "gpt-5-mini"]]) {
+      await panel.evaluate((host, data) => {
+        Object.assign(host._selectedAgent(), data);
+        host._render();
+      }, {title, model});
+      await expect(panel.locator(".agent-picker small")).toContainText(model);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  }
+});
+
+test("Overview separates loading, failure, recovery and provider guidance on phones", async ({page}) => {
+  await page.setViewportSize({width:390, height:900});
+  await page.goto(fixtureUrl("guide", "&bundle=1&broadcast_ready=1"));
+  const panel = page.locator(panelTag);
+  await expect(panel.locator(".guide-search")).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    const gate = new Promise(resolve => { host.releaseChecks = resolve; });
+    let fail = true;
+    host.hass.callWS = async request => {
+      const result = await call(request);
+      if (request.section !== "overview" || request.action !== "detail") return result;
+      await gate;
+      if (request.kind === "knowledge") result.setup_health.knowledge.source_count = 1;
+      if (request.kind === "guest_mode" && fail) {
+        fail = false;
+        throw new Error("Guest status unavailable");
+      }
+      return result;
+    };
+    return host._navigate("overview");
+  });
+  const summary = panel.locator(".setup-health-summary");
+  await expect(panel.locator(".setup-health-pending")).toBeVisible();
+  await expect(summary).toContainText("Checking setup");
+  await expect(summary).not.toContainText("unavailable");
+  await panel.evaluate(host => host.releaseChecks());
+  await expect(summary).toContainText("Status incomplete");
+  await expect(panel.locator(".overview-warnings")).toContainText("Guest Mode could not be loaded");
+  await panel.getByRole("button", {name:"Retry Guest Mode"}).click();
+  await expect(summary).toContainText("Core setup ready");
+  await panel.evaluate(host => {
+    host._result.setup_health.provider_runtime.client_loaded = false;
+    host._render();
+  });
+  await expect(panel.locator(".configuration-health-issues")).toContainText("Provider runtime could not be loaded");
+  await panel.getByRole("button", {name:"Run live test"}).click();
+  await expect(panel.locator("#test-agent")).toBeVisible();
+});
+
+test("Overview follows a manually refreshed Guest Mode start and expiry across tab visibility", async ({page}) => {
+  await page.clock.install();
+  await page.goto(fixtureUrl("overview", "&bundle=1"));
+  const panel = page.locator(panelTag);
+  const guest = panel.locator('[data-overview-section="guest-mode"] strong');
+  await expect(guest).toHaveText("Inactive");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    const start = Date.now() + 5000, end = start + 5000;
+    Object.defineProperty(document, "hidden", {configurable:true, get:() => host.background});
+    host.hass.callWS = async request => {
+      const result = await call(request);
+      if (request.section === "overview" && request.kind === "guest_mode") {
+        const scheduled = Date.now() < start;
+        const active = !scheduled && Date.now() < end;
+        result.agent.guest_mode = {
+          state:scheduled ? "scheduled" : active ? "active" : "inactive",
+          scheduled, currently_active:active,
+          active_from:new Date(start).toISOString(), active_until:new Date(end).toISOString(),
+        };
+      }
+      return result;
+    };
+  });
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
+  await expect(guest).toHaveText("Scheduled");
+  await page.clock.fastForward(5500);
+  await expect(guest).toHaveText("Active");
+  await panel.evaluate(host => { host.background = true; });
+  await page.clock.fastForward(5500);
+  await expect(guest).toHaveText("Active");
+  await panel.evaluate(host => {
+    host.background = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(guest).toHaveText("Inactive");
+});

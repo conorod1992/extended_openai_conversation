@@ -412,6 +412,10 @@ function updateOverviewAroundBroadcast(main, markup) {
   const next = template.content.querySelector("#broadcast-card");
   if (next?.parentNode !== template.content || next.nextElementSibling) return false;
   next.remove();
+  // The retained card owns the snapshot. Its shortcut is outside the card.
+  const label = main.querySelector(".broadcast-shortcut span")?.textContent;
+  const shortcut = template.content.querySelector(".broadcast-shortcut span");
+  if (shortcut && label) shortcut.textContent = label;
   for (const child of [...main.childNodes]) if (child !== current) child.remove();
   current.before(template.content);
   return true;

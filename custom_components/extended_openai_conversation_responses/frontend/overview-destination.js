@@ -1,3 +1,5 @@
+import {bindOwnedEvent} from "./management-owned-events.js";
+
 export function syncOverviewBroadcastDestination(panel, moveFocus = false) {
   const main = panel.shadowRoot.querySelector("[data-eoc-main]");
   if (!main) return;
@@ -5,6 +7,13 @@ export function syncOverviewBroadcastDestination(panel, moveFocus = false) {
   const changed = main.hasAttribute("data-broadcast-destination") !== active;
   main.toggleAttribute("data-broadcast-destination", active);
   const title = main.querySelector(".overview-page-intro h1");
+  // Resize can hide a focused control without changing the route.
+  if (title) bindOwnedEvent(main, "focusout", "broadcast", event => {
+    if (active || event.relatedTarget || !event.target.isConnected) return;
+    const shortcut = main.querySelector(".broadcast-shortcut");
+    if (event.target === shortcut && !shortcut.getClientRects().length) title.focus();
+    else if (event.target.closest("#broadcast-card") && shortcut?.getClientRects().length) shortcut.focus();
+  });
   const heading = active ? "Broadcast" : "Overview";
   if (title && title.textContent !== heading) title.textContent = heading;
   for (const section of main.querySelectorAll("[data-broadcast-history-heading]")) {
