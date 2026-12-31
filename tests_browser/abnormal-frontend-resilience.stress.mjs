@@ -1,4 +1,5 @@
 import {expect, test} from "@playwright/test";
+import {frontendAsset} from "./fixture-assets.mjs";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
 test("malformed management response becomes a recoverable route error and retry succeeds", async ({page}) => {
@@ -70,7 +71,8 @@ test("IME composition interrupted by blur preserves one exact value without dupl
 
 test("complete management stylesheet failure leaves the critical shell navigable and editable", async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.route(/\/management(?:-[^/]+)?\.css$/, route => route.abort("failed"));
+  const stylesheet = frontendAsset("management.css");
+  await page.route(url => url.pathname === stylesheet, route => route.abort("failed"));
   await page.goto(fixtureUrl("assistant/basics"), {waitUntil: "domcontentloaded"});
 
   const panel = page.locator("extended-openai-management-panel");
@@ -85,7 +87,7 @@ test("complete management stylesheet failure leaves the critical shell navigable
 
   expect(errors).toHaveLength(0);
   // Chromium emits a resource diagnostic for the stylesheet deliberately aborted above.
-  expect(errors.consoleErrors.every(item => /^Failed to load resource: net::ERR_FAILED \(.*\/management(?:-[^/]+)?\.css:0\)$/.test(item))).toBe(true);
+  expect(errors.consoleErrors.every(item => /^Failed to load resource: net::ERR_FAILED \(.*\/management(?:-[^/]+)?\.css(?:\?no-inline)?:0\)$/.test(item))).toBe(true);
   expect(errors.badResponses).toEqual([]);
   expect(errors.requestFailures.length).toBeGreaterThanOrEqual(1);
   expect(errors.requestFailures.every(item => /management(?:-[^/]+)?\.css/.test(item))).toBe(true);
