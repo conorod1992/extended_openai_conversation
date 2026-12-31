@@ -242,7 +242,14 @@ export function startOverviewDetailReads(panel, {loadToken, cacheGeneration, kin
         if (patch.agent.configuration_issue) selected.configuration_issue = patch.agent.configuration_issue;
         else if (selected.configuration_issue?.field === "functions") delete selected.configuration_issue;
       }
-      panel._render?.();
+      // Publish facts immediately, then render once for replies already
+      // queued together. A delayed detail never holds up a settled sibling.
+      if (!state.renderQueued) {
+        state.renderQueued = true;
+        await Promise.resolve();
+        state.renderQueued = false;
+        if (current()) panel._render?.();
+      }
     } catch (reason) {
       console.error("Unable to publish Overview detail", kind, reason);
       if (current()) {
