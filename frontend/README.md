@@ -17,8 +17,8 @@ npm run build
 
 `npm run build` writes the tracked production bundle under
 `custom_components/extended_openai_conversation_responses/frontend/dist/`.
-Home Assistant loads `management-loader.js` first. The entry and Vite's
-generated helper must parse in Chromium 67. Keep static imports out of this
+Home Assistant loads `management-loader.js` first. The entry must parse in
+Chromium 67. Keep static imports out of this
 entry. It checks browser capabilities before importing `management-panel.js`.
 All panel chunks target Chrome 93, Firefox 98 and Safari 15.4. Older engines
 lack APIs such as `Object.hasOwn` and `replaceChildren` and layout features
@@ -39,7 +39,10 @@ import and its static dependencies. This last number is a comparison across
 builds. Opening a page can trigger several dynamic imports. Use the
 `ci/frontend_latency` browser runs for actual route downloads and timings.
 
-The bundle uses native ES imports. A failed module preload can survive reload
+The ES library build keeps native dynamic imports without Vite's HTML
+preload wrapper. Keep the explicit `?no-inline` on the stylesheet URL so
+the browser can fetch and cache the hashed CSS file independently.
+A failed module preload can survive reload
 in [affected WebKit versions](https://bugs.webkit.org/show_bug.cgi?id=270357).
 `parallel-imports.ts` lets browsers discover a route’s static dependencies
 together without preloading the other routes. It uses the bundler’s

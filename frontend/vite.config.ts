@@ -16,7 +16,7 @@ export default defineConfig({
         order: "post",
         async handler(code, chunk) {
           if (!chunk.isEntry) return;
-          // Lower the final entry including Vite's generated preload helper.
+          // Lower the final entry before its browser capability check.
           return transformWithOxc(code, chunk.fileName, {target: "chrome67"});
         },
       },
@@ -24,13 +24,15 @@ export default defineConfig({
   ],
   build: {
     modulePreload: false,
+    // HA loads this ES module directly. Library mode avoids wrapping every
+    // lazy import in an empty HTML preload task.
+    lib: {entry: {management: `${productionFrontend}/management-loader.js`}, formats: ["es"]},
     rolldownOptions: {
-      input: {
-        management: `${productionFrontend}/management-loader.js`,
-      },
+      preserveEntrySignatures: false,
       output: {
         // Prevent the final compressor from reintroducing optional chaining.
         minify: {compress: {target: "chrome67"}},
+        assetFileNames: "assets/[name]-[hash][extname]",
         entryFileNames: "assets/[name]-[hash].js",
         chunkFileNames: "assets/[name]-[hash].js",
         codeSplitting: {

@@ -128,7 +128,7 @@ try {
 } catch (_err) {
   // Cold-start instrumentation must never affect panel startup.
 }
-const MANAGEMENT_STYLESHEET_URL = new URL("./management.css", import.meta.url).href;
+const MANAGEMENT_STYLESHEET_URL = new URL("./management.css?no-inline", import.meta.url).href;
 // Keep this deliberately small and geometry-identical to management.css: it exists
 // only to prevent FOUC/layout shift while the external stylesheet is still pending.
 const CRITICAL_STYLE = `${MANAGEMENT_THEME}
