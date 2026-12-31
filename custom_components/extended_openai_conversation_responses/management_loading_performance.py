@@ -460,6 +460,30 @@ async def async_overview_primary(
     return result
 
 
+async def _async_shared_exposure_count(hass: HomeAssistant) -> int:
+    """Share a pending display scan, never a completed count or authorization."""
+    from .management_setup_health import _exposed_entity_count
+
+    key = f"{DOMAIN}.overview_exposure_read"
+    pending: asyncio.Future[int] | None = hass.data.get(key)
+    if pending is None:
+        loop = asyncio.get_running_loop()
+        result: asyncio.Future[int] = loop.create_future()
+        hass.data[key] = pending = result
+
+        def scan() -> None:
+            # Drop the slot before scanning. Even a same-turn refresh following
+            # an exposure, registry or state edit gets a new authoritative read.
+            hass.data.pop(key, None)
+            try:
+                result.set_result(_exposed_entity_count(hass))
+            except Exception as err:
+                result.set_exception(err)
+
+        loop.call_soon(scan)
+    return await asyncio.shield(pending)
+
+
 async def async_overview_detail(
     hass: HomeAssistant,
     entry: Any,
@@ -576,9 +600,7 @@ async def async_overview_detail(
             health["invalid_group_count"] = len(group_repair.group_issues)
         function_tools_ms = _ms(phase)
         try:
-            from .management_setup_health import _exposed_entity_count
-
-            exposure = _exposed_entity_count(hass)
+            exposure = await _async_shared_exposure_count(hass)
         except Exception as err:
             log_recovery(
                 _LOGGER,

@@ -2652,3 +2652,25 @@ def test_healthy_repair_cache_follows_owner_catalog_and_authoritative_fields(mon
     owner = None
     assert read() == (None, False)
     assert read() == (None, False)
+
+
+async def test_overlapping_health_reads_share_only_the_pending_exposure_scan(monkeypatch):
+    hass, entry, agent = _hass_with_agent()
+    count = Mock(side_effect=[10, 4, RuntimeError("unavailable"), 0])
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.management_setup_health._exposed_entity_count",
+        count,
+    )
+
+    async def read():
+        result = await loading.async_overview_detail(
+            hass, entry, agent, is_admin=True, kind="setup_health"
+        )
+        return result["setup_health"]["exposed_entity_count"]
+
+    assert await asyncio.gather(read(), read(), read()) == [10, 10, 10]
+    assert count.call_count == 1
+    assert await read() == 4
+    assert await asyncio.gather(read(), read()) == [None, None]
+    assert await read() == 0
+    assert count.call_count == 4
