@@ -409,14 +409,15 @@
             },
             "custom_headers": {
                 "title": "Własne nagłówki HTTP",
-                "description": "Zaawansowane · Prywatne nagłówki dla wszystkich asystentów i zadań AI tego połączenia. HTTP nie szyfruje danych.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**",
+                "description": "Zaawansowane · Prywatne nagłówki dla wszystkich asystentów i zadań AI tego połączenia. HTTP nie szyfruje danych.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**  \nNagłówek identyfikatora rozmowy **{conversation}**",
                 "menu_options": {
                     "header_add": "Dodaj nagłówek",
                     "header_replace": "Zastąp wartość",
                     "header_remove": "Usuń ze szkicu",
                     "header_test": "Sprawdź połączenie",
                     "header_save": "Zapisz zmiany",
-                    "header_discard": "Zamknij bez zapisu"
+                    "header_discard": "Zamknij bez zapisu",
+                    "conversation_header": "Nagłówek identyfikatora rozmowy"
                 }
             },
             "header_value": {
@@ -448,14 +449,14 @@
             },
             "header_test": {
                 "title": "Sprawdź połączenie",
-                "description": "Pobierz listę mimo wyłączonej weryfikacji. Nie zapisuje zmian ani nie sprawdza poszczególnych modeli.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**",
+                "description": "Pobierz listę mimo wyłączonej weryfikacji. Nie zapisuje zmian ani nie sprawdza poszczególnych modeli.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**  \nNagłówek identyfikatora rozmowy **{conversation}**",
                 "data": {
                     "confirm": "Sprawdź połączenie"
                 }
             },
             "header_save": {
                 "title": "Zapisz zmiany",
-                "description": "Przeładuj połączenie z tymi nagłówkami. Test opcjonalny. HA zapisuje wartości razem z kluczem API. EOAI pomija to połączenie w eksportach prywatnych.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**",
+                "description": "Przeładuj połączenie z tymi nagłówkami. Test opcjonalny. HA zapisuje wartości razem z kluczem API. Prywatne eksporty pomijają grupowanie rozmów, a w przypadku stałych nagłówków całe połączenie.\n\nCel **{origin}** · Nagłówki **{names}** · Nadpisania konta **{auth}** · Niezapisane zmiany **{count}** · Pobrano listę modeli **{test}**  \nNagłówek identyfikatora rozmowy **{conversation}**",
                 "data": {
                     "confirm": "Zapisz zmiany"
                 }
@@ -472,6 +473,14 @@
                 "description": "Błędne nagłówki lub zmieniony cel. Zacząć od zera? Zapis zastąpi stare nagłówki.",
                 "data": {
                     "confirm": "Kontynuuj"
+                }
+            },
+            "conversation_header": {
+                "title": "Nagłówek identyfikatora rozmowy",
+                "description": "Dla wszystkich asystentów tego połączenia **{origin}** może łączyć żądania z jednej rozmowy, również w trybie gościa i przy tworzeniu podsumowań. Identyfikator zmienia się po ponownym uruchomieniu HA. HTTP nie jest szyfrowany. Test połączenia nie wysyła identyfikatora.",
+                "data": {
+                    "enabled": "Wyślij niejawny identyfikator",
+                    "name": "Nazwa nagłówka"
                 }
             }
         },
@@ -494,7 +503,9 @@
             "header_name": "Nazwa nagłówka HTTP bez spacji, do 128 znaków.",
             "header_value": "1–8192 drukowalnych znaków ASCII bez spacji na końcach.",
             "header_limit": "Maksymalnie 32 nagłówki i łącznie 16 KiB.",
-            "header_probe": "Lista niedostępna. Sprawdź cel i dane dostępu lub pozostaw wyłączone, aby wrócić."
+            "header_probe": "Lista niedostępna. Sprawdź cel i dane dostępu lub pozostaw wyłączone, aby wrócić.",
+            "conversation_header_name": "Użyj X- i liter, cyfr, łączników lub podkreśleń, łącznie do 128 znaków.",
+            "conversation_header_duplicate": "Wybierz inną nazwę lub usuń statyczny nagłówek o tej samej nazwie."
         }
     },
     "selector": {

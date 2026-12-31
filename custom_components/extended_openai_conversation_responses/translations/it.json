@@ -409,14 +409,15 @@
             },
             "custom_headers": {
                 "title": "Intestazioni HTTP personalizzate",
-                "description": "Avanzate · Intestazioni private per tutti gli assistenti e le attività IA di questa connessione. HTTP non è cifrato.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**",
+                "description": "Avanzate · Intestazioni private per tutti gli assistenti e le attività IA di questa connessione. HTTP non è cifrato.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**  \nIntestazione ID conversazione **{conversation}**",
                 "menu_options": {
                     "header_add": "Aggiungi intestazione",
                     "header_replace": "Sostituisci valore",
                     "header_remove": "Rimuovi dalla bozza",
                     "header_test": "Prova connessione",
                     "header_save": "Salva modifiche",
-                    "header_discard": "Chiudi senza salvare"
+                    "header_discard": "Chiudi senza salvare",
+                    "conversation_header": "Intestazione ID conversazione"
                 }
             },
             "header_value": {
@@ -448,14 +449,14 @@
             },
             "header_test": {
                 "title": "Prova connessione",
-                "description": "Richiedi l’elenco anche a verifica disattivata. Non salva né verifica i singoli modelli.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**",
+                "description": "Richiedi l’elenco anche a verifica disattivata. Non salva né verifica i singoli modelli.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**  \nIntestazione ID conversazione **{conversation}**",
                 "data": {
                     "confirm": "Prova connessione"
                 }
             },
             "header_save": {
                 "title": "Salva modifiche",
-                "description": "Ricarica la connessione con queste intestazioni. Prova facoltativa. HA conserva i valori con la chiave API. EOAI omette questa connessione dalle esportazioni private.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**",
+                "description": "Ricarica la connessione con queste intestazioni. Prova facoltativa. HA conserva i valori con la chiave API. Le esportazioni private escludono il raggruppamento delle conversazioni e, in presenza di intestazioni statiche, l’intera connessione.\n\nDestinazione **{origin}** · Intestazioni **{names}** · Sostituzioni account **{auth}** · Modifiche non salvate **{count}** · Elenco modelli ricevuto **{test}**  \nIntestazione ID conversazione **{conversation}**",
                 "data": {
                     "confirm": "Salva modifiche"
                 }
@@ -472,6 +473,14 @@
                 "description": "Intestazioni non valide o destinazione cambiata. Ripartire da zero? Il salvataggio sostituisce le intestazioni.",
                 "data": {
                     "confirm": "Continua"
+                }
+            },
+            "conversation_header": {
+                "title": "Intestazione ID conversazione",
+                "description": "Per tutti gli assistenti di questa connessione, **{origin}** può collegare le richieste della stessa conversazione, anche in modalità ospite e per i riepiloghi. L’ID cambia al riavvio di HA. HTTP non è cifrato. Il test di connessione non invia ID.",
+                "data": {
+                    "enabled": "Invia un ID opaco",
+                    "name": "Nome intestazione"
                 }
             }
         },
@@ -494,7 +503,9 @@
             "header_name": "Nome HTTP senza spazi, massimo 128 caratteri.",
             "header_value": "Da 1 a 8192 caratteri ASCII stampabili senza spazi esterni.",
             "header_limit": "Massimo 32 intestazioni e 16 KiB totali.",
-            "header_probe": "Elenco non disponibile. Controlla destinazione e credenziali o lascia disattivato per tornare."
+            "header_probe": "Elenco non disponibile. Controlla destinazione e credenziali o lascia disattivato per tornare.",
+            "conversation_header_name": "Usa X- seguito da lettere, cifre, trattini o trattini bassi, fino a 128 caratteri.",
+            "conversation_header_duplicate": "Scegli un altro nome o rimuovi l’intestazione statica con lo stesso nome."
         }
     },
     "selector": {

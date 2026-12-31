@@ -409,14 +409,15 @@
             },
             "custom_headers": {
                 "title": "Egyéni HTTP-fejlécek",
-                "description": "Haladó · Privát fejlécek a kapcsolat összes asszisztenséhez és MI-feladatához. A HTTP titkosítatlan.\n\nCél **{origin}** · Fejlécek **{names}** · Fiókfelülírások **{auth}** · Nem mentett módosítások **{count}** · Modelllista lekérve **{test}**",
+                "description": "Haladó · Privát fejlécek a kapcsolat összes asszisztenséhez és MI-feladatához. A HTTP titkosítatlan.\n\nCél **{origin}** · Fejlécek **{names}** · Fiókfelülírások **{auth}** · Nem mentett módosítások **{count}** · Modelllista lekérve **{test}**  \nBeszélgetésazonosító fejléc **{conversation}**",
                 "menu_options": {
                     "header_add": "Fejléc hozzáadása",
                     "header_replace": "Érték cseréje",
                     "header_remove": "Eltávolítás a piszkozatból",
                     "header_test": "Kapcsolat tesztelése",
                     "header_save": "Módosítások mentése",
-                    "header_discard": "Bezárás mentés nélkül"
+                    "header_discard": "Bezárás mentés nélkül",
+                    "conversation_header": "Beszélgetésazonosító fejléc"
                 }
             },
             "header_value": {
@@ -448,14 +449,14 @@
             },
             "header_test": {
                 "title": "Kapcsolat tesztelése",
-                "description": "Modelllista lekérése kikapcsolt ellenőrzés esetén is. Nem ment és nem ellenőrzi az egyes modelleket.\n\nCél **{origin}** · Fejlécek **{names}** · Fiókfelülírások **{auth}** · Nem mentett módosítások **{count}** · Modelllista lekérve **{test}**",
+                "description": "Modelllista lekérése kikapcsolt ellenőrzés esetén is. Nem ment és nem ellenőrzi az egyes modelleket.\n\nCél **{origin}** · Fejlécek **{names}** · Fiókfelülírások **{auth}** · Nem mentett módosítások **{count}** · Modelllista lekérve **{test}**  \nBeszélgetésazonosító fejléc **{conversation}**",
                 "data": {
                     "confirm": "Kapcsolat tesztelése"
                 }
             },
             "header_save": {
                 "title": "Módosítások mentése",
-                "description": "Kapcsolat újratöltése ezekkel a fejlécekkel. A teszt választható. A HA az API-kulccsal tárolja az értékeket. Az EOAI kihagyja a kapcsolatot a privát exportból.\n\nCél **{origin}** · Fejlécek **{names}** · Fiókfelülírások **{auth}** · Nem mentett módosítások **{count}** · Modelllista lekérve **{test}**",
+                "description": "Kapcsolat újratöltése ezekkel a fejlécekkel. A teszt választható. A HA az API-kulccsal tárolja az értékeket. A privát exportból kimarad a beszélgetések csoportosítása, statikus fejlécek esetén pedig az egész kapcsolat.\n\nCél **{origin}** · Fejlécek **{names}** · Fiókfelülírások **{auth}** · Nem mentett módosítások **{count}** · Modelllista lekérve **{test}**  \nBeszélgetésazonosító fejléc **{conversation}**",
                 "data": {
                     "confirm": "Módosítások mentése"
                 }
@@ -472,6 +473,14 @@
                 "description": "Érvénytelen fejlécek vagy új cél. Üres piszkozatot kezd? A mentés lecseréli a régi fejléceket.",
                 "data": {
                     "confirm": "Folytatás"
+                }
+            },
+            "conversation_header": {
+                "title": "Beszélgetésazonosító fejléc",
+                "description": "A kapcsolat összes asszisztensénél a(z) **{origin}** összekapcsolhatja ugyanazon beszélgetés kéréseit, a vendégmódot és az összefoglalókat is beleértve. A HA újraindítása után az azonosító megváltozik. A HTTP titkosítatlan. A kapcsolat tesztelése nem küld azonosítót.",
+                "data": {
+                    "enabled": "Átlátszatlan azonosító küldése",
+                    "name": "Fejléc neve"
                 }
             }
         },
@@ -494,7 +503,9 @@
             "header_name": "Legfeljebb 128 karakteres HTTP-fejlécnév szóköz nélkül.",
             "header_value": "1–8192 nyomtatható ASCII-karakter külső szóközök nélkül.",
             "header_limit": "Legfeljebb 32 fejléc, összesen 16 KiB.",
-            "header_probe": "A lista nem érhető el. Ellenőrizze a célt és a hitelesítést vagy a visszatéréshez hagyja kikapcsolva."
+            "header_probe": "A lista nem érhető el. Ellenőrizze a célt és a hitelesítést vagy a visszatéréshez hagyja kikapcsolva.",
+            "conversation_header_name": "Az X- után betűket, számokat, kötőjeleket vagy aláhúzásjeleket használjon, összesen legfeljebb 128 karaktert.",
+            "conversation_header_duplicate": "Válasszon másik nevet, vagy távolítsa el az azonos nevű statikus fejlécet."
         }
     },
     "selector": {

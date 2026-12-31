@@ -409,14 +409,15 @@
             },
             "custom_headers": {
                 "title": "Cabeçalhos HTTP personalizados",
-                "description": "Avançado · Cabeçalhos privados para todos os assistentes e tarefas de IA desta conexão. HTTP não é cifrado.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações não salvas **{count}** · Lista de modelos obtida **{test}**",
+                "description": "Avançado · Cabeçalhos privados para todos os assistentes e tarefas de IA desta conexão. HTTP não é cifrado.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações não salvas **{count}** · Lista de modelos obtida **{test}**  \nCabeçalho de ID da conversa **{conversation}**",
                 "menu_options": {
                     "header_add": "Adicionar cabeçalho",
                     "header_replace": "Substituir valor",
                     "header_remove": "Remover do rascunho",
                     "header_test": "Testar conexão",
                     "header_save": "Salvar alterações",
-                    "header_discard": "Fechar sem salvar"
+                    "header_discard": "Fechar sem salvar",
+                    "conversation_header": "Cabeçalho de ID da conversa"
                 }
             },
             "header_value": {
@@ -448,14 +449,14 @@
             },
             "header_test": {
                 "title": "Testar conexão",
-                "description": "Obter a lista mesmo com a verificação desligada. Não salva nem testa modelos individuais.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações não salvas **{count}** · Lista de modelos obtida **{test}**",
+                "description": "Obter a lista mesmo com a verificação desligada. Não salva nem testa modelos individuais.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações não salvas **{count}** · Lista de modelos obtida **{test}**  \nCabeçalho de ID da conversa **{conversation}**",
                 "data": {
                     "confirm": "Testar conexão"
                 }
             },
             "header_save": {
                 "title": "Salvar alterações",
-                "description": "Recarrega a conexão com os cabeçalhos indicados. Teste opcional. O HA salva os valores com a chave API. O EOAI omite esta conexão das exportações privadas.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações não salvas **{count}** · Lista de modelos obtida **{test}**",
+                "description": "Recarrega a conexão com os cabeçalhos indicados. Teste opcional. O HA salva os valores com a chave API. As exportações privadas omitem o agrupamento de conversas e, se houver cabeçalhos estáticos, toda a conexão.\n\nDestino **{origin}** · Cabeçalhos **{names}** · Substituições de conta **{auth}** · Alterações não salvas **{count}** · Lista de modelos obtida **{test}**  \nCabeçalho de ID da conversa **{conversation}**",
                 "data": {
                     "confirm": "Salvar alterações"
                 }
@@ -472,6 +473,14 @@
                 "description": "Cabeçalhos inválidos ou destino alterado. Começar do zero? Salvar substitui os cabeçalhos anteriores.",
                 "data": {
                     "confirm": "Continuar"
+                }
+            },
+            "conversation_header": {
+                "title": "Cabeçalho de ID da conversa",
+                "description": "Para todos os assistentes desta conexão, **{origin}** poderá associar solicitações da mesma conversa, incluindo o modo convidado e os resumos. O ID muda ao reiniciar o HA. O HTTP não é criptografado. O teste de conexão não envia o ID.",
+                "data": {
+                    "enabled": "Enviar um ID opaco",
+                    "name": "Nome do cabeçalho"
                 }
             }
         },
@@ -494,7 +503,9 @@
             "header_name": "Nome de cabeçalho HTTP sem espaços, até 128 caracteres.",
             "header_value": "1–8192 caracteres ASCII imprimíveis sem espaços nas extremidades.",
             "header_limit": "Máximo de 32 cabeçalhos e 16 KiB no total.",
-            "header_probe": "Lista indisponível. Verifique o destino e as credenciais ou deixe desligado para voltar."
+            "header_probe": "Lista indisponível. Verifique o destino e as credenciais ou deixe desligado para voltar.",
+            "conversation_header_name": "Use X- seguido de letras, números, hifens ou sublinhados, até 128 caracteres.",
+            "conversation_header_duplicate": "Escolha outro nome ou remova o cabeçalho estático com o mesmo nome."
         }
     },
     "selector": {

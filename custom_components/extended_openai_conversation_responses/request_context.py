@@ -12,7 +12,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .operation_settlement import async_wait_owned_cleanup
@@ -50,6 +50,7 @@ class ConversationTurnContext:
     prompt_memories: PromptMemories | None = None
     rule_handoff: RuleHandoff | None = None
     request_skips: frozenset[str] = frozenset()
+    conversation_tag: str | None = field(default=None, repr=False)
 
 
 _NO_TURN = ConversationTurnContext()

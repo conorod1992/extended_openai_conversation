@@ -1283,6 +1283,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         | None = None,
         before_provider_request: Callable[[], None] | None = None,
         request_purpose: str = "conversation",
+        conversation_tag: str | None = None,
         function_group_catalogue: Callable[
             [FunctionToolAdmission], dict[str, Any] | None
         ]
@@ -1535,6 +1536,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     provider_snapshot.model_capabilities,
                     usage_manager,
                     moderate_azure=moderate_azure,
+                    conversation_tag=conversation_tag,
                 )
                 if provider_snapshot.model_capabilities is not None
                 else None
@@ -1968,6 +1970,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 streaming = api_kwargs.get("stream", True)
                 debug_attempt = DebugProviderAttempt(
                     purpose=request_purpose,
+                    conversation_tag=conversation_tag,
                     deadline=deadline,
                     after_tool=bool(n_requests),
                     prompt_lengths=(len(round_prompt), len(ha_prompt or ""))
@@ -4395,7 +4398,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         request_started: float | None = None
         request_error: BaseException | None = None
         exhausted = False
-        debug_attempt = DebugProviderAttempt(purpose="context_summary")
+        debug_attempt = DebugProviderAttempt(
+            purpose="context_summary", conversation_tag=binding.conversation_tag
+        )
         try:
             settings = context_summary_request_settings(
                 model, api_mode, options, {}, model_capabilities=binding.capabilities

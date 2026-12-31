@@ -20,7 +20,13 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .const import CONF_CUSTOM_HTTP_HEADERS as FIELD
+from .const import CONF_CONVERSATION_HEADER, CONF_CUSTOM_HTTP_HEADERS as FIELD
+from .conversation_header import (
+    DEFAULT_NAME,
+    configured_name,
+    endpoint_id,
+    validate_name,
+)
 from .custom_headers import AUTH, bound_to_destination, checked, destination, validate
 from .ha_schema import schema_for_ha
 from .provider_credentials import (
@@ -40,6 +46,9 @@ class HeaderOptionsFlow(OptionsFlow):
     _review: ProviderChange
     _owner: str
     _origin: str
+    _endpoint: str
+    _conversation: str | None = None
+    _saved_conversation: str | None = None
     _draft: dict[str, str]
     _saved: dict[str, str]
     _invalid: bool
@@ -61,7 +70,9 @@ class HeaderOptionsFlow(OptionsFlow):
             return False
         try:
             self._review.require_current(self.hass)
-            return self._origin == destination(self._review.original)
+            return self._origin == destination(
+                self._review.original
+            ) and self._endpoint == endpoint_id(self._review.original)
         except HomeAssistantError:
             return False
 
@@ -76,6 +87,9 @@ class HeaderOptionsFlow(OptionsFlow):
                 self._origin = destination(self._review.original)
             except HomeAssistantError:
                 return self.async_abort(reason="header_address")
+            self._endpoint = endpoint_id(self._review.original)
+            self._saved_conversation = configured_name(self._review.original)
+            self._conversation = self._saved_conversation
             self._invalid = False
             self._saved = {}
             if FIELD in self._review.original:
@@ -87,6 +101,12 @@ class HeaderOptionsFlow(OptionsFlow):
                     self._saved = checked(self._review.original)
                 except ValueError:
                     self._invalid = True
+            if self._conversation:
+                try:
+                    validate_name(self._conversation, self._saved)
+                except ValueError:
+                    self._conversation = None
+                    self._invalid = True
             self._draft = dict(self._saved)
             if self._invalid:
                 return await self.async_step_header_reset()
@@ -95,7 +115,7 @@ class HeaderOptionsFlow(OptionsFlow):
         actions = ["header_add"]
         if self._draft:
             actions.extend(["header_replace", "header_remove"])
-        actions.append("header_test")
+        actions.extend(["conversation_header", "header_test"])
         if self._dirty():
             actions.append("header_save")
         actions.append("header_discard")
@@ -123,23 +143,67 @@ class HeaderOptionsFlow(OptionsFlow):
         )
 
     def _dirty(self) -> bool:
-        return self._invalid or self._draft != self._saved
+        return (
+            self._invalid
+            or self._draft != self._saved
+            or self._conversation != self._saved_conversation
+        )
 
     def _summary(self) -> dict[str, str]:
         return {
             "origin": self._origin,
             "names": ", ".join(sorted(self._draft, key=str.lower)) or "—",
+            "conversation": self._conversation or "—",
             "count": str(
                 sum(
                     self._draft.get(k) != self._saved.get(k)
                     for k in self._draft.keys() | self._saved.keys()
                 )
                 + int(self._invalid)
+                + int(self._conversation != self._saved_conversation)
             ),
             "auth": ", ".join(name for name in self._draft if name.lower() in AUTH)
             or "—",
             "test": "✓" if self._tested else "—",
         }
+
+    async def async_step_conversation_header(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Review the destination and an opaque conversation header separately."""
+        if not self._current():
+            return self.async_abort(reason="header_changed")
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            enabled = user_input["enabled"]
+            name = user_input.get("name", "")
+            try:
+                if enabled:
+                    validate_name(name, self._draft)
+            except ValueError as exc:
+                errors["base"] = str(exc)
+            else:
+                self._conversation = name if enabled else None
+                self._tested = False
+                return await self.async_step_custom_headers()
+        return self.async_show_form(
+            step_id="conversation_header",
+            last_step=False,
+            errors=errors,
+            description_placeholders={"origin": self._origin},
+            data_schema=schema_for_ha(
+                vol.Schema(
+                    {
+                        vol.Required(
+                            "enabled", default=bool(self._conversation)
+                        ): BooleanSelector(),
+                        vol.Optional(
+                            "name", default=self._conversation or DEFAULT_NAME
+                        ): str,
+                    }
+                )
+            ),
+        )
 
     async def async_step_header_add(
         self, user_input: dict[str, Any] | None = None
@@ -204,6 +268,8 @@ class HeaderOptionsFlow(OptionsFlow):
                     raise ValueError("header_duplicate")
                 candidate[name] = user_input.get("value", "")
                 validate(candidate, True)
+                if self._conversation:
+                    validate_name(self._conversation, candidate)
             except ValueError as exc:
                 errors["base"] = str(exc)
             else:
@@ -253,6 +319,12 @@ class HeaderOptionsFlow(OptionsFlow):
     def _candidate(self) -> dict[str, Any]:
         candidate = dict(self._review.original)
         candidate.pop(FIELD, None)
+        candidate.pop(CONF_CONVERSATION_HEADER, None)
+        if self._conversation:
+            candidate[CONF_CONVERSATION_HEADER] = {
+                "name": self._conversation,
+                "endpoint": self._endpoint,
+            }
         if self._draft:
             candidate[FIELD] = {
                 "origin": self._origin,

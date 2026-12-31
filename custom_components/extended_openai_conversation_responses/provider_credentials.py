@@ -25,6 +25,7 @@ from .const import (
     CONF_BASE_URL,
     CONF_COMPATIBLE_REPLIES,
     CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CONVERSATION_HEADER,
     CONF_CUSTOM_HTTP_HEADERS,
     CONF_EXPLICIT_OPENAI_APIM,
     CONF_ORGANIZATION,
@@ -92,6 +93,7 @@ def provider_revision(entry: ConfigEntry) -> str:
         data.get(CONF_COMPATIBLE_REPLIES),
         data.get(CONF_CONNECTION_HEADERS_ONLY),
         data.get(CONF_CUSTOM_HTTP_HEADERS),
+        data.get(CONF_CONVERSATION_HEADER),
     )
     return hmac.digest(_REVISION_KEY, repr(fields).encode(), "sha256").hex()
 
@@ -400,6 +402,10 @@ class ProviderChange:
         from .request_rules import async_get_request_rules
 
         self.require_current(hass)
+        # Both Reconfigure and change_config must retire the original approval,
+        # even if a later change returns to the same gateway.
+        if candidate.get(CONF_BASE_URL) != self.original.get(CONF_BASE_URL):
+            candidate.pop(CONF_CONVERSATION_HEADER, None)
         if validate_provider_connection(candidate) == "azure":
             candidate[CONF_API_PROVIDER] = "azure"
         skip = candidate.get(CONF_SKIP_AUTHENTICATION, False)

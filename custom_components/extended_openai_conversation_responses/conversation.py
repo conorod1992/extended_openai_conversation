@@ -77,6 +77,7 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_CONTINUE_CONVERSATION,
     CONF_CONVERSATION_CONTINUITY,
+    CONF_CONVERSATION_HEADER,
     CONF_CONVERSATION_TIMEOUT_MINUTES,
     CONF_EXPOSED_ENTITIES_ENABLED,
     CONF_FUNCTION_GROUPS,
@@ -1390,9 +1391,30 @@ class ExtendedOpenAIAgentEntity(
                 request_successful = False
                 result: ConversationResult | None = None
                 camera_route_token = _ACTIVE_CAMERA_ROUTE.set(None)
+                # HA may replace the supplied ID during ownership and session
+                # admission. Only the final ChatLog can identify this conversation.
+                tag = None
+                entry_data = getattr(getattr(self, "entry", None), "data", {})
+                if (
+                    CONF_CONVERSATION_HEADER in entry_data
+                    and chat_log.conversation_id
+                    and subentry_id
+                ):
+                    from .conversation_header import configured_name, conversation_tag
+
+                    if configured_name(entry_data):
+                        tag = conversation_tag(
+                            self.hass,
+                            self.entry.entry_id,
+                            subentry_id,
+                            scope.scope_id,
+                            request_policy.guest_active,
+                            chat_log.conversation_id,
+                        )
                 turn_token = _ACTIVE_TURN.set(
                     ConversationTurnContext(
                         scope=scope,
+                        conversation_tag=tag,
                         archive_scope=archive_scope,
                         archive=(session_key, archive_session.session_id)
                         if archive_session
@@ -2151,6 +2173,7 @@ class ExtendedOpenAIAgentEntity(
                 ),
                 function_tools_factory=self._get_function_tools,
                 before_provider_request=require_provider_access,
+                conversation_tag=_ACTIVE_TURN.get().conversation_tag,
                 function_group_loader=(
                     self._load_function_groups if group_session_active else None
                 ),

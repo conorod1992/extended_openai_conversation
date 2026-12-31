@@ -28,6 +28,7 @@ from .const import (
     CONF_API_VERSION,
     CONF_BASE_URL,
     CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CONVERSATION_HEADER,
     CONF_CUSTOM_HTTP_HEADERS,
     CONF_EXPLICIT_OPENAI_APIM,
     CONF_ORGANIZATION,
@@ -469,6 +470,7 @@ def provider_authentication_snapshot(entry: Any) -> tuple[str, str]:
         data.get(CONF_EXPLICIT_OPENAI_APIM) is True,
         data.get(CONF_CONNECTION_HEADERS_ONLY) is True,
         data.get(CONF_CUSTOM_HTTP_HEADERS),
+        data.get(CONF_CONVERSATION_HEADER),
     ]
     fingerprint = hashlib.sha256(json.dumps(authentication).encode()).hexdigest()
     return str(getattr(entry, "entry_id", "")), fingerprint

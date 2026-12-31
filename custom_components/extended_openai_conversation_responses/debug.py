@@ -7,7 +7,7 @@ for an agent. Captures are kept in memory and disappear on Home Assistant restar
 
 from __future__ import annotations
 
-from asyncio import CancelledError, TimerHandle, get_running_loop
+from asyncio import CancelledError, Task, TimerHandle, current_task, get_running_loop
 from collections import Counter, deque
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -1889,7 +1889,10 @@ class DebugProviderAttempt:
         prompt_lengths: tuple[int, int] | None = None,
         deadline: ProviderDeadline | None = None,
         after_tool: bool = False,
+        conversation_tag: str | None = None,
     ) -> None:
+        self.conversation_tag = conversation_tag
+        self.dispatch_task: Task[Any] | None = None
         self.request: DebugProviderRequest | None = None
         self.deadline = deadline
         self.after_tool = after_tool
@@ -1904,6 +1907,12 @@ class DebugProviderAttempt:
     async def create(
         self, endpoint: Any, *, camera: CameraContinuation | None = None, **kwargs: Any
     ) -> Any:
+        if self.conversation_tag:
+            trace = current_debug_trace()
+            if trace and self.conversation_tag not in trace._budget.credentials:
+                # A gateway can echo the identifier in an error or streamed reply.
+                trace._budget.credentials += (self.conversation_tag,)
+            self.dispatch_task = current_task()
         token = _ACTIVE_DEBUG_ATTEMPT.set(self)
         self.camera = camera
         measurements = TransportMeasurements()
@@ -1914,6 +1923,7 @@ class DebugProviderAttempt:
             if self.request is not None:
                 self.request.sdk_submissions = measurements.submissions
             self.camera = None
+            self.dispatch_task = None
             _ACTIVE_DEBUG_ATTEMPT.reset(token)
 
     def finish(
@@ -1968,6 +1978,14 @@ class DebugProviderAttempt:
 _ACTIVE_DEBUG_ATTEMPT: ContextVar[DebugProviderAttempt | None] = ContextVar(
     "extended_openai_debug_provider_attempt", default=None
 )
+
+
+def active_conversation_tag() -> str | None:
+    """Only the live SDK submission owns this tag, never an inherited child task."""
+    attempt = _ACTIVE_DEBUG_ATTEMPT.get()
+    if attempt is not None and attempt.dispatch_task is current_task():
+        return attempt.conversation_tag
+    return None
 
 
 class _DebugAsyncStream:

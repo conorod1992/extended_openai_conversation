@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from .agent_config import normalized_context_threshold
@@ -37,6 +37,7 @@ class ContextSummaryProvider:
     capabilities: Mapping[str, Any]
     usage: UsageManager | None
     moderate_azure: bool
+    conversation_tag: str | None = field(default=None, repr=False)
 
 
 def _manager(entity: Any) -> DeferredContextSummaryManager:

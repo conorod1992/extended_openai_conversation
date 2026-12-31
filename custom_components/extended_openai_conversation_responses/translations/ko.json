@@ -409,14 +409,15 @@
             },
             "custom_headers": {
                 "title": "사용자 지정 HTTP 헤더",
-                "description": "고급 · 이 연결의 모든 어시스턴트와 AI 작업에 비공개 헤더를 설정합니다. HTTP는 암호화되지 않습니다.\n\n대상 **{origin}** · 헤더 **{names}** · 계정 재정의 **{auth}** · 저장하지 않은 변경 **{count}** · 모델 목록 가져옴 **{test}**",
+                "description": "고급 · 이 연결의 모든 어시스턴트와 AI 작업에 비공개 헤더를 설정합니다. HTTP는 암호화되지 않습니다.\n\n대상 **{origin}** · 헤더 **{names}** · 계정 재정의 **{auth}** · 저장하지 않은 변경 **{count}** · 모델 목록 가져옴 **{test}**  \n대화 ID 헤더 **{conversation}**",
                 "menu_options": {
                     "header_add": "헤더 추가",
                     "header_replace": "값 교체",
                     "header_remove": "초안에서 삭제",
                     "header_test": "연결 테스트",
                     "header_save": "변경 사항 저장",
-                    "header_discard": "저장하지 않고 닫기"
+                    "header_discard": "저장하지 않고 닫기",
+                    "conversation_header": "대화 ID 헤더"
                 }
             },
             "header_value": {
@@ -448,14 +449,14 @@
             },
             "header_test": {
                 "title": "연결 테스트",
-                "description": "설정 검사가 꺼져 있어도 목록을 요청합니다. 저장하거나 개별 모델을 확인하지 않습니다.\n\n대상 **{origin}** · 헤더 **{names}** · 계정 재정의 **{auth}** · 저장하지 않은 변경 **{count}** · 모델 목록 가져옴 **{test}**",
+                "description": "설정 검사가 꺼져 있어도 목록을 요청합니다. 저장하거나 개별 모델을 확인하지 않습니다.\n\n대상 **{origin}** · 헤더 **{names}** · 계정 재정의 **{auth}** · 저장하지 않은 변경 **{count}** · 모델 목록 가져옴 **{test}**  \n대화 ID 헤더 **{conversation}**",
                 "data": {
                     "confirm": "연결 테스트"
                 }
             },
             "header_save": {
                 "title": "변경 사항 저장",
-                "description": "이 헤더로 연결을 다시 로드합니다. 테스트는 선택 사항입니다. HA는 API 키와 함께 값을 저장합니다. EOAI 비공개 내보내기에서 이 연결이 제외됩니다.\n\n대상 **{origin}** · 헤더 **{names}** · 계정 재정의 **{auth}** · 저장하지 않은 변경 **{count}** · 모델 목록 가져옴 **{test}**",
+                "description": "이 헤더로 연결을 다시 로드합니다. 테스트는 선택 사항입니다. HA는 API 키와 함께 값을 저장합니다. 비공개 내보내기에서 대화 그룹화 설정이 제외됩니다. 고정 헤더가 있으면 연결 전체가 제외됩니다.\n\n대상 **{origin}** · 헤더 **{names}** · 계정 재정의 **{auth}** · 저장하지 않은 변경 **{count}** · 모델 목록 가져옴 **{test}**  \n대화 ID 헤더 **{conversation}**",
                 "data": {
                     "confirm": "변경 사항 저장"
                 }
@@ -472,6 +473,14 @@
                 "description": "헤더가 잘못되었거나 대상이 변경되었습니다. 빈 초안으로 시작할까요? 저장하면 이전 헤더가 교체됩니다.",
                 "data": {
                     "confirm": "계속"
+                }
+            },
+            "conversation_header": {
+                "title": "대화 ID 헤더",
+                "description": "이 연결을 사용하는 모든 어시스턴트에서 **{origin}** 측이 게스트 모드 및 요약을 포함해 같은 대화의 요청을 연결할 수 있습니다. HA를 다시 시작하면 ID가 바뀝니다. HTTP는 암호화되지 않습니다. 연결 테스트에서는 ID를 전송하지 않습니다.",
+                "data": {
+                    "enabled": "불투명한 ID 전송",
+                    "name": "헤더 이름"
                 }
             }
         },
@@ -494,7 +503,9 @@
             "header_name": "공백 없이 최대 128자의 HTTP 헤더 이름을 사용하세요.",
             "header_value": "앞뒤 공백 없이 인쇄 가능한 ASCII 문자 1~8192개를 사용하세요.",
             "header_limit": "최대 32개 헤더, 총 16 KiB까지 가능합니다.",
-            "header_probe": "목록을 가져올 수 없습니다. 대상과 인증 정보를 확인하거나 꺼 둔 채 돌아가세요."
+            "header_probe": "목록을 가져올 수 없습니다. 대상과 인증 정보를 확인하거나 꺼 둔 채 돌아가세요.",
+            "conversation_header_name": "X- 뒤에 영문자, 숫자, 하이픈 또는 밑줄을 사용하여 최대 128자로 입력하세요.",
+            "conversation_header_duplicate": "다른 이름을 선택하거나 같은 이름의 고정 헤더를 삭제하세요."
         }
     },
     "selector": {

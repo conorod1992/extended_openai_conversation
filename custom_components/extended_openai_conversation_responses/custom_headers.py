@@ -140,11 +140,16 @@ class _BoundTransport(httpx.AsyncBaseTransport):
     """Use HA's pool without editing its shared headers, hooks or redirect policy."""
 
     def __init__(
-        self, shared: httpx.AsyncClient, origin: str, headers: dict[str, str]
+        self,
+        shared: httpx.AsyncClient,
+        origin: str,
+        headers: dict[str, str],
+        conversation_header: str | None = None,
     ) -> None:
         self._shared = shared
         self._origin = origin
         self._headers = headers
+        self._conversation_header = conversation_header
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url = request.url
@@ -159,13 +164,23 @@ class _BoundTransport(httpx.AsyncBaseTransport):
             stream=request.stream,
             extensions=dict(request.extensions),
         )
-        wire.headers.update(self._headers)
+        headers = self._headers
+        if (
+            self._conversation_header is not None
+            and request.method == "POST"
+            and url.path.rstrip("/").endswith(("/responses", "/chat/completions"))
+        ):
+            from .debug import active_conversation_tag
+
+            if tag := active_conversation_tag():
+                headers = {**headers, self._conversation_header: tag}
+        wire.headers.update(headers)
         try:
             response = await self._shared.send(
                 wire, stream=True, auth=None, follow_redirects=False
             )
         finally:
-            for name in self._headers:
+            for name in headers:
                 wire.headers.pop(name, None)
         if response.has_redirect_location:
             await response.aclose()
@@ -174,13 +189,23 @@ class _BoundTransport(httpx.AsyncBaseTransport):
 
 
 def scoped_client(
-    hass: HomeAssistant, record: Mapping[str, Any], base_url: str | None
+    hass: HomeAssistant,
+    record: Mapping[str, Any] | None,
+    base_url: str | None,
+    conversation_header: str | None = None,
 ) -> httpx.AsyncClient:
     """Check the binding before allocating a pool and again on every send."""
-    headers = checked({FIELD: record, "base_url": base_url})
+    data = {FIELD: record, "base_url": base_url}
+    headers = checked(data) if record is not None else {}
+    if conversation_header is not None:
+        from .conversation_header import validate_name
+
+        validate_name(conversation_header, headers)
     shared = _pool(hass)
     return httpx.AsyncClient(
-        transport=_BoundTransport(shared, record["origin"], headers),
+        transport=_BoundTransport(
+            shared, destination(data), headers, conversation_header
+        ),
         follow_redirects=False,
         trust_env=False,
         timeout=shared.timeout,
