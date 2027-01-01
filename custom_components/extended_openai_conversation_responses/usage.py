@@ -50,7 +50,7 @@ from .const import (
 from .debug import record_current_run_failure
 from .mutation_outcomes import MutationFailure, mark_mutation_failure
 from .operation_settlement import async_settle_owned_operation
-from .operational_errors import log_handled_failure
+from .operational_errors import log_handled_failure, log_recovery
 from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
@@ -2017,11 +2017,14 @@ class UsageManager:
 
         try:
             await save()
-        except Exception:
+        except Exception as err:
             self._mark_checkpoint_failed("aggregate" if aggregate else "detail")
-            _LOGGER.exception(
-                "Unable to persist usage %s; in-memory accounting remains current",
-                label,
+            log_recovery(
+                _LOGGER,
+                f"Unable to persist usage {label}. In-memory accounting remains current",
+                err,
+                advice="Check Home Assistant storage before restarting.",
+                level=logging.ERROR,
             )
 
     def _report_routine_checkpoint(self, role: str, succeeded: bool) -> None:

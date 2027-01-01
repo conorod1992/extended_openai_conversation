@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import re
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -178,6 +179,25 @@ def test_skill_loader_pattern_membership_matches_runtime(pattern, matches, addit
     assert not skill_loader_status(["calendar"], [loader], []).available
 
 
+def test_loader_pattern_budget_excludes_descheduled_time(monkeypatch):
+    """A scheduling pause during compilation must not hide a valid loader."""
+    loader = _loader()
+    schema = loader["spec"]["parameters"]
+    del schema["properties"]["file"]
+    pattern = "(?i)^f(?:i|\u0131)le$"
+    schema["patternProperties"] = {pattern: {"type": "string"}}
+    schema["additionalProperties"] = {"type": "integer"}
+    compile_pattern = re.compile
+
+    def paused_compile(value, *args, **kwargs):
+        if value == pattern:
+            time.sleep(0.025)
+        return compile_pattern(value, *args, **kwargs)
+
+    monkeypatch.setattr(re, "compile", paused_compile)
+    assert skill_loader_status(["calendar"], [loader], []).available
+
+
 def test_skill_loader_leaves_complex_pattern_membership_uncertified():
     loader = _loader()
     parameters = loader["spec"]["parameters"]
@@ -249,7 +269,7 @@ def test_skill_pattern_timing_budget_stops_certification(monkeypatch, kind):
         schema["patternProperties"] = {r"^f.le$": {"type": "string"}}
         schema["additionalProperties"] = False
     times = iter([0.0, 1.0])
-    monkeypatch.setattr(skill_availability, "monotonic", lambda: next(times, 1.0))
+    monkeypatch.setattr(skill_availability, "thread_time", lambda: next(times, 1.0))
     status = skill_loader_status(["calendar", "weather"], [loader], [])
     assert not status.available
     assert not status.loadable_skills
@@ -405,7 +425,7 @@ def test_effective_loader_requires_at_least_one_selected_installed_skill(
         return compile_pattern(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(skill_availability, "monotonic", lambda: now)
+        patch.setattr(skill_availability, "thread_time", lambda: now)
         patch.setattr(re, "compile", compile_after_delay)
         status = effective_skill_loader_status(
             ["weather", "calendar"], ["weather", "calendar"], [loader], []

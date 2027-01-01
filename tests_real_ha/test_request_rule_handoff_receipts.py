@@ -164,7 +164,8 @@ async def test_exact_power_handoff_reaches_speech_once(
     if scenario in ("drop", "skip"):
         assert "Check the result" in reply
         if scenario == "drop":
-            assert "503" in reply
+            assert "temporarily unavailable" in reply
+            assert "503" not in reply
         else:
             assert not wire.requests[0]["body"].get("tools")
     else:

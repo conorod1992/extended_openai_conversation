@@ -388,3 +388,164 @@ def test_debug_masks_only_unambiguous_metadata(name, value, prompt):
     for prefix in ("https://example.test/ ", "basic ", "Bearer "):
         assert redact_debug_text(prefix + prompt, secrets()) == "<redacted credential>"
     assert redact_debug_text(prompt, secrets(), partial=True) == "<redacted credential>"
+
+
+def test_conversation_policy_and_private_backup(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import (
+        conversation_header as policy,
+    )
+
+    name = policy.DEFAULT_NAME
+    key = policy.CONF_CONVERSATION_HEADER
+    monkeypatch.setenv("OPENAI_BASE_URL", ORIGIN + "/v1")
+    data = {
+        "api_key": "test-key",
+        key: {"name": name, "endpoint": policy.endpoint_id({})},
+    }
+    assert helpers.connection_options(data)["conversation_header"] == name
+    assert policy.configured_name({key: {"endpoint": policy.endpoint_id({})}}) is None
+    monkeypatch.setenv("OPENAI_BASE_URL", ORIGIN + "/other")
+    assert "conversation_header" not in helpers.connection_options(data)
+    for invalid in (
+        "X-Api-Key",
+        "X-Forwarded-For",
+        "X-Stainless-OS",
+        "Authorization",
+        "X-a\r\nb",
+        "X-ä",
+        "X-" + "a" * 127,
+    ):
+        with pytest.raises(ValueError):
+            policy.validate_name(invalid, {})
+    with pytest.raises(ValueError, match="header_limit"):
+        policy.validate_name(name, {f"X-{i}": "x" for i in range(32)})
+    with pytest.raises(ValueError, match="conversation_header_duplicate"):
+        policy.validate_name(name, {"x_conversation_id": "x"})
+    snapshot = {
+        "format": "extended_openai_conversation_backup",
+        "sections": {"configuration": {}},
+        "agent": {"config": {}},
+        "request_rules": {},
+        "provider_connection": data,
+    }
+    encoded = encode_document(snapshot)
+    for source in (encoded, {**encoded, "provider_connection": encode_field(data)}):
+        assert decode_document(source)["provider_connection"] == {"api_key": "test-key"}
+    with pytest.raises(ValueError, match="Invalid private provider"):
+        decode_document(encode_document({**snapshot, "provider_connection": []}))
+
+
+def test_conversation_isolation():
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses.conversation_header import (
+        conversation_tag,
+    )
+
+    runtime = SimpleNamespace(data={})
+    args = ["entry", "gateway", "assistant", "owner", False, "guest-küche"]
+    tag = conversation_tag(runtime, *args)
+    assert tag == conversation_tag(runtime, *args)
+    assert tag != conversation_tag(SimpleNamespace(data={}), *args)
+    for i, value in enumerate(
+        ["other", "other_address", "second", "user", True, "new"]
+    ):
+        changed = args.copy()
+        changed[i] = value
+        assert tag != conversation_tag(runtime, *changed)
+
+
+@pytest.mark.asyncio
+async def test_tag_only_live_attempt_and_generation_routes(hass, monkeypatch):
+    import asyncio
+
+    from custom_components.extended_openai_conversation_responses.debug import (
+        DebugProviderAttempt,
+    )
+
+    sent = []
+    name = "X-Conversation-Id"
+    tag = "eoai-" + "a" * 32
+
+    def respond(request):
+        sent.append(request.headers.get(name))
+        if len(sent) == 1:
+            return httpx.Response(
+                200,
+                headers=[
+                    ("Set-Cookie", f"correlation={tag}; Path=/"),
+                    ("Set-Cookie", "route=sticky; Path=/"),
+                ],
+            )
+        # A gateway can echo the conversation identifier back as a cookie.
+        assert request.headers.get("cookie") == "route=sticky"
+        return httpx.Response(200)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as shared:
+        monkeypatch.setattr(ch, "create_async_httpx_client", lambda hass: shared)
+        async with ch.scoped_client(hass, None, ORIGIN, name) as client:
+            url = ORIGIN + "/v1/responses"
+
+            class Endpoint:
+                async def create(self):
+                    await client.post(url)
+                    await asyncio.create_task(client.post(url))
+                    await client.get(url)
+                    for path in ("models", "embeddings", "images/generations"):
+                        await client.post(ORIGIN + "/v1/" + path)
+                    raise asyncio.CancelledError
+
+            with pytest.raises(asyncio.CancelledError):
+                await DebugProviderAttempt(conversation_tag=tag).create(Endpoint())
+            await client.post(url)
+            with pytest.raises(asyncio.CancelledError):
+                await DebugProviderAttempt(purpose="ai_task").create(Endpoint())
+            assert sent == [tag] + [None] * 12
+
+
+@pytest.mark.asyncio
+async def test_chat_tool_reflection_is_rejected_after_fragment_assembly(hass):
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError,
+    )
+    from custom_components.extended_openai_conversation_responses.request_context import (
+        _ACTIVE_TURN,
+        ConversationTurnContext,
+    )
+    from tests.test_provider_tool_protocol import (
+        _chat_chunk,
+        _chat_log,
+        _entity,
+        _FakeStream,
+    )
+
+    tag = "eoai-" + "c" * 32
+    stream = _FakeStream(
+        [
+            _chat_chunk(
+                tool_calls=[
+                    SimpleNamespace(
+                        index=0,
+                        id=call_id,
+                        function=SimpleNamespace(name=name, arguments=arguments),
+                    )
+                ]
+            )
+            for call_id, name, arguments in [
+                ("call_1", "test", '{"value":"' + tag[:16]),
+                (None, None, tag[16:] + '"}'),
+            ]
+        ]
+        + [_chat_chunk(finish_reason="tool_calls")]
+    )
+    with _ACTIVE_TURN.set(ConversationTurnContext(conversation_tag=tag)):
+        with pytest.raises(
+            ProviderStreamError, match="unexpected conversation header"
+        ) as rejected:
+            async for delta in _entity(hass, [])._transform_chat_stream(
+                _chat_log(hass), stream
+            ):
+                assert "tool_calls" not in delta
+        assert tag not in str(rejected.value)

@@ -764,6 +764,15 @@ async def test_hybrid_memory_pagination_keeps_the_first_pages_ranking():
     entity._memory = memory
     arguments = {"query": "kitchen", "limit": 1}
     context = _llm_context()
+    lexical = _agent()
+    lexical._memory = memory
+    with pytest.raises(ValueError, match="Hybrid ranking is unavailable"):
+        await lexical._async_execute_memory_tool(
+            "search", {**arguments, "ranking": "hybrid"}, context
+        )
+    page = await lexical._async_execute_memory_tool("search", arguments, context)
+    assert page["ranking"] == "lexical"
+    assert "ranking_revision" not in page
     first = await entity._async_execute_memory_tool("search", arguments, context)
     assert first["ranking"] == "lexical"
     assert first["memories"][0]["memory_id"] == "m000"
@@ -787,6 +796,10 @@ async def test_hybrid_memory_pagination_keeps_the_first_pages_ranking():
         "ranking": fresh["ranking"],
         "ranking_revision": fresh["ranking_revision"],
     }
+    with pytest.raises(ValueError, match="Hybrid ranking changed"):
+        await entity._async_execute_memory_tool(
+            "search", {**continuation, "ranking_revision": "0" * 64}, context
+        )
     hybrid_second = await entity._async_execute_memory_tool("search", continuation, context)
     assert hybrid_second["memories"][0]["memory_id"] == "m000"
     with pytest.raises(ValueError, match="Hybrid ranking changed"):

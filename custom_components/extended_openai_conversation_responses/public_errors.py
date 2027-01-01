@@ -54,6 +54,7 @@ class SanitizedBackendError(HomeAssistantError):
         super().__init__(
             "Function execution failed. Check the tool configuration and permissions."
         )
+        self.reported = False
 
 
 _INCOMPLETE_VALIDATION = (

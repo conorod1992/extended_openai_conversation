@@ -60,7 +60,11 @@ def test_release_enhanced_drops_only_the_two_reviewed_planner_cases():
     all_cases = expected_cases(contract, "feature-crossroads")
     release_cases = expected_cases(contract, "feature-crossroads", release=True)
     assert len(all_cases - release_cases) == 2
-    assert len(release_cases) == 334
+    assert len(release_cases) == 335
+    assert (
+        "tests/test_skill_availability.py::test_loader_pattern_budget_excludes_descheduled_time"
+        in release_cases
+    )
     assert {
         "tests_real_ha/test_assist_streaming_speech_processing.py"
         f"::test_tts_preserves_conditions_and_never_acts_on_text[{case}]"

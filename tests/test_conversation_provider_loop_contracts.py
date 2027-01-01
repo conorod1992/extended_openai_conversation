@@ -532,7 +532,7 @@ async def test_conversation_provider_failure_before_output(hass, monkeypatch) ->
 
     assert client.responses.create.await_count == 1
     assert result.response.error_code is not None
-    assert "Could not connect to provider" in result.response.speech["plain"]["speech"]
+    assert "connection to the AI service timed out" in result.response.speech["plain"]["speech"]
     entity._execute_function_tool.assert_not_awaited()
     continuity.async_record_success.assert_not_awaited()
     continuity.async_release.assert_awaited_once_with("device:kitchen", "claim-token")
@@ -550,7 +550,7 @@ async def test_conversation_missing_usable_output(hass, monkeypatch) -> None:
 
     assert client.responses.create.await_count == 1
     assert result.response.error_code is not None
-    assert "completed without assistant output" in result.response.speech["plain"]["speech"]
+    assert "didn't receive a usable answer" in result.response.speech["plain"]["speech"]
     entity._execute_function_tool.assert_not_awaited()
     continuity.async_record_success.assert_not_awaited()
     continuity.async_release.assert_awaited_once()
@@ -584,7 +584,7 @@ async def test_conversation_tool_budget_exhausted(hass, monkeypatch) -> None:
     assert "tool_choice" not in second_request
     assert result.response.error_code is not None
     assert (
-        "function 'lookup' does not exist" in result.response.speech["plain"]["speech"]
+        "That action isn't available to this assistant." in result.response.speech["plain"]["speech"]
     )
     continuity.async_record_success.assert_not_awaited()
     continuity.async_release.assert_awaited_once()
@@ -610,7 +610,7 @@ async def test_conversation_followup_provider_failure(hass, monkeypatch) -> None
     assert client.responses.create.await_count == 2
     entity._execute_function_tool.assert_awaited_once()
     assert result.response.error_code is not None
-    assert "Could not connect to provider" in result.response.speech["plain"]["speech"]
+    assert "connection to the AI service timed out" in result.response.speech["plain"]["speech"]
     tool_results = [
         item
         for item in logs[0].content

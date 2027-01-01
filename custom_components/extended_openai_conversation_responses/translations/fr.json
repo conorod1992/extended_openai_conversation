@@ -409,14 +409,15 @@
             },
             "custom_headers": {
                 "title": "En-têtes HTTP personnalisés",
-                "description": "Avancé · En-têtes privés pour tous les assistants et tâches IA de cette connexion. HTTP est en clair.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**",
+                "description": "Avancé · En-têtes privés pour tous les assistants et tâches IA de cette connexion. HTTP est en clair.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**  \nEn-tête d’identifiant de conversation **{conversation}**",
                 "menu_options": {
                     "header_add": "Ajouter un en-tête",
                     "header_replace": "Remplacer la valeur",
                     "header_remove": "Retirer du brouillon",
                     "header_test": "Tester la connexion",
                     "header_save": "Enregistrer les modifications",
-                    "header_discard": "Fermer sans enregistrer"
+                    "header_discard": "Fermer sans enregistrer",
+                    "conversation_header": "En-tête d’identifiant de conversation"
                 }
             },
             "header_value": {
@@ -448,14 +449,14 @@
             },
             "header_test": {
                 "title": "Tester la connexion",
-                "description": "Demander la liste même si la vérification est désactivée. Aucun enregistrement ni test des modèles individuels.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**",
+                "description": "Demander la liste même si la vérification est désactivée. Aucun enregistrement ni test des modèles individuels.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**  \nEn-tête d’identifiant de conversation **{conversation}**",
                 "data": {
                     "confirm": "Tester la connexion"
                 }
             },
             "header_save": {
                 "title": "Enregistrer les modifications",
-                "description": "Recharger cette connexion avec ces en-têtes. Test facultatif. HA conserve les valeurs avec la clé API. EOAI exclut cette connexion des exports privés.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**",
+                "description": "Recharger cette connexion avec ces en-têtes. Test facultatif. HA conserve les valeurs avec la clé API. Les exports privés excluent le regroupement des conversations et, en présence d’en-têtes statiques, toute la connexion.\n\nDestination **{origin}** · En-têtes **{names}** · Remplacements de compte **{auth}** · Modifications non enregistrées **{count}** · Liste des modèles obtenue **{test}**  \nEn-tête d’identifiant de conversation **{conversation}**",
                 "data": {
                     "confirm": "Enregistrer les modifications"
                 }
@@ -472,6 +473,14 @@
                 "description": "En-têtes invalides ou destination modifiée. Repartir de zéro ? Enregistrer remplacera les anciens en-têtes.",
                 "data": {
                     "confirm": "Continuer"
+                }
+            },
+            "conversation_header": {
+                "title": "En-tête d’identifiant de conversation",
+                "description": "Pour tous les assistants de cette connexion, **{origin}** pourra regrouper les requêtes d’une même conversation, y compris en mode invité et pour les résumés. L’identifiant change au redémarrage de HA. HTTP n’est pas chiffré. Le test de connexion n’envoie aucun identifiant.",
+                "data": {
+                    "enabled": "Envoyer un identifiant opaque",
+                    "name": "Nom de l’en-tête"
                 }
             }
         },
@@ -494,7 +503,9 @@
             "header_name": "Nom d’en-tête HTTP sans espaces, 128 caractères maximum.",
             "header_value": "1 à 8192 caractères ASCII imprimables sans espaces aux extrémités.",
             "header_limit": "32 en-têtes et 16 Kio maximum au total.",
-            "header_probe": "Liste indisponible. Vérifiez la destination et les identifiants ou laissez désactivé pour revenir."
+            "header_probe": "Liste indisponible. Vérifiez la destination et les identifiants ou laissez désactivé pour revenir.",
+            "conversation_header_name": "Utilisez X- suivi de lettres, chiffres, tirets ou traits de soulignement, dans la limite de 128 caractères.",
+            "conversation_header_duplicate": "Choisissez un autre nom ou supprimez l’en-tête statique du même nom."
         }
     },
     "selector": {

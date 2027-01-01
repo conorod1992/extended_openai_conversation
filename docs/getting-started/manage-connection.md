@@ -16,7 +16,7 @@ refresh it and check the provider before entering the key again.
 If a gateway requires extra credentials or routing information, open
 **Settings → Devices & services → Extended OpenAI Conversation (Responses)**
 and choose **Configure → Custom HTTP headers** on its provider entry.
-Only active administrators can edit these settings. They apply to every
+Only active administrators can edit these settings. Static headers apply to every
 assistant and AI Task sharing this connection, including model checks,
 embeddings and image generation.
 
@@ -77,6 +77,46 @@ long credential, EOAI stops saving the contents of later events in that
 response stream. The assistant still receives the response and EOAI can
 still record its completion status. Treat traces as private because a provider
 can transform or echo parts of a credential.
+
+### Group requests by conversation
+
+If you use a gateway to track cost or trace tool calls, open **Configure →
+Custom HTTP headers → Conversation ID header**. This option starts off.
+Check the destination, enable **Send an opaque ID**, then choose **Save
+changes** and confirm. Use HTTPS. Anyone who sees the header can link
+requests, including those in Guest Mode. A gateway may log the value or
+forward it upstream.
+
+The default name is `X-Conversation-Id`. For a gateway with a different
+convention, choose an unused `X-` name. The name counts towards the header
+limits above. Remove any static header with the same name first. With
+[LiteLLM](https://docs.litellm.ai/docs/proxy/cache_aware_routing), try
+`x-litellm-session-id`. Check whether your proxy already supplies
+`x-litellm-trace-id`, which can take precedence. If your reverse proxy maps
+`X-Conversation-Id` to OpenTelemetry baggage, keep the name that mapping
+expects. Check trace attributes and spend records separately.
+
+EOAI sends an opaque value such as `eoai-` followed by 32 hexadecimal
+characters. It uses a fresh random key each time Home Assistant starts.
+The header contains no raw conversation, user, assistant or guest ID.
+Changing the approved provider address also changes the ID. Separate
+assistants, user scopes and Guest Mode have separate groups.
+Grouping follows conversation continuity. With Home Assistant's default
+behaviour, separate voice commands may start separate conversations.
+
+- Both Chat Completions and Responses include the header on conversation
+  requests, tool rounds, supported camera follow-ups and context summaries.
+- Standalone AI Tasks, embeddings, image query actions, model checks and
+  assistant tests omit it. Grouped costs can therefore exclude some usage.
+- **Test connection** checks model listing only. To verify grouping, send two
+  messages in one Assist chat, then start a new chat. At the gateway, expect
+  the same value twice and a different value in the new chat. EOAI keeps the
+  header value out of Request Debugging. Existing chat details can still
+  contain Home Assistant's own conversation ID.
+- To stop grouping, turn off **Send an opaque ID** and save. Changing the
+  provider address, including its path, requires fresh approval. Redirects
+  are blocked. EOAI private exports omit this permission. Using this option
+  alone still allows the provider connection to be exported.
 
 ## Change provider or endpoint
 

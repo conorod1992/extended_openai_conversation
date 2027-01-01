@@ -36,6 +36,7 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_COMPATIBLE_REPLIES,
     CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CONVERSATION_HEADER,
     CONF_CURRENT_DATETIME_ENABLED,
     CONF_CUSTOM_HTTP_HEADERS,
     CONF_EXPLICIT_OPENAI_APIM,
@@ -58,6 +59,7 @@ from .model_catalog import compatibility_capabilities, model_metadata
 from .provider_errors import (
     ProviderStreamError,
     classify_config_provider_error,
+    log_provider_failure,
     provider_transport_error,
     raise_for_provider_error,
 )
@@ -544,6 +546,11 @@ def connection_options(data: Mapping[str, Any]) -> dict[str, Any]:
         options["connection_headers_only"] = True
     if CONF_CUSTOM_HTTP_HEADERS in data:
         options["custom_headers"] = data[CONF_CUSTOM_HTTP_HEADERS] or {}
+    if CONF_CONVERSATION_HEADER in data:
+        from .conversation_header import configured_name
+
+        if name := configured_name(data):
+            options["conversation_header"] = name
     return options
 
 
@@ -623,6 +630,7 @@ async def get_authenticated_client(
     listed_models: list[str] | None = None,
     connection_headers_only: bool = False,
     custom_headers: Mapping[str, Any] | None = None,
+    conversation_header: str | None = None,
 ) -> AsyncClient:
     """Build the provider client and validate credentials with a model probe."""
 
@@ -658,13 +666,15 @@ async def get_authenticated_client(
     # turn budget and send a post-action prompt again without a new receipt.
     client: AsyncClient
     transport: Any
-    if custom_headers is None:
+    if custom_headers is None and conversation_header is None:
         transport = get_async_client(hass)
     else:
         from .custom_headers import scoped_client
 
         try:
-            transport = scoped_client(hass, custom_headers, base_url)
+            transport = scoped_client(
+                hass, custom_headers, base_url, conversation_header
+            )
         except (ValueError, HomeAssistantError) as _err:
             raise ProviderEndpointError(
                 "Review or remove Custom HTTP headers in Configure before changing destination."
@@ -723,12 +733,16 @@ async def get_authenticated_client(
             or classify_config_provider_error(err) == "invalid_auth"
         ):
             raise
+        probe_failure: BaseException = err
     except (TimeoutError, ConnectionError, httpx.RequestError) as err:
         if not allow_transient_probe_failure:
             raise provider_transport_error(err) from err
-    except APIConnectionError:
+        probe_failure = provider_transport_error(err)
+        probe_failure.__cause__ = err
+    except APIConnectionError as err:
         if not allow_transient_probe_failure:
             raise
+        probe_failure = err
     except APIStatusError as err:
         if not allow_transient_probe_failure or err.status_code not in (
             429,
@@ -738,8 +752,16 @@ async def get_authenticated_client(
             504,
         ):
             raise
+        probe_failure = err
     else:
         # Returning a client alone is not evidence that authentication passed.
         if on_probe_success is not None:
             on_probe_success()
+        return client
+    log_provider_failure(
+        _LOGGER,
+        "Setup continued without verifying the provider model list",
+        probe_failure,
+        degraded=True,
+    )
     return client

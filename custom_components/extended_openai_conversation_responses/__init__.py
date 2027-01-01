@@ -408,7 +408,7 @@ async def async_setup_entry(
         else:
             log_provider_failure(
                 _LOGGER,
-                f"Provider setup failed entry={getattr(entry, 'entry_id', 'unknown')}",
+                "Provider setup failed",
                 err,
             )
             setup_error = ConfigEntryNotReady(provider_log_remediation(err))

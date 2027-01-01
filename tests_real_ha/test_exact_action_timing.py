@@ -3095,7 +3095,9 @@ async def test_malformed_native_selector_is_refused_before_any_effect(
     result = await _converse(hass, agent, "Increment the named test counter")
     await hass.async_block_till_done()
     assert result.response.error_code
-    assert "list[0].service_data.entity_id" in result.response.speech["plain"]["speech"]
+    speech = result.response.speech["plain"]["speech"]
+    assert "Which device should I use" in speech
+    assert "service_data" not in speech
     assert len(wire.requests) == 1
     assert hass.states.get(target).state == "0"
     assert not dispatches

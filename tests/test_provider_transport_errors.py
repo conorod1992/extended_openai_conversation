@@ -217,5 +217,5 @@ async def test_conversation_returns_retryable_provider_error_for_timeout() -> No
 
     assert entity._usage.failed == ["ProviderTransportError"]
     assert result.conversation_id == "conversation"
-    assert "Could not connect to provider" in result.response.speech["plain"]["speech"]
+    assert "couldn't reach the AI service" in result.response.speech["plain"]["speech"]
     entity.entry.async_start_reauth.assert_not_called()

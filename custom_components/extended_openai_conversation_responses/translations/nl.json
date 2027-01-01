@@ -409,14 +409,15 @@
             },
             "custom_headers": {
                 "title": "Aangepaste HTTP-headers",
-                "description": "Geavanceerd · Privéheaders voor alle assistenten en AI-taken van deze verbinding. HTTP is onversleuteld.\n\nBestemming **{origin}** · Headers **{names}** · Accountoverschrijvingen **{auth}** · Niet-opgeslagen wijzigingen **{count}** · Modellijst ontvangen **{test}**",
+                "description": "Geavanceerd · Privéheaders voor alle assistenten en AI-taken van deze verbinding. HTTP is onversleuteld.\n\nBestemming **{origin}** · Headers **{names}** · Accountoverschrijvingen **{auth}** · Niet-opgeslagen wijzigingen **{count}** · Modellijst ontvangen **{test}**  \nHeader voor gespreks-ID **{conversation}**",
                 "menu_options": {
                     "header_add": "Header toevoegen",
                     "header_replace": "Waarde vervangen",
                     "header_remove": "Uit concept verwijderen",
                     "header_test": "Verbinding testen",
                     "header_save": "Wijzigingen opslaan",
-                    "header_discard": "Sluiten zonder opslaan"
+                    "header_discard": "Sluiten zonder opslaan",
+                    "conversation_header": "Header voor gespreks-ID"
                 }
             },
             "header_value": {
@@ -448,14 +449,14 @@
             },
             "header_test": {
                 "title": "Verbinding testen",
-                "description": "Vraag de modellijst op, ook bij uitgeschakelde controles. Slaat niets op en test geen afzonderlijke modellen.\n\nBestemming **{origin}** · Headers **{names}** · Accountoverschrijvingen **{auth}** · Niet-opgeslagen wijzigingen **{count}** · Modellijst ontvangen **{test}**",
+                "description": "Vraag de modellijst op, ook bij uitgeschakelde controles. Slaat niets op en test geen afzonderlijke modellen.\n\nBestemming **{origin}** · Headers **{names}** · Accountoverschrijvingen **{auth}** · Niet-opgeslagen wijzigingen **{count}** · Modellijst ontvangen **{test}**  \nHeader voor gespreks-ID **{conversation}**",
                 "data": {
                     "confirm": "Verbinding testen"
                 }
             },
             "header_save": {
                 "title": "Wijzigingen opslaan",
-                "description": "Herlaad deze verbinding met de getoonde headers. Test optioneel. HA bewaart waarden bij de API-sleutel. EOAI laat deze verbinding weg uit privé-exports.\n\nBestemming **{origin}** · Headers **{names}** · Accountoverschrijvingen **{auth}** · Niet-opgeslagen wijzigingen **{count}** · Modellijst ontvangen **{test}**",
+                "description": "Herlaad deze verbinding met de getoonde headers. Test optioneel. HA bewaart waarden bij de API-sleutel. Privé-exports slaan de gespreksgroepering over en bij statische headers de hele verbinding.\n\nBestemming **{origin}** · Headers **{names}** · Accountoverschrijvingen **{auth}** · Niet-opgeslagen wijzigingen **{count}** · Modellijst ontvangen **{test}**  \nHeader voor gespreks-ID **{conversation}**",
                 "data": {
                     "confirm": "Wijzigingen opslaan"
                 }
@@ -472,6 +473,14 @@
                 "description": "Ongeldige headers of gewijzigde bestemming. Leeg beginnen? Opslaan vervangt de oude headers.",
                 "data": {
                     "confirm": "Doorgaan"
+                }
+            },
+            "conversation_header": {
+                "title": "Header voor gespreks-ID",
+                "description": "Voor alle assistenten op deze verbinding kan **{origin}** verzoeken uit hetzelfde gesprek koppelen, ook in gastmodus en bij samenvattingen. De ID verandert na een herstart van HA. HTTP is onversleuteld. De verbindingstest stuurt geen ID.",
+                "data": {
+                    "enabled": "Een ondoorzichtige ID versturen",
+                    "name": "Headernaam"
                 }
             }
         },
@@ -494,7 +503,9 @@
             "header_name": "HTTP-headernaam zonder spaties, maximaal 128 tekens.",
             "header_value": "1–8192 afdrukbare ASCII-tekens zonder spaties aan de uiteinden.",
             "header_limit": "Maximaal 32 headers en samen 16 KiB.",
-            "header_probe": "Modellijst niet beschikbaar. Controleer bestemming en toegang of laat uit om terug te gaan."
+            "header_probe": "Modellijst niet beschikbaar. Controleer bestemming en toegang of laat uit om terug te gaan.",
+            "conversation_header_name": "Gebruik X- gevolgd door letters, cijfers, koppeltekens of onderstrepingstekens, maximaal 128 tekens.",
+            "conversation_header_duplicate": "Kies een andere naam of verwijder de gelijknamige vaste header."
         }
     },
     "selector": {

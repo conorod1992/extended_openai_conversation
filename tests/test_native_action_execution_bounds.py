@@ -222,3 +222,43 @@ def test_native_batch_envelope_is_required_for_dispatch_and_replay(replay):
     prepared = prepare_execution_arguments(config, {"list": actions}, replay=replay)
     assert len(prepared["list"]) == 1
     assert prepared["list"][0]["domain"] == actions[0]["domain"]
+
+
+@pytest.mark.asyncio
+async def test_native_object_shortcut_requires_unrestricted_schema_and_no_projection(
+    hass, monkeypatch
+):
+    from custom_components.extended_openai_conversation_responses import (
+        native_action_plan as plan,
+    )
+
+    calls = []
+
+    def check(schema, instance, queries):
+        calls.append((schema, queries))
+        raise OSError("validation unavailable")
+
+    monkeypatch.setattr(plan, "match_native_schema_keys", check)
+    schema = {"type": "object", "additionalProperties": True}
+    action = _service_action()
+
+    async def prepare(parameters, arguments):
+        return await plan._async_without_authored_inputs(
+            hass, "execute_service_single", arguments, parameters, arguments
+        )
+
+    assert await prepare(schema, action) is action
+    assert not calls
+    for parameters, arguments in (
+        ({**schema, "required": ["confirmation"]}, action),
+        ({**schema, "additionalProperties": False}, action),
+        (schema, {**action, "extra": 1}),
+    ):
+        with pytest.raises(plan.FunctionValidationInfrastructureError):
+            await prepare(parameters, arguments)
+    with pytest.raises(plan.FunctionValidationInfrastructureError):
+        await plan._async_without_authored_inputs(
+            hass, "execute_service_single", action, schema, None
+        )
+    assert len(calls) == 4
+    assert calls[2][1] == {(): {"extra"}}

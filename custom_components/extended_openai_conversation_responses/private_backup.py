@@ -10,7 +10,7 @@ import yaml
 
 from .backup_input import check_decoded_structure
 from .bounded_json import check_redaction_budget
-from .const import CONF_CUSTOM_HTTP_HEADERS
+from .const import CONF_CONVERSATION_HEADER, CONF_CUSTOM_HTTP_HEADERS
 from .strict_json import check_document_unicode
 from .yaml_serialization import YamlLimits, load_unicode_yaml
 
@@ -90,7 +90,11 @@ def encode_document(snapshot: dict[str, Any]) -> dict[str, Any]:
         if isinstance(connection, Mapping) and CONF_CUSTOM_HTTP_HEADERS in connection:
             result.pop("provider_connection")
         else:
-            result["provider_connection"] = encode_field(result["provider_connection"])
+            # Portable backups cannot grant a gateway permission to link turns.
+            if isinstance(connection, Mapping):
+                connection = dict(connection)
+                connection.pop(CONF_CONVERSATION_HEADER, None)
+            result["provider_connection"] = encode_field(connection)
     return result
 
 
@@ -108,6 +112,7 @@ def decode_document(document: Mapping[str, Any]) -> dict[str, Any]:
         result["provider_connection"] = decode_field(result["provider_connection"])
         if not isinstance(result["provider_connection"], dict):
             raise ValueError("Invalid private provider connection")
+        result["provider_connection"].pop(CONF_CONVERSATION_HEADER, None)
         if CONF_CUSTOM_HTTP_HEADERS in result["provider_connection"]:
             # Never restore a fallback key or route without its original headers.
             check_decoded_structure(result)

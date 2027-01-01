@@ -21,11 +21,14 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_CONVERSATION_CONTINUITY,
     CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
     CONF_MEMORY_MODE,
+    CONF_MEMORY_RETRIEVAL_MODE,
     CONF_SHARED_MEMORY_MODE,
     CONF_TEMPORARY_MEMORY,
     CONF_VOICE_SCOPE_POLICY,
+    CONVERSATION_CONTINUITY_HA_DEFAULT,
     CONVERSATION_CONTINUITY_USER,
     MEMORY_MODE_MANUAL,
+    MEMORY_RETRIEVAL_HYBRID,
     SHARED_MEMORY_EXPLICIT,
     TEMPORARY_MEMORY_BALANCED,
 )
@@ -104,16 +107,20 @@ async def _memory_agent(
     hass: HomeAssistant, api_mode: str, *, shared_mode: str | None = None,
     memory_mode: str = MEMORY_MODE_MANUAL,
     voice_scope: str | None = None,
+    hybrid: bool = False,
+    continuity: str = CONVERSATION_CONTINUITY_USER,
 ):
     """Load a genuine conversation agent with both Memory systems enabled."""
     options = {
         CONF_API_MODE: api_mode,
         CONF_CHAT_MODEL: "gpt-5.6",
-        CONF_CONVERSATION_CONTINUITY: CONVERSATION_CONTINUITY_USER,
+        CONF_CONVERSATION_CONTINUITY: continuity,
         CONF_MEMORY_MODE: memory_mode,
         CONF_MEMORY_AUTO_RETRIEVE_LIMIT: 3,
         CONF_TEMPORARY_MEMORY: TEMPORARY_MEMORY_BALANCED,
     }
+    if hybrid:
+        options[CONF_MEMORY_RETRIEVAL_MODE] = MEMORY_RETRIEVAL_HYBRID
     if shared_mode is not None:
         options[CONF_SHARED_MEMORY_MODE] = shared_mode
     if voice_scope is not None:
@@ -440,6 +447,10 @@ async def test_memory_search_with_only_query_remains_optional_on_provider_wire(
     else:
         assert "strict" not in memory_search
     assert memory_search["parameters"]["required"] == ["query"]
+    fields = memory_search["parameters"]["properties"]
+    assert "Omit ranking on the first page" in fields["ranking"]["description"]
+    assert "next_offset" in fields["ranking"]["description"]
+    assert "only when continuing a hybrid page" in fields["ranking_revision"]["description"]
     returned = _memory_tool_result(wire.requests[1]["body"], api_mode)
     assert [item["content"] for item in returned["memories"]] == [
         "The lounge heating target is 19 C."
@@ -844,3 +855,74 @@ async def test_direct_household_save_works_in_shared_explicit_mode_on_provider_w
     assert stored[0].content == "The pantry shelves are green."
     assert stored[0].source == "explicit"
     assert await agent._memory.async_list(_USER_ID) == []
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("hybrid", [False, True])
+async def test_short_memory_topic_reaches_only_the_owners_provider_requests(
+    hass, monkeypatch, api_mode, hybrid
+):
+    """Check automatic prompts and actual memory_search results on fresh turns."""
+    from uuid import uuid4
+
+    from custom_components.extended_openai_conversation_responses.memory import (
+        EmbeddingBatch,
+    )
+
+    MockUser(id=_USER_ID, is_owner=True).add_to_hass(hass)
+    _, agent = await _memory_agent(
+        hass, api_mode, hybrid=hybrid, continuity=CONVERSATION_CONTINUITY_HA_DEFAULT
+    )
+    fact = "The spare key is under the blue flowerpot"
+    private = "The spare key is in the private red box"
+    await agent._memory.async_add(_USER_ID, fact, "home", "explicit")
+    await agent._memory.async_add(_FOREIGN_USER_ID, private, "home", "explicit")
+    embedded = []
+
+    async def embed(batch, *, model):
+        embedded.extend(batch)
+        return EmbeddingBatch(
+            [[1.0, 0.0] if fact in text else [0.0, 1.0] for text in batch], "fixture"
+        )
+
+    if hybrid:
+        monkeypatch.setattr(agent, "_async_create_embeddings", embed)
+    text, tool = (
+        (_chat_sse_text, _chat_sse_tool_call)
+        if api_mode == API_MODE_CHAT_COMPLETIONS
+        else (_responses_sse_text, _responses_sse_tool_call)
+    )
+    question = "Where is the spare key?"
+    reminder = "Can you help me recall what we said about this before?"
+    explicit = tool(_TOOL_CALL_ID, "memory_search", {"query": f"{question} {reminder}"})
+    prompts = (
+        f"{question} Thanks, you're a star!",
+        f"Hello there! I hope you slept well. {question}",
+        f"{question} I need to make a note.",
+        f"{question} {reminder}",
+        f"“{question}”",
+        "Where is the spare key ?!",
+        f"Hello there! {question} I need to make a note. Thank you!",
+    )
+    final = text("Done.")
+    wire = _install_wire(
+        monkeypatch, agent, [final] * (len(prompts) + 1) + [explicit, final]
+    )
+    for prompt in (*prompts, f"Where is the umbrella? {reminder}"):
+        result = await _say(hass, agent, prompt, conversation_id=uuid4().hex)
+        assert _speech(result) == "Done."
+        assert (fact in _request_text(wire.requests[-1]["body"])) == (prompt in prompts)
+    result = await _say(
+        hass, agent, "Find my saved records.", conversation_id=uuid4().hex
+    )
+    assert _speech(result) == "Done."
+    assert len(wire.requests) == len(prompts) + 3
+    assert fact not in _request_text(wire.requests[-2]["body"])
+    returned = _memory_tool_result(wire.requests[-1]["body"], api_mode)
+    assert [item["content"] for item in returned["memories"]] == [fact]
+    assert all(
+        private not in _request_text(request["body"]) for request in wire.requests
+    )
+    assert all(private not in text for text in embedded)
+    if hybrid:
+        assert all(prompt in embedded for prompt in prompts)

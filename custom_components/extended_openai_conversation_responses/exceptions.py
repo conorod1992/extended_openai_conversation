@@ -204,6 +204,7 @@ class EffectOutcomeUnknown(HomeAssistantError):
     """An attempted effect could not be confirmed."""
 
     def __init__(self, detail: str = "", *, lookup_failed: bool = False) -> None:
+        self.reported = False
         self.lookup_failed = lookup_failed
         message = (
             "I couldn't retrieve the data from Home Assistant. Check for earlier changes before retrying."

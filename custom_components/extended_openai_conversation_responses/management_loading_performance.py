@@ -68,7 +68,7 @@ from .management_setup_health import (
     memory_health_facts,
 )
 from .memory import async_get_memory, get_memory_mode
-from .operational_errors import log_handled_failure
+from .operational_errors import log_handled_failure, log_recovery
 from .read_only import read_only_enabled
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
@@ -460,6 +460,40 @@ async def async_overview_primary(
     return result
 
 
+async def _async_shared_exposure_count(hass: HomeAssistant) -> int | None:
+    """Share a pending display scan, never a completed count or authorization."""
+    from .management_setup_health import _exposed_entity_count
+
+    key = f"{DOMAIN}.overview_exposure_read"
+    pending: asyncio.Future[int | None] | None = hass.data.get(key)
+    if pending is None:
+        loop = asyncio.get_running_loop()
+        result: asyncio.Future[int | None] = loop.create_future()
+        hass.data[key] = pending = result
+
+        def scan() -> None:
+            # Drop the slot before scanning. Even a same-turn refresh following
+            # an exposure, registry or state edit gets a new authoritative read.
+            hass.data.pop(key, None)
+            try:
+                result.set_result(_exposed_entity_count(hass))
+            except asyncio.CancelledError:
+                result.cancel()
+            except Exception as err:
+                # Report once per scan, even if every shielded waiter has left.
+                # An exception on an abandoned Future would leak to HA's loop.
+                result.set_result(None)
+                log_recovery(
+                    _LOGGER,
+                    "Overview could not count entities exposed to Assist",
+                    err,
+                    advice="Check Voice assistants → Expose, then refresh Overview.",
+                )
+
+        loop.call_soon(scan)
+    return await asyncio.shield(pending)
+
+
 async def async_overview_detail(
     hass: HomeAssistant,
     entry: Any,
@@ -575,13 +609,7 @@ async def async_overview_detail(
         if group_repair is not None:
             health["invalid_group_count"] = len(group_repair.group_issues)
         function_tools_ms = _ms(phase)
-        try:
-            from .management_setup_health import _exposed_entity_count
-
-            exposure = _exposed_entity_count(hass)
-        except Exception as err:
-            log_handled_failure(_LOGGER, "Overview Assist exposure unavailable", err)
-            exposure = None
+        exposure = await _async_shared_exposure_count(hass)
         return {
             "kind": kind,
             "agent": {

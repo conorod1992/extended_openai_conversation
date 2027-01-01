@@ -475,6 +475,7 @@ jobs:
             tests_real_ha/test_persisted_startup_migration.py \
             tests_real_ha/test_broadcast_registry_targets.py \
             tests_real_ha/test_provider_wire_e2e.py \
+            tests_real_ha/test_conversation_header.py \
             tests_real_ha/test_fixture_store_isolation.py::test_immediate_eoai_saves_reach_disk \
             tests_real_ha/test_fixture_store_isolation.py::test_failed_edit_never_piggybacks_on_unrelated_save \
             tests_real_ha/test_fixture_store_isolation.py::test_checkpoint_cannot_hide_the_result_of_an_explicit_save \

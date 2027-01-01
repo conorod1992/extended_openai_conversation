@@ -1098,6 +1098,7 @@ for (const failedKind of ["usage", "memory", "knowledge", "guest_mode", "setup_h
   assert.equal(panel._sectionCache.has(key), false);
   pending.get(failedKind).reject(new Error(`${failedKind} unavailable`));
   await Promise.resolve();
+  await Promise.resolve(); // Let the coalesced render finish before checking cache publication.
   assert.equal(panel._busy, false);
   assert.equal(panel._error, null);
   assert.deepEqual(panel._result.load_errors.map(issue => issue.key), [failedKind]);

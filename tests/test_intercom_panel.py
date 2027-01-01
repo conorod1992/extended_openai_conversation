@@ -309,3 +309,54 @@ async def test_shortcut_write_failure_is_never_acknowledged(hass, monkeypatch):
     await _call_handler(hass, connection, {"id": 42, "action": "set_builtin_voice_command", "enabled": False})
     connection.send_result.assert_not_called()
     connection.send_error.assert_called_once_with(42, "invalid_request", "disk full")
+
+
+@pytest.mark.asyncio
+async def test_status_and_poll_revision_follow_live_permissions(hass, monkeypatch):
+    """Collapsed reads skip history, and unchanged polls still renew retry tokens."""
+    target = "assist_satellite.study"
+    pending = [{"targets": [target], "deliveries": {}, "origin_device_id": "private"}]
+    manager = SimpleNamespace(
+        enabled=True,
+        builtin_voice_command=False,
+        pending=lambda: pending,
+        history=Mock(return_value=[]),
+        terminal_history=Mock(return_value=[]),
+        catalog=Mock(return_value={"satellites": []}),
+        retry_token=Mock(side_effect=["first", "second", "third"]),
+    )
+    monkeypatch.setattr(
+        intercom_panel, "async_get_intercom", AsyncMock(return_value=manager)
+    )
+    connection = _connection(is_admin=False)
+    check = connection.user.permissions.check_entity
+
+    async def read(action, **options):
+        await _call_handler(hass, connection, {"id": 1, "action": action, **options})
+        return connection.send_result.call_args.args[1]
+
+    check.return_value = False
+    assert await read("status") == {
+        "enabled": True,
+        "can_manage": False,
+        "has_pending": False,
+    }
+    connection.user.is_admin = True
+    assert (await read("status"))["has_pending"]
+    connection.user.is_admin = False
+    check.return_value = True
+    assert (await read("status"))["has_pending"]
+    manager.catalog.assert_not_called()
+    manager.history.assert_not_called()
+    manager.terminal_history.assert_not_called()
+    initial = await read("snapshot", revision="")
+    assert initial["pending"][0]["origin_device_id"] is None
+    revision = initial["revision"]
+    assert await read("snapshot", revision=revision) == {
+        "unchanged": True,
+        "revision": revision,
+        "retry_token": "second",
+    }
+    check.return_value = False
+    revoked = await read("snapshot", revision=revision)
+    assert revoked["pending"] == [] and revoked["revision"] != revision

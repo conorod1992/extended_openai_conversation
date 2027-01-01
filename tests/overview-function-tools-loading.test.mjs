@@ -135,3 +135,28 @@ console.log("Overview Function Tools loading regressions passed.");
     console.error = error;
   }
 }
+
+{
+  const {panel,pending} = panelFor({loading:true});
+  let renders = 0;
+  panel._render = () => renders++;
+  const reads = startOverviewDetailReads(panel);
+  for (const [kind, request] of pending) if (kind !== "knowledge") request.resolve({});
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(renders, 1, "ready replies share a render without waiting for Knowledge");
+  pending.get("knowledge").resolve({});
+  await reads;
+  assert.equal(renders, 2, "staggered replies still publish immediately");
+}
+{
+  const {panel,pending} = panelFor({loading:true});
+  let renders = 0;
+  panel._render = () => renders++;
+  const reads = startOverviewDetailReads(panel, {kinds:["usage"]});
+  pending.get("usage").resolve({});
+  await Promise.resolve();
+  panel._loadToken++;
+  await reads;
+  assert.equal(renders, 0, "queued publication loses ownership on navigation");
+}

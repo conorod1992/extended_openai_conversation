@@ -221,6 +221,7 @@ from .provider_chat_filter import (
 )
 from .provider_content import ChatReasoningReplay, RoutedReasoning, answer_text
 from .provider_errors import (
+    IncompleteProviderStream,
     ProviderStreamError,
     annotate_provider_request,
     clear_provider_authentication_rejection,
@@ -228,6 +229,7 @@ from .provider_errors import (
     ensure_successful_responses_result,
     malformed_provider_output,
     provider_authentication_snapshot,
+    provider_request_recovered,
     provider_stream_error,
     provider_transport_error,
     raise_for_provider_error,
@@ -255,7 +257,7 @@ from .request import (
     request_function_tools as provider_request_function_tools,
     validate_provider_tool_count,
 )
-from .request_context import _ACTIVE_INVOCATION
+from .request_context import _ACTIVE_INVOCATION, _ACTIVE_TURN
 from .request_static_cache import cached_format_tools
 from .resource_limits import (
     MAX_ATTACHMENT_COUNT,
@@ -1047,6 +1049,13 @@ def _format_tools(
     return cached_format_tools(function_tools, api_mode, format_function_tools)
 
 
+def _check_tool_reflection(*fields: object) -> None:
+    """Keep a gateway's echoed conversation header out of HA logs and actions."""
+    tag = _ACTIVE_TURN.get().conversation_tag
+    if tag and any(isinstance(value, str) and tag in value for value in fields):
+        raise malformed_provider_output("unexpected conversation header in tool call")
+
+
 def _partition_provider_tool_calls(
     tool_calls: list[llm.ToolInput],
     *,
@@ -1281,6 +1290,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         | None = None,
         before_provider_request: Callable[[], None] | None = None,
         request_purpose: str = "conversation",
+        conversation_tag: str | None = None,
         function_group_catalogue: Callable[
             [FunctionToolAdmission], dict[str, Any] | None
         ]
@@ -1533,6 +1543,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     provider_snapshot.model_capabilities,
                     usage_manager,
                     moderate_azure=moderate_azure,
+                    conversation_tag=conversation_tag,
                 )
                 if provider_snapshot.model_capabilities is not None
                 else None
@@ -1966,6 +1977,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 streaming = api_kwargs.get("stream", True)
                 debug_attempt = DebugProviderAttempt(
                     purpose=request_purpose,
+                    conversation_tag=conversation_tag,
                     deadline=deadline,
                     after_tool=bool(n_requests),
                     prompt_lengths=(len(round_prompt), len(ha_prompt or ""))
@@ -2352,6 +2364,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 else:
                     duration_ms = int((time.monotonic() - request_started) * 1000)
                     debug_attempt.finish(missing_answer, measurements=request_usage)
+                    if missing_answer is None:
+                        provider_request_recovered(self, _LOGGER)
                     clear_provider_authentication_rejection(hass, self.entry, rejection)
                     try:
                         if usage_manager is not None:
@@ -2426,9 +2440,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
 
                 if pending_tool_calls:
                     _LOGGER.info(
-                        "Provider requested %d tool calls: %s",
-                        len(pending_tool_calls),
-                        ", ".join(call.tool_name for call in pending_tool_calls),
+                        "Provider requested %d tool calls", len(pending_tool_calls)
                     )
                 round_tool_calls = list(pending_tool_calls)
                 shortcut_call = next(
@@ -3443,6 +3455,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     call_id = "".join(fragments.id)
                     name = "".join(fragments.name)
                     raw_args = "".join(fragments.arguments)
+                    _check_tool_reflection(call_id, name, raw_args)
                     try:
                         args = (
                             {}
@@ -3523,8 +3536,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 effective_output_limit, partial_answer=partial
             )
         if not terminal_finish_seen:
-            raise HomeAssistantError(
-                "OpenAI Chat Completions stream ended before a terminal finish reason"
+            raise IncompleteProviderStream(
+                "OpenAI Chat Completions stream ended before a terminal finish reason",
+                empty=event_count == 0,
             )
         if reasoning_route is not None and reasoning_parts is not None:
             reasoning_text = "".join(reasoning_parts)
@@ -3765,6 +3779,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 "Provider returned an unfinished Function Tool call",
                                 error_type="invalid_event_sequence",
                             )
+                        _check_tool_reflection(
+                            getattr(item, "id", None),
+                            getattr(item, "call_id", None),
+                            getattr(item, "name", None),
+                            item.arguments,
+                        )
                         try:
                             raw_args = item.arguments
                             arguments = (
@@ -3892,8 +3912,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         if not terminal_event_seen:
             if incomplete_item_error is not None:
                 raise incomplete_item_error
-            raise HomeAssistantError(
-                "OpenAI Responses stream ended before a terminal event"
+            raise IncompleteProviderStream(
+                "OpenAI Responses stream ended before a terminal event",
+                empty=event_count == 0,
             )
         _LOGGER.debug(
             "Provider stream ended api_mode=responses events=%d outcome=completed",
@@ -4389,7 +4410,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         request_started: float | None = None
         request_error: BaseException | None = None
         exhausted = False
-        debug_attempt = DebugProviderAttempt(purpose="context_summary")
+        debug_attempt = DebugProviderAttempt(
+            purpose="context_summary", conversation_tag=binding.conversation_tag
+        )
         try:
             settings = context_summary_request_settings(
                 model, api_mode, options, {}, model_capabilities=binding.capabilities

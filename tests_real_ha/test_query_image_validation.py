@@ -113,3 +113,33 @@ async def test_query_image_validates_each_url_before_preparing_or_dispatching(
         remote,
         "data:image/png;base64,cG5nIGJ5dGVz",
     ]
+
+
+@pytest.mark.parametrize("limit", [0, 1, 2])
+async def test_image_token_limit_at_service_boundary(
+    hass, hass_admin_user, monkeypatch, limit
+):
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    response = SimpleNamespace(choices=[], model_dump=lambda: {"result": "ok"})
+    dispatch = AsyncMock(return_value=response)
+    monkeypatch.setattr(entry.runtime_data.chat.completions, "create", dispatch)
+    data = {
+        "config_entry": entry.entry_id,
+        "api_mode": "chat_completions",
+        "model": "gpt-4.1",
+        "prompt": "Describe this",
+        "images": [{"url": "https://example.test/door.png"}],
+        "max_tokens": limit,
+    }
+    call = _response_service_call(
+        hass, SERVICE_QUERY_IMAGE, data, user_id=hass_admin_user.id
+    )
+    if not limit:
+        with pytest.raises(SCHEMA_ERRORS, match="max_tokens"):
+            await call
+        dispatch.assert_not_awaited()
+    else:
+        assert await call == {"result": "ok"}
+        dispatch.assert_awaited_once()
+        assert dispatch.await_args.kwargs["max_completion_tokens"] == limit

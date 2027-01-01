@@ -247,7 +247,7 @@ async def test_protocol_error_is_handled_and_next_request_recovers(
         return result.get("error") is not None, result["response"]
 
     failed, speech = await turn()
-    assert "Provider request failed" in speech
+    assert "couldn't read the reply" in speech
     assert "malformed data" not in speech
     if route == "assist":
         assert failed
@@ -264,7 +264,7 @@ async def test_protocol_error_is_handled_and_next_request_recovers(
 
 @pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
 async def test_invalid_history_argument_has_one_failed_terminal_outcome(
-    hass, monkeypatch, api_mode
+    hass, monkeypatch, api_mode, caplog
 ):
     from custom_components.extended_openai_conversation_responses.const import (
         CONF_API_MODE,
@@ -314,10 +314,26 @@ async def test_invalid_history_argument_has_one_failed_terminal_outcome(
         else _responses_sse_tool_call(name="read_history", tool_arguments=arguments)
     )
     _install_wire(monkeypatch, agent, [body])
+    caplog.set_level(
+        "DEBUG", logger="custom_components.extended_openai_conversation_responses"
+    )
+    caplog.clear()
     result = await _say(hass, agent)
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith(
+            "custom_components.extended_openai_conversation_responses."
+        )
+        and r.levelno >= 30
+    ]
+    assert len(warnings) == 1
+    assert "A Function Tool failed" in warnings[0]
+    assert "error_type=" not in warnings[0]
+    assert "backend=native" in caplog.text
     assert result.response.error_code is not None
     assert (
-        "Function execution failed. Check the tool configuration and permissions."
+        "I couldn't complete that action. Check the result in Home Assistant."
         in result.response.as_dict()["speech"]["plain"]["speech"]
     )
     assert not agent._usage.runs[-1].successful

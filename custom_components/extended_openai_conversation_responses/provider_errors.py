@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 import errno
 import hashlib
 import json
@@ -12,6 +13,7 @@ import logging
 import re
 import socket
 import ssl
+from time import monotonic
 from typing import Any, Literal
 
 import httpx
@@ -19,12 +21,14 @@ from openai import APIConnectionError, AuthenticationError, OpenAIError
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
     CONF_API_PROVIDER,
     CONF_API_VERSION,
     CONF_BASE_URL,
     CONF_CONNECTION_HEADERS_ONLY,
+    CONF_CONVERSATION_HEADER,
     CONF_CUSTOM_HTTP_HEADERS,
     CONF_EXPLICIT_OPENAI_APIM,
     CONF_ORGANIZATION,
@@ -168,6 +172,21 @@ class ProviderTransportError(OpenAIError):
 
 class ProviderDeadlineExceeded(ProviderTransportError):
     """Local time budget elapsed while generating an answer."""
+
+    def __init__(
+        self, message: str, *, satellite: bool = False, elapsed: float = 0
+    ) -> None:
+        super().__init__(message)
+        self.satellite = satellite
+        self.elapsed = elapsed
+
+
+class IncompleteProviderStream(HomeAssistantError):
+    """The stream ended without a terminal acknowledgement."""
+
+    def __init__(self, reason: str, *, empty: bool) -> None:
+        super().__init__(reason)
+        self.empty = empty
 
 
 class _RedactedConnectionError(OpenAIError):
@@ -451,6 +470,7 @@ def provider_authentication_snapshot(entry: Any) -> tuple[str, str]:
         data.get(CONF_EXPLICIT_OPENAI_APIM) is True,
         data.get(CONF_CONNECTION_HEADERS_ONLY) is True,
         data.get(CONF_CUSTOM_HTTP_HEADERS),
+        data.get(CONF_CONVERSATION_HEADER),
     ]
     fingerprint = hashlib.sha256(json.dumps(authentication).encode()).hexdigest()
     return str(getattr(entry, "entry_id", "")), fingerprint
@@ -581,9 +601,63 @@ def forget_provider_authentication_rejection(hass: Any, entry: Any) -> None:
             ir.async_delete_issue(hass, DOMAIN, f"header_auth_{entry.entry_id}")
 
 
+def _unreadable_reply(error: BaseException) -> bool:
+    return isinstance(error, ProviderStreamError) and error.type in {
+        "invalid_event_sequence",
+        "JSONDecodeError",
+        "UnicodeDecodeError",
+        "ValueError",
+    }
+
+
+def provider_assist_message(error: BaseException) -> str:
+    """Keep HTTP status, identifiers and configuration guidance out of speech."""
+    if isinstance(error, ProviderDeadlineExceeded):
+        return "The model reply timed out."
+    if _unreadable_reply(error):
+        return "I couldn't read the reply from the AI service."
+    status = _integer(getattr(error, "status_code", None))
+    if status in {408, 504}:
+        return "The AI service took too long to respond."
+    if status == 413:
+        return "The request was too large. Try a shorter message or fewer attachments."
+    category = provider_failure_category(error)
+    if category == "cannot_connect":
+        transport = _root_cause_category(error)[1]
+        if transport == "interrupted_stream":
+            return "The connection closed before I finished receiving the reply."
+        if transport in {"timeout", "read_timeout", "connect_timeout"}:
+            return "The connection to the AI service timed out."
+    return {
+        "invalid_auth": "I couldn't sign in to the AI service. Ask an administrator to check the connection.",
+        "provider_forbidden": "This assistant doesn't have access to the AI service.",
+        "cannot_connect": "I couldn't reach the AI service.",
+        "provider_rate_limited": "The AI service is busy. Please wait a moment.",
+        "provider_unavailable": "The AI service is temporarily unavailable.",
+        "model_unavailable": "The selected AI model is unavailable. Ask an administrator to check the model.",
+        "insufficient_quota": "The AI service has reached an account limit. Ask an administrator to check the account.",
+        "context_length": "This conversation is too long. Start a shorter conversation.",
+        "unsupported_parameter": "The AI service rejected an assistant setting.",
+        "invalid_schema": "The AI service couldn't use the requested answer format.",
+    }.get(category, "The AI service couldn't complete this request.")
+
+
 def provider_log_remediation(error: BaseException) -> str:
     """Return concise user-actionable guidance for common provider failures."""
     category = provider_failure_category(error)
+    if isinstance(error, ProviderDeadlineExceeded):
+        limit_setting = (
+            "Satellite reply limit" if error.satellite else "Model reply limit"
+        )
+        return (
+            f"The model reply timed out. Check provider response times and the {limit_setting} "
+            "in Assistant → General → Advanced request settings"
+        )
+    status = _integer(getattr(error, "status_code", None))
+    if status == 504:
+        return "The gateway timed out. Check provider availability and proxy timeouts"
+    if _unreadable_reply(error):
+        return "The provider reply could not be read. Check the Provider API format and proxy streaming support"
     if category == "model_unavailable":
         return (
             "Check the selected model or Azure deployment name and this provider "
@@ -593,14 +667,14 @@ def provider_log_remediation(error: BaseException) -> str:
         return "Check the provider account's billing balance, project quota and spending limit"
     if category == "context_length":
         return (
-            "The provider's context limit was exceeded; shorten the conversation "
+            "The provider's context limit was exceeded. Shorten the conversation "
             "or reduce prompt/tool content, or select a model with a larger context window"
         )
     if category == "unsupported_parameter":
         if setting := _rejected_parameter_setting(error):
             return f"Review {setting} and the selected model's supported settings"
         return (
-            "The provider rejected a parameter or value; review the selected model's "
+            "The provider rejected a parameter or value. Review the selected model's "
             "API mode and advanced settings in the assistant configuration"
         )
     if category == "invalid_schema":
@@ -621,9 +695,9 @@ def provider_log_remediation(error: BaseException) -> str:
             "dns": "Check the provider hostname in Base URL and Home Assistant DNS",
             "tls": "Check the provider certificate, Base URL and Home Assistant TLS trust",
             "connection_refused": "Check that the provider is listening on the host and port in Base URL",
-            "connect_timeout": "The connection timed out; check the Base URL and network reachability",
-            "read_timeout": "The provider stopped responding; check service health and proxy timeouts",
-            "interrupted_stream": "The connection closed during the reply; check provider and proxy streaming support",
+            "connect_timeout": "The connection timed out. Check the Base URL and network reachability",
+            "read_timeout": "The provider stopped responding. Check service health and proxy timeouts",
+            "interrupted_stream": "The connection closed during the reply. Check provider and proxy streaming support",
         }
         if transport in guidance:
             return guidance[transport]
@@ -637,37 +711,107 @@ def provider_log_remediation(error: BaseException) -> str:
             "configured model"
         )
     if category == "provider_rate_limited":
-        return "Wait until the limit clears. If it persists, check provider quota or rate limits"
+        return "The provider is limiting requests. Wait until the limit clears. If it persists, check provider quota or rate limits"
     if category == "provider_unavailable":
         return (
-            "The provider is currently unavailable; check provider status and the "
+            "The provider is currently unavailable. Check provider status and the "
             "configured endpoint"
         )
-    if _integer(getattr(error, "status_code", None)) in {400, 404}:
-        return (
-            "Check provider and model settings, including Base URL and its API path, the selected model or deployment, "
-            "and whether the provider supports the selected API format and parameters"
+    if status in {400, 422} and (setting := _rejected_parameter_setting(error)):
+        return f"The provider rejected a request setting. Review {setting} for the selected model"
+    return {
+        400: "The provider rejected the request. Check provider and model settings, starting with Provider API format",
+        404: "The provider endpoint was not found. Check the Base URL and its API path, then Provider API format",
+        405: "The endpoint refused this request method. Check the API path, Provider API format and allowed proxy methods",
+        408: "The provider request timed out. Check provider health and proxy timeouts",
+        413: "The request was too large. Shorten the conversation or reduce the number or size of attachments",
+        422: "The provider could not process the request. Check model options and Function Tool definitions",
+    }.get(status or 0, "Review the provider and model settings in Extended OpenAI")
+
+
+@dataclass(slots=True)
+class _ProviderOutage:
+    """Keep at most one consecutive outage per assistant, without exceptions."""
+
+    key: tuple[object, ...]
+    started: float
+    repeats: int = 0
+
+
+def provider_request_recovered(owner: Any, logger: logging.Logger) -> None:
+    """Close the current burst on a successful provider turn."""
+    owner._eoai_last_provider_reply = datetime.now(UTC)
+    outage = getattr(owner, "_eoai_provider_outage", None)
+    if isinstance(outage, _ProviderOutage):
+        owner._eoai_provider_outage = None
+        suffix = (
+            f" after {outage.repeats} additional failures" if outage.repeats else ""
         )
-    return "Review the provider and model settings in Extended OpenAI"
+        logger.info("The assistant received a provider reply again%s.", suffix)
 
 
 def log_provider_failure(
-    logger: logging.Logger, context: str, error: BaseException
+    logger: logging.Logger,
+    context: str,
+    error: BaseException,
+    *,
+    owner: Any = None,
+    degraded: bool = False,
 ) -> None:
-    """Log safe diagnostics with remediation for user-fixable provider failures."""
+    """Group transient bursts per assistant. Keep structured details at DEBUG."""
     metadata = provider_error_metadata(error)
-    # A provider may echo prompts, request bodies or arbitrary credentials in its
-    # message. Deep provider text belongs in opt-in Request debugging, not HA logs.
+    request = getattr(error, "_eoai_provider_request", {})
+    category = metadata["code"]
+    transient = metadata.get("status_code") == 408 or category in {
+        "provider_rate_limited",
+        "provider_unavailable",
+        "cannot_connect",
+    }
+    suppressed = False
+    repeats = 0
+    if owner is not None:
+        key = (
+            category,
+            metadata.get("status_code"),
+            metadata.get("root_cause_category"),
+            request.get("model"),
+            request.get("stage"),
+            request.get("api_mode"),
+            error.satellite if isinstance(error, ProviderDeadlineExceeded) else None,
+        )
+        previous = getattr(owner, "_eoai_provider_outage", None)
+        now = monotonic()
+        if transient and isinstance(previous, _ProviderOutage) and previous.key == key:
+            if now - previous.started < 300:
+                previous.repeats += 1
+                suppressed = True
+            else:
+                repeats = previous.repeats
+        if not suppressed:
+            owner._eoai_provider_outage = (
+                _ProviderOutage(key, now) if transient else None
+            )
+    if not suppressed:
+        emit = logger.warning if degraded or transient else logger.error
+        suffix = (
+            f" Repeated {repeats} more times since the last warning." if repeats else ""
+        )
+        last = getattr(owner, "_eoai_last_provider_reply", None)
+        if transient and isinstance(last, datetime):
+            suffix += f" This assistant last received a provider reply at {last:%Y-%m-%d %H:%M:%S} UTC."
+        emit("%s. %s.%s", context, provider_log_remediation(error), suffix)
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
     metadata.pop("message", None)
-    metadata["error_type"] = type(error).__name__
-    metadata["classification"] = metadata["code"]
-    if request := getattr(error, "_eoai_provider_request", None):
+    metadata["error_type"] = type(error).__name__[:_MAX_FIELD]
+    if request:
         metadata["effective_request"] = request
-    logger.error(
-        "%s. %s. Technical details: %s",
-        context,
-        provider_log_remediation(error),
-        json.dumps(metadata, sort_keys=True),
+    if isinstance(error, ProviderDeadlineExceeded):
+        metadata["code"] = "reply_deadline"
+        metadata["elapsed_ms"] = round(error.elapsed * 1000)
+        metadata["satellite"] = error.satellite
+    logger.debug(
+        "%s. Provider diagnostics: %s", context, json.dumps(metadata, sort_keys=True)
     )
 
 
@@ -685,7 +829,8 @@ def annotate_provider_request(
     safe_model = (
         model
         if re.fullmatch(r"[A-Za-z0-9_.:/-]{1,160}", model)
-        and not model.startswith(("sk-", "sess-"))
+        and "://" not in model
+        and not model.startswith(("sk-", "sess-", "/"))
         else "<custom model>"
     )
     request: dict[str, str | list[str]] = {

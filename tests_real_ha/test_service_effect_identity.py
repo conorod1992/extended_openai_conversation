@@ -91,7 +91,15 @@ async def test_schema_preparation_runs_once_and_retains_raw_event(hass):
         unsub()
 
 
-async def test_retired_conversation_refuses_replay_until_acknowledged(hass):
+async def test_retired_conversation_refuses_replay_until_acknowledged(hass, monkeypatch):
+    from custom_components.extended_openai_conversation_responses import (
+        native_action_plan,
+    )
+
+    def unexpected_worker(*args):
+        pytest.fail("The unrestricted object schema has no assertions left to check")
+
+    monkeypatch.setattr(native_action_plan, "match_native_schema_keys", unexpected_worker)
     entity, _, exchange, effects, _ = await _service_owner(
         hass, vol.Schema({"amount": int, "entity_id": [str]})
     )

@@ -485,3 +485,25 @@ async def test_global_task_cancellation_cannot_abandon_live_search_worker(monkey
     await edit
     assert observed == [source]
     assert library._sources[source.source_id].content == "newer content"
+
+
+async def test_single_chunk_postings_share_storage_and_promote_without_aliasing():
+    storage = FakeStorage()
+    library = await _library(storage)
+    first = await library.async_create("Manual", "", "alpha bravo charlie")
+    single = library._token_index["alpha"]
+    assert single == ((first.source_id, 0),)
+    assert single is library._token_index["bravo"]
+    second = await library.async_create("Notes", "", "alpha delta echo")
+    assert library._token_index["alpha"] == {(first.source_id, 0), (second.source_id, 0)}
+    assert library._token_index["bravo"] is single
+    assert not await library.async_search("bravo", [second.source_id])
+    await library.async_delete(first.source_id)
+    assert library._token_index["alpha"] == ((second.source_id, 0),)
+    assert "bravo" not in library._token_index
+    _assert_consistent(library)
+    await library.async_replace_backup([first])
+    _assert_consistent(library)
+    assert await library.async_search("bravo")
+    assert not await library.async_search("delta")
+    assert (await _library(storage))._token_index == library._token_index

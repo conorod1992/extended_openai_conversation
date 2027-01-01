@@ -2617,3 +2617,109 @@ async def test_catalog_only_tells_admins_when_a_header_replaces_the_key():
             hass, "admin", True, {"action": "agents"}
         )
         assert "provider_key_overridden" not in result["agents"][0]
+
+
+def test_healthy_repair_cache_follows_owner_catalog_and_authoritative_fields(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import function_configuration_repair as policy
+
+    _, _, agent = _hass_with_agent()
+    owner = {}
+    generation = 1
+    monkeypatch.setattr(function_repair, "tool_validation_state", lambda: owner)
+    monkeypatch.setattr(function_repair, "catalog_generation", lambda: generation)
+    def read():
+        return function_repair.repair_state_for_projection(
+            function_repair.persisted_config_projection(agent)
+        )
+
+    agent.data = {function_repair.CONF_FUNCTION_TOOLS: "[]"}
+    assert read() == (None, False)
+    assert read() == (None, True)
+    generation += 1
+    assert read() == (None, False)
+    owner = {}
+    assert read() == (None, False)
+    monkeypatch.setattr(policy, "NATIVE_FUNCTION_IMPLEMENTATIONS", frozenset())
+    assert read() == (None, False)
+    assert read() == (None, True)
+    agent.data = dict(agent.data)
+    assert read() == (None, False)
+    agent.data[function_repair.CONF_FUNCTION_GROUPS] = [{"id": "damaged"}]
+    assert read()[0] is not None
+    agent.data = {function_repair.CONF_FUNCTION_TOOLS: "[]"}
+    assert read() == (None, False)
+    assert read() == (None, True)
+    owner = None
+    assert read() == (None, False)
+    assert read() == (None, False)
+
+
+async def test_overlapping_health_reads_share_only_the_pending_exposure_scan(monkeypatch, caplog):
+    hass, entry, agent = _hass_with_agent()
+    count = Mock(side_effect=[10, 4, RuntimeError("unavailable"), 0])
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.management_setup_health._exposed_entity_count",
+        count,
+    )
+
+    async def read():
+        result = await loading.async_overview_detail(
+            hass, entry, agent, is_admin=True, kind="setup_health"
+        )
+        return result["setup_health"]["exposed_entity_count"]
+
+    assert await asyncio.gather(read(), read(), read()) == [10, 10, 10]
+    assert count.call_count == 1
+    assert await read() == 4
+    assert await asyncio.gather(read(), read()) == [None, None]
+    assert caplog.text.count("Overview could not count entities exposed to Assist.") == 1
+    assert await read() == 0
+    assert count.call_count == 4
+
+
+async def test_conditional_assistant_catalog_reprojects_owner_role_and_membership():
+    hass, entry, agent = _hass_with_agent()
+
+    async def read(revision="", user="alice", admin=True):
+        return await management_ui.async_management_command(
+            hass, user, admin, {"action": "agents", "revision": revision}
+        )
+
+    initial = await read()
+    revision = initial["catalog_revision"]
+    assert await read(revision) == {
+        "unchanged": True, "is_admin": True, "catalog_revision": revision
+    }
+    assert "agents" in await read(revision, user="bob")
+    restricted = await read(revision, admin=False)
+    assert "provider_revision" not in restricted["agents"][0]
+    agent.title = "Renamed"
+    renamed = await read(revision)
+    assert renamed["agents"][0]["title"] == "Renamed"
+    entry.subentries.clear()
+    assert (await read(renamed["catalog_revision"]))["agents"] == []
+
+
+async def test_exposure_scan_abandoned_or_cancelled(monkeypatch, caplog):
+    hass, _, _ = _hass_with_agent()
+    count = Mock(side_effect=[RuntimeError("private details"), asyncio.CancelledError(), 6])
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.management_setup_health._exposed_entity_count",
+        count,
+    )
+    loop_error = Mock()
+    monkeypatch.setattr(asyncio.get_running_loop(), "call_exception_handler", loop_error)
+    abandoned = asyncio.create_task(loading._async_shared_exposure_count(hass))
+    await asyncio.sleep(0)
+    abandoned.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await abandoned
+    assert "Overview could not count entities exposed to Assist." in caplog.text
+    assert "private details" not in caplog.text
+    loop_error.assert_not_called()
+
+    # A cancelled scan must settle every waiter and allow a fresh read.
+    async with asyncio.timeout(2):
+        with pytest.raises(asyncio.CancelledError):
+            await loading._async_shared_exposure_count(hass)
+    assert await loading._async_shared_exposure_count(hass) == 6

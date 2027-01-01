@@ -5,7 +5,7 @@ export const SETTING_LOOKUP = Object.freeze(Object.fromEntries([
   ["provider_timeout","Model reply limit (seconds)","Default time for the model to reply.","wait timeout"],
   ["satellite_provider_timeout","Satellite reply limit (seconds)","Time for a reply on an identified Assist satellite.","voice timeout"],
   ["max_function_calls_per_conversation","Tool-call limit per request","Limits tool calls within each request (conversation turn); resets on the next turn.","function tools calls budget conversation maximum tool calls per request"],
-  ["function_tool_error_recovery","Correct safe tool-call errors automatically","Lets the assistant correct and retry safe tool-call mistakes when no action could already have started.","tool function error recovery retry safe"],
+  ["function_tool_error_recovery","Correct safe tool-call errors automatically","Corrects eligible input mistakes before an action starts. Execution failures can end the turn.","tool function error recovery retry safe"],
   ["read_only","Read-only assistant","Answer questions without running actions or external tools.","read only readonly prevent block control writes safe mode state questions"],
   ["camera_inspection","Enable camera inspection","Allows the assistant to send a still from a camera exposed to Assist to OpenAI.","camera inspection still snapshot parcel door vision assist"],
   ["chat_model","Chat model","Provider model used for responses.","model provider model responses model parameters basics"],

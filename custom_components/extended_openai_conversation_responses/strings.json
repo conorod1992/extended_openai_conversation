@@ -409,14 +409,15 @@
       },
       "custom_headers": {
         "title": "Custom HTTP headers",
-        "description": "Advanced · Set private headers for all assistants and AI Tasks on this connection. HTTP is unencrypted.\n\nDestination **{origin}**  \nHeaders **{names}**  \nAccount overrides **{auth}**  \nUnsaved changes **{count}**  \nModel list retrieved with these settings **{test}**",
+        "description": "Advanced · Set private headers for all assistants and AI Tasks on this connection. HTTP is unencrypted.\n\nDestination **{origin}**  \nHeaders **{names}**  \nAccount overrides **{auth}**  \nUnsaved changes **{count}**  \nModel list retrieved with these settings **{test}**  \nConversation ID header **{conversation}**",
         "menu_options": {
           "header_add": "Add header",
           "header_replace": "Replace value",
           "header_remove": "Remove from draft",
           "header_test": "Test connection",
           "header_save": "Save changes",
-          "header_discard": "Close without saving"
+          "header_discard": "Close without saving",
+          "conversation_header": "Conversation ID header"
         }
       },
       "header_value": {
@@ -448,14 +449,14 @@
       },
       "header_test": {
         "title": "Test connection",
-        "description": "Request the model list now, even when setup checks are off. This does not save or verify individual models.\n\nDestination **{origin}**  \nHeaders **{names}**  \nAccount overrides **{auth}**  \nUnsaved changes **{count}**  \nModel list retrieved with these settings **{test}**",
+        "description": "Request the model list now, even when setup checks are off. This does not save or verify individual models.\n\nDestination **{origin}**  \nHeaders **{names}**  \nAccount overrides **{auth}**  \nUnsaved changes **{count}**  \nModel list retrieved with these settings **{test}**  \nConversation ID header **{conversation}**",
         "data": {
           "confirm": "Test connection"
         }
       },
       "header_save": {
         "title": "Save changes",
-        "description": "Reload this connection with the listed headers. A test is optional. HA stores values with the API key. EOAI private exports omit this connection.\n\nDestination **{origin}**  \nHeaders **{names}**  \nAccount overrides **{auth}**  \nUnsaved changes **{count}**  \nModel list retrieved with these settings **{test}**",
+        "description": "Reload this connection with the listed headers. A test is optional. HA stores values with the API key. Private exports omit conversation grouping and exclude the entire connection if it has static headers.\n\nDestination **{origin}**  \nHeaders **{names}**  \nAccount overrides **{auth}**  \nUnsaved changes **{count}**  \nModel list retrieved with these settings **{test}**  \nConversation ID header **{conversation}**",
         "data": {
           "confirm": "Save changes"
         }
@@ -472,6 +473,14 @@
         "description": "Invalid headers or changed destination. Start with an empty draft? Saving replaces the old headers.",
         "data": {
           "confirm": "Continue"
+        }
+      },
+      "conversation_header": {
+        "title": "Conversation ID header",
+        "description": "All assistants on this connection will let **{origin}** link requests in the same conversation, including Guest Mode and summaries. The ID changes after HA restarts. HTTP is unencrypted. The connection test sends no ID.",
+        "data": {
+          "enabled": "Send an opaque ID",
+          "name": "Header name"
         }
       }
     },
@@ -494,7 +503,9 @@
       "header_name": "Use an HTTP header name without spaces, up to 128 characters.",
       "header_value": "Use 1–8192 printable ASCII characters without outer spaces.",
       "header_limit": "Use up to 32 headers and 16 KiB total.",
-      "header_probe": "Model list unavailable. Check the destination and credentials, or leave the switch off to return to the draft."
+      "header_probe": "Model list unavailable. Check the destination and credentials, or leave the switch off to return to the draft.",
+      "conversation_header_name": "Use a name starting with X- followed by letters, digits, hyphens or underscores, up to 128 characters.",
+      "conversation_header_duplicate": "Choose a different name or remove the conflicting static header."
     }
   },
   "selector": {

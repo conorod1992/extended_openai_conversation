@@ -964,16 +964,16 @@ async def test_provider_rejection_never_leaks_or_retains_wire_image(
 @pytest.mark.parametrize(
     ("status", "code", "guidance", "reauth"),
     [
-        (None, None, "cannot_connect", False),
-        (401, "invalid_api_key", "reauthenticate", True),
-        (403, "invalid_api_key", "provider_forbidden", False),
+        (None, None, "couldn't reach the AI service", False),
+        (401, "invalid_api_key", "couldn't sign in", True),
+        (403, "invalid_api_key", "doesn't have access", False),
         (404, "model_not_found", "could not complete the camera inspection", False),
-        (429, "rate_limit_exceeded", "limit clears", False),
-        (429, "insufficient_quota", "billing", False),
-        (503, "model_not_found", "provider_unavailable", False),
-        (200, "invalid_api_key", "reauthenticate", True),
-        (200, "insufficient_quota", "billing", False),
-        (200, "rate_limit_exceeded", "limit clears", False),
+        (429, "rate_limit_exceeded", "Please wait a moment", False),
+        (429, "insufficient_quota", "account limit", False),
+        (503, "model_not_found", "temporarily unavailable", False),
+        (200, "invalid_api_key", "couldn't sign in", True),
+        (200, "insufficient_quota", "account limit", False),
+        (200, "rate_limit_exceeded", "Please wait a moment", False),
         (200, "unrecognized", "could not complete the camera inspection", False),
     ],
 )
@@ -987,8 +987,8 @@ async def test_camera_failure_recovers_only_fixed_connection_guidance(
 @pytest.mark.parametrize(
     ("code", "guidance", "reauth"),
     [
-        ("invalid_api_key", "reauthenticate", True),
-        ("insufficient_quota", "billing", False),
+        ("invalid_api_key", "couldn't sign in", True),
+        ("insufficient_quota", "account limit", False),
         ("unrecognized", "could not complete the camera inspection", False),
     ],
 )

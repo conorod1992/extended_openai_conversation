@@ -4,6 +4,7 @@ export function syncOverviewBroadcastDestination(panel, moveFocus = false) {
   const main = panel.shadowRoot.querySelector("[data-eoc-main]");
   if (!main) return;
   const active = panel._viewKey() === "overview" && window.location.hash === "#broadcast";
+  if (active) main.querySelector("#broadcast-card")?.openBroadcast?.();
   const changed = main.hasAttribute("data-broadcast-destination") !== active;
   main.toggleAttribute("data-broadcast-destination", active);
   const title = main.querySelector(".overview-page-intro h1");

@@ -51,7 +51,7 @@ from tests_real_ha.test_quiet_hours_scheduling import (
     "failure", [httpx.ConnectError, httpx.ReadTimeout, 429, 500, 502, 503, 504]
 )
 async def test_existing_entry_starts_local_runtime_during_probe_outage(
-    hass, monkeypatch, failure
+    hass, monkeypatch, failure, caplog
 ):
     now = datetime(2026, 12, 3, 23, 30, tzinfo=UTC)
     monkeypatch.setattr(dt_util, "utcnow", lambda: now)
@@ -148,6 +148,14 @@ async def test_existing_entry_starts_local_runtime_during_probe_outage(
         assert await hass.config_entries.async_reload(entry.entry_id)
         assert entry.state is ConfigEntryState.LOADED
         assert probes == [False, True]
+        notices = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelname == "WARNING"
+            and "Setup continued without verifying" in r.getMessage()
+        ]
+        assert len(notices) == 1
+        assert "outage-provider.test" not in notices[0]
         agent = conversation.async_get_agent(hass, entry.entry_id)
         assert agent is not None
         assert hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER] is scheduler

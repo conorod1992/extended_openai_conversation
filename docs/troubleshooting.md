@@ -75,6 +75,26 @@ can lose the protection against repeating a toggle, notification or script.
   account's access. If Home Assistant reports a retired model, change it in
   **Assistant → Model & provider** or use **Reconfigure** on the AI Task agent.
   If a Request Rule selected the model, update that rule's override.
+- **Empty or interrupted reply** — Check the provider and any proxy between
+  Home Assistant and the provider. Confirm the proxy supports streaming. Check
+  the action result before repeating a command.
+- **Setup continued without verifying the model list** — The initial check
+  failed. Local features may still work. Run the live test in Diagnostics to
+  check whether the selected model can answer.
+
+For a conversation assistant, repeated matching connection, rate limit or
+availability failures can share a warning for five minutes. Grouping warnings
+does not suppress Assist error responses. Enable integration debug logging to inspect
+the provider status, request stage and model when available. Request debugging
+is a separate opt-in feature. Review any captured data before sharing it.
+
+## An Overview check could not load
+
+When Memory, Knowledge Library or Guest Mode status cannot be read, check
+Home Assistant storage permissions, available space and device health.
+Keep the existing files. After resolving the issue, refresh Overview or
+use the retry button for that check. Missing status does not establish
+whether Guest Mode restrictions are active.
 
 ## A model works in Chat Completions but not Responses
 

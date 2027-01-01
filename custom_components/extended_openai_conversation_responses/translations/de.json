@@ -409,14 +409,15 @@
             },
             "custom_headers": {
                 "title": "Eigene HTTP-Header",
-                "description": "Erweitert · Private Header für alle Assistenten und KI-Aufgaben dieser Verbindung. HTTP ist unverschlüsselt.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**",
+                "description": "Erweitert · Private Header für alle Assistenten und KI-Aufgaben dieser Verbindung. HTTP ist unverschlüsselt.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**  \nHeader für Gesprächs-ID **{conversation}**",
                 "menu_options": {
                     "header_add": "Header hinzufügen",
                     "header_replace": "Wert ersetzen",
                     "header_remove": "Aus Entwurf entfernen",
                     "header_test": "Verbindung testen",
                     "header_save": "Änderungen speichern",
-                    "header_discard": "Ohne Speichern schließen"
+                    "header_discard": "Ohne Speichern schließen",
+                    "conversation_header": "Header für Gesprächs-ID"
                 }
             },
             "header_value": {
@@ -448,14 +449,14 @@
             },
             "header_test": {
                 "title": "Verbindung testen",
-                "description": "Modellliste auch bei deaktivierter Prüfung abrufen. Speichert nichts und prüft keine einzelnen Modelle.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**",
+                "description": "Modellliste auch bei deaktivierter Prüfung abrufen. Speichert nichts und prüft keine einzelnen Modelle.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**  \nHeader für Gesprächs-ID **{conversation}**",
                 "data": {
                     "confirm": "Verbindung testen"
                 }
             },
             "header_save": {
                 "title": "Änderungen speichern",
-                "description": "Lädt diese Verbindung mit den angezeigten Headern neu. Test optional. HA speichert Werte beim API-Schlüssel. Private EOAI-Exporte lassen die Verbindung aus.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**",
+                "description": "Lädt diese Verbindung mit den angezeigten Headern neu. Test optional. HA speichert Werte beim API-Schlüssel. Private Exporte enthalten keine Gesprächsgruppierung. Bei statischen Headern entfällt die gesamte Verbindung.\n\nZiel **{origin}** · Header **{names}** · Kontoüberschreibungen **{auth}** · Ungespeicherte Änderungen **{count}** · Modellliste abgerufen **{test}**  \nHeader für Gesprächs-ID **{conversation}**",
                 "data": {
                     "confirm": "Änderungen speichern"
                 }
@@ -472,6 +473,14 @@
                 "description": "Ungültige Header oder neues Ziel. Leer beginnen? Speichern ersetzt alte Header.",
                 "data": {
                     "confirm": "Weiter"
+                }
+            },
+            "conversation_header": {
+                "title": "Header für Gesprächs-ID",
+                "description": "Für alle Assistenten dieser Verbindung kann **{origin}** Anfragen desselben Gesprächs verknüpfen, auch im Gastmodus und bei Zusammenfassungen. Die ID ändert sich nach einem HA-Neustart. HTTP ist unverschlüsselt. Der Verbindungstest sendet keine ID.",
+                "data": {
+                    "enabled": "Undurchsichtige ID senden",
+                    "name": "Headername"
                 }
             }
         },
@@ -494,7 +503,9 @@
             "header_name": "HTTP-Header-Name ohne Leerzeichen mit bis zu 128 Zeichen eingeben.",
             "header_value": "1–8192 druckbare ASCII-Zeichen ohne äußere Leerzeichen verwenden.",
             "header_limit": "Maximal 32 Header und insgesamt 16 KiB.",
-            "header_probe": "Modellliste nicht verfügbar. Ziel und Zugang prüfen oder deaktiviert lassen, um zurückzukehren."
+            "header_probe": "Modellliste nicht verfügbar. Ziel und Zugang prüfen oder deaktiviert lassen, um zurückzukehren.",
+            "conversation_header_name": "Verwende X- gefolgt von Buchstaben, Zahlen, Bindestrichen oder Unterstrichen, insgesamt höchstens 128 Zeichen.",
+            "conversation_header_duplicate": "Wähle einen anderen Namen oder entferne den gleichnamigen statischen Header."
         }
     },
     "selector": {

@@ -129,6 +129,11 @@ function updateNavigation(panel, navigation) {
 
 export function bindManagementNavigation(panel) {
   if (panel._eocNavigationCleanup) return;
+  const collapsed = window.matchMedia?.("(max-width: 800px)");
+  const revealComposer = event => {
+    if (!event.matches) panel.shadowRoot.querySelector("#broadcast-card")?.openBroadcast?.();
+  };
+  collapsed?.addEventListener("change", revealComposer);
   const historyNavigation = () => {
     const path = window.location.pathname;
     if (path !== "/extended-openai" && !path.startsWith("/extended-openai/")) return;
@@ -146,6 +151,7 @@ export function bindManagementNavigation(panel) {
   window.addEventListener("hashchange", historyNavigation);
   panel._eocNavigationCleanup = () => {
     window.removeEventListener("location-changed", haNavigation);
+    collapsed?.removeEventListener("change", revealComposer);
     window.removeEventListener("popstate", historyNavigation);
     window.removeEventListener("hashchange", historyNavigation);
     panel._eocNavigationCleanup = null;

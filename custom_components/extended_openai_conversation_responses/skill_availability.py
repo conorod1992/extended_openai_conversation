@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 import re
 from re import _constants as re_ops, _parser as re_parser  # type: ignore[attr-defined]
-from time import monotonic
+from time import thread_time
 from typing import Any
 
 from .const import FUNCTION_GROUP_LOADING_ON_DEMAND, SKILL_FILE_NAME
@@ -27,6 +27,9 @@ _PROPERTY_REPEATS = {re_ops.MAX_REPEAT, re_ops.MIN_REPEAT, re_ops.POSSESSIVE_REP
 _MAX_PROPERTY_PATTERN_CHOICES = 128
 _MAX_PROPERTY_PATTERN_WORK = 262_144
 _MAX_ARGUMENT_PATTERN_WORK = 1_048_576
+# Charge only CPU spent on the current thread. A scheduling pause on a busy
+# host must not turn a valid loader into an unavailable one.
+_PATTERN_CPU_BUDGET_SECONDS = 0.01
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,10 +114,10 @@ def _allowed_string_arguments(
     except re.error, RecursionError, OverflowError:
         return ()
     # Only run provably bounded stdlib searches in synchronous projections.
-    deadline = monotonic() + 0.01
+    deadline = thread_time() + _PATTERN_CPU_BUDGET_SECONDS
     matches = []
     for value in allowed:
-        if monotonic() >= deadline:
+        if thread_time() >= deadline:
             break
         if compiled.search(value) is not None:
             matches.append(value)
@@ -220,10 +223,10 @@ def _patterned_loader_keys(keys: set[str], patterns: Any) -> set[str] | None:
     ):
         return None
     matches: set[str] = set()
-    deadline = monotonic() + 0.01
+    deadline = thread_time() + _PATTERN_CPU_BUDGET_SECONDS
     try:
         for pattern in patterns:
-            if monotonic() >= deadline:
+            if thread_time() >= deadline:
                 return None
             if (literal_keys := _closed_property_keys({}, {pattern: None})) is not None:
                 matches.update(keys & literal_keys)
@@ -241,7 +244,7 @@ def _patterned_loader_keys(keys: set[str], patterns: Any) -> set[str] | None:
             ):
                 return None
             for key in remaining:
-                if monotonic() >= deadline:
+                if thread_time() >= deadline:
                     return None
                 if compiled.search(key) is not None:
                     matches.add(key)

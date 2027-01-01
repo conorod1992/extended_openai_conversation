@@ -81,7 +81,9 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
   const errors = trackPageErrors(page);
   let releaseStylesheet;
   const stylesheetRequested = new Promise((resolve) => {
-    page.route(/\/management[^/]*\.css$/, async (route) => {
+    // Source URLs carry Vite's ?no-inline hint. Match the exact asset path.
+    const stylesheet = frontendAsset("management.css", bundled);
+    page.route(url => url.pathname === stylesheet, async (route) => {
       resolve();
       await new Promise((release) => { releaseStylesheet = release; });
       await route.continue();

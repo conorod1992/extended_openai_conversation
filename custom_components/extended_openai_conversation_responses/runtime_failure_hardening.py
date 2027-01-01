@@ -12,30 +12,115 @@ from homeassistant.components.conversation import AssistantContent, Conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import intent
 
-from .const import CONF_API_MODE, CONF_CHAT_MODEL, DEFAULT_API_MODE, DEFAULT_CHAT_MODEL
+from .action_timing import TimingClarificationRequired
 from .debug import record_current_provider_failure, record_current_run_failure
 from .exceptions import (
     EffectOutcomeUnknown,
     EffectReplayBlocked,
+    FunctionNotFound,
+    FunctionValidationInfrastructureError,
+    ParseArgumentsFailed,
     ReadOnlyDenied,
     RepeatedRuleCommand,
     TokenLengthExceededError,
 )
 from .model_lifecycle import record_entity_retirement_failure
-from .operational_errors import log_handled_failure
+from .operational_errors import log_handled_failure, log_recovery
 from .provider_errors import (
     PREVIOUS_CONNECTION_FAILURE,
+    IncompleteProviderStream,
     ProviderTransportError,
     log_provider_failure,
+    provider_assist_message,
     provider_failure_is_current,
-    provider_user_message,
     request_reauthentication,
 )
-from .public_errors import SanitizedTemplateError, sanitize_template_error
+from .public_errors import (
+    SanitizedBackendError,
+    SanitizedTemplateError,
+    sanitize_template_error,
+)
 from .request_context import current_rule_handoff
 
 _LOGGER = logging.getLogger(__name__)
 _USE_INPUT_CONVERSATION_ID = object()
+
+
+def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
+    """Map known failures to fixed speech and an operator action, never model input."""
+    if isinstance(error, TimingClarificationRequired):
+        return (
+            "Please confirm which action should run and when.",
+            "Confirm the action and its timing before scheduling it.",
+        )
+    if isinstance(error, IncompleteProviderStream):
+        return (
+            "I didn't receive a reply from the AI service."
+            if error.empty
+            else "The reply was interrupted before I could finish.",
+            "Check provider availability and proxy streaming support.",
+        )
+    if isinstance(error, SanitizedBackendError):
+        return (
+            "I couldn't complete that action. Check the result in Home Assistant.",
+            "Check the Function Tool configuration, target availability and permissions.",
+        )
+    if isinstance(error, SanitizedTemplateError):
+        return (
+            "I couldn't prepare that request. Ask an administrator to check the assistant settings.",
+            "Check the template and its inputs in the assistant settings.",
+        )
+    text = str(error)
+    if text.startswith("OpenAI Responses completed without assistant output"):
+        return (
+            "I didn't receive a usable answer from the AI service.",
+            "The provider returned no assistant output. Check the model and response format.",
+        )
+    tool_advice = (
+        "Check the Function Tool definition and the model's support for tool calls."
+    )
+    if isinstance(error, FunctionValidationInfrastructureError):
+        return (
+            "I couldn't finish checking that action.",
+            "Check the Function Tool definition and Home Assistant system load.",
+        )
+    if isinstance(error, FunctionNotFound):
+        return "That action isn't available to this assistant.", tool_advice
+    if isinstance(error, ParseArgumentsFailed):
+        return "I couldn't understand the details of that request.", tool_advice
+    if text in {
+        "query must not be blank",
+        "query is required",
+        "Missing required function input: query",
+    }:
+        return (
+            "What would you like me to search for?",
+            "The assistant needs a search term.",
+        )
+    if text == "Missing required function input: list":
+        return "Which actions should I perform?", tool_advice
+    if text == "Function input `limit` must be at most 100":
+        return "Please ask for no more than 100 results at a time.", tool_advice
+    if text == "Function input `limit` must be integer or null":
+        return (
+            "How many results should I return? Please use a whole number.",
+            tool_advice,
+        )
+    if text == "Function input `offset` must be at least 0":
+        return "Please choose a starting position of zero or higher.", tool_advice
+    if text.startswith("Use an exact scheduled action ID for cancellation"):
+        return "Which scheduled action would you like to cancel?", tool_advice
+    if text.startswith(
+        (
+            "Function input ",
+            "Missing required function input:",
+            "Unknown function input:",
+        )
+    ):
+        if ".service_data.entity_id" in text:
+            return "Which device should I use for that action?", tool_advice
+        return "I couldn't use those details. Please clarify your request.", tool_advice
+    return None
 
 
 def _conversation_error_result(
@@ -59,16 +144,6 @@ def _conversation_error_result(
     if isinstance(public_template_error, SanitizedTemplateError):
         err = public_template_error
     active_logger = logger or _LOGGER
-    entry_id = getattr(getattr(entity, "entry", None), "entry_id", "unknown")
-    subentry = getattr(entity, "subentry", None)
-    assistant = getattr(subentry, "subentry_id", "unknown")
-    options = getattr(subentry, "data", {})
-    context = f"entry={entry_id} assistant={assistant}"
-    if not getattr(err, "_eoai_provider_request", None):
-        context += (
-            f" configured_model={options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL)} "
-            f"configured_api_mode={options.get(CONF_API_MODE, DEFAULT_API_MODE)}"
-        )
     usage = getattr(entity, "_usage", None)
     record_current_run_failure(type(err).__name__)
     if usage is not None:
@@ -86,15 +161,24 @@ def _conversation_error_result(
         if guidance is not None:
             message = f"Sorry, {guidance}"
         else:
-            log_provider_failure(
-                active_logger, f"{provider_log_message} {context}", err
+            log_provider_failure(active_logger, provider_log_message, err, owner=entity)
+            message = provider_assist_message(err)
+    elif resident := _resident_guidance(err):
+        message, advice = resident
+        impact = "The assistant could not complete the request"
+        if isinstance(err, IncompleteProviderStream):
+            impact = (
+                "The provider returned an empty reply"
+                if err.empty
+                else "The provider reply was interrupted"
             )
-            message = f"Sorry, I had a problem talking to OpenAI: {provider_user_message(err)}"
+        if not (isinstance(err, SanitizedBackendError) and err.reported):
+            log_recovery(active_logger, impact, err, advice=advice)
     else:
         if isinstance(err, TokenLengthExceededError):
-            active_logger.warning("Conversation failed %s: %s", context, err)
-        else:
-            log_handled_failure(active_logger, f"Conversation failed {context}", err)
+            active_logger.warning("Conversation failed: %s", err)
+        elif not (isinstance(err, EffectOutcomeUnknown) and err.reported):
+            log_handled_failure(active_logger, "Conversation failed", err)
         message = (
             str(err)
             if isinstance(

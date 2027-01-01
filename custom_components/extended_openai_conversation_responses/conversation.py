@@ -77,6 +77,7 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_CONTINUE_CONVERSATION,
     CONF_CONVERSATION_CONTINUITY,
+    CONF_CONVERSATION_HEADER,
     CONF_CONVERSATION_TIMEOUT_MINUTES,
     CONF_EXPOSED_ENTITIES_ENABLED,
     CONF_FUNCTION_GROUPS,
@@ -279,7 +280,7 @@ from .native_read_scope import (
     withhold_hidden_history,
 )
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
-from .operational_errors import log_handled_failure
+from .operational_errors import log_handled_failure, log_recovery
 from .persistence_hardening import StorageRepairRequired
 from .prompt import (
     admitted_prompt_tools,
@@ -618,10 +619,11 @@ class ExtendedOpenAIAgentEntity(
             # An unavailable manager denies requests and lets reconciliation retry.
             # None would represent an unrestricted assistant.
             guest_mode = manager
-            log_handled_failure(
+            log_recovery(
                 _LOGGER,
-                "Guest Mode could not be initialized; requests remain blocked",
+                "Guest Mode could not be initialized. Requests remain blocked",
                 err,
+                advice="Check Guest Mode storage and review Repairs.",
             )
         require_current_registration(self)
         self._guest_mode = guest_mode
@@ -630,9 +632,12 @@ class ExtendedOpenAIAgentEntity(
         self._usage.run_retention_days = retention["run_retention_days"]
         try:
             await self._usage.async_prune_details()
-        except Exception:
-            _LOGGER.exception(
-                "Usage retention maintenance failed; initialization continues"
+        except Exception as err:
+            log_recovery(
+                _LOGGER,
+                "Usage retention maintenance failed. Setup will continue",
+                err,
+                advice="Review the retention settings and check Home Assistant storage.",
             )
         require_current_registration(self)
         self._continuity = async_get_continuity(
@@ -1386,9 +1391,31 @@ class ExtendedOpenAIAgentEntity(
                 request_successful = False
                 result: ConversationResult | None = None
                 camera_route_token = _ACTIVE_CAMERA_ROUTE.set(None)
+                # HA may replace the supplied ID during ownership and session
+                # admission. Only the final ChatLog can identify this conversation.
+                tag = None
+                entry_data = getattr(getattr(self, "entry", None), "data", {})
+                if (
+                    CONF_CONVERSATION_HEADER in entry_data
+                    and chat_log.conversation_id
+                    and subentry_id
+                ):
+                    from .conversation_header import configured_name, conversation_tag
+
+                    if configured_name(entry_data):
+                        tag = conversation_tag(
+                            self.hass,
+                            self.entry.entry_id,
+                            entry_data[CONF_CONVERSATION_HEADER]["endpoint"],
+                            subentry_id,
+                            scope.scope_id,
+                            request_policy.guest_active,
+                            chat_log.conversation_id,
+                        )
                 turn_token = _ACTIVE_TURN.set(
                     ConversationTurnContext(
                         scope=scope,
+                        conversation_tag=tag,
                         archive_scope=archive_scope,
                         archive=(session_key, archive_session.session_id)
                         if archive_session
@@ -2147,6 +2174,7 @@ class ExtendedOpenAIAgentEntity(
                 ),
                 function_tools_factory=self._get_function_tools,
                 before_provider_request=require_provider_access,
+                conversation_tag=_ACTIVE_TURN.get().conversation_tag,
                 function_group_loader=(
                     self._load_function_groups if group_session_active else None
                 ),

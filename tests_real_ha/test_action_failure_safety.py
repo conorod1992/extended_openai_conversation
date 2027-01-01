@@ -339,7 +339,7 @@ async def _authenticated_say(hass, agent, text, *, is_admin=False):
     "effect", ["service", "memory", "schedule", "schedule_uncertain"]
 )
 async def test_assist_reports_lost_effect_acknowledgements(
-    hass, monkeypatch, api_mode, effect
+    hass, monkeypatch, api_mode, effect, caplog
 ):
     """Use the public Assist result and independent service/Store observations."""
     effects = []
@@ -456,6 +456,17 @@ async def test_assist_reports_lost_effect_acknowledgements(
             assert "may have taken effect" in _speech(result, successful=False)
 
     assert len(effects) == int(effect == "service")
+    if effect == "service":
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name.startswith("custom_components.extended_openai_conversation_responses.")
+            and record.levelno >= 30
+        ]
+        assert len(warnings) == 1
+        assert "may have taken effect" in warnings[0]
+        assert "Check the result" in warnings[0]
+        assert "Private service acknowledgement" not in warnings[0]
     if effect == "memory":
         persisted = await agent._memory._storage.async_load()
         assert [item["content"] for item in persisted["memories"]] == [

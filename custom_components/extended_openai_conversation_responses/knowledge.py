@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from contextvars import copy_context
 from dataclasses import asdict, dataclass, replace
@@ -186,13 +185,19 @@ class _SourceFeatures:
     normalized_metadata: str
 
 
+# All terms unique to a chunk share its immutable one-element posting.
+# Allocate a mutable set only when a second chunk uses the same term.
+type _ChunkKey = tuple[str, int]
+type _Postings = tuple[_ChunkKey] | set[_ChunkKey]
+
+
 @dataclass(slots=True)
 class _KnowledgeIndex:
     """A privately built index, published on the event loop as one generation."""
 
     chunks: dict[tuple[str, int], _Chunk]
     source_features: dict[str, _SourceFeatures]
-    token_index: dict[str, set[tuple[str, int]]]
+    token_index: dict[str, _Postings]
 
 
 def _index_source(source: KnowledgeSource, index: _KnowledgeIndex) -> None:
@@ -228,13 +233,20 @@ def _index_source(source: KnowledgeSource, index: _KnowledgeIndex) -> None:
         )
         key = (source.source_id, chunk_id)
         index.chunks[key] = chunk
+        single = (key,)
         for token in chunk.tokens | metadata_tokens:
-            index.token_index[token].add(key)
+            postings = index.token_index.get(token)
+            if postings is None:
+                index.token_index[token] = single
+            elif isinstance(postings, tuple):
+                index.token_index[token] = {postings[0], key}
+            else:
+                postings.add(key)
 
 
 def _build_index(sources: tuple[KnowledgeSource, ...]) -> _KnowledgeIndex:
     """Build only worker-owned dictionaries from immutable sources."""
-    index = _KnowledgeIndex({}, {}, defaultdict(set))
+    index = _KnowledgeIndex({}, {}, {})
     for source in sources:
         _index_source(source, index)
     return index
@@ -267,6 +279,7 @@ def _load_index(
     if ambiguous:
         _LOGGER.warning("Quarantining ambiguous Knowledge Library source IDs")
     sources: dict[str, KnowledgeSource] = {}
+    malformed = 0
     for raw in raw_sources:
         if len(sources) >= MAX_SOURCES_PER_AGENT:
             _LOGGER.warning(
@@ -276,7 +289,7 @@ def _load_index(
         try:
             source = _source_from_stored(raw)
         except KeyError, TypeError, ValueError:
-            _LOGGER.warning("Ignoring malformed Knowledge Library record")
+            malformed += 1
             continue
         if source.source_id in ambiguous:
             continue
@@ -284,6 +297,12 @@ def _load_index(
             _LOGGER.warning("Ignoring duplicate Knowledge Library source ID")
             continue
         sources[source.source_id] = source
+    if malformed:
+        _LOGGER.warning(
+            "Ignoring %d malformed Knowledge Library %s. Check Settings → Repairs.",
+            malformed,
+            "record" if malformed == 1 else "records",
+        )
     return sources, _build_index(tuple(sources.values()))
 
 
@@ -365,7 +384,7 @@ class KnowledgeLibrary:
         self._deleted_creation_receipts: dict[str, tuple[str, str]] = {}
         self._chunks: dict[tuple[str, int], _Chunk] = {}
         self._source_features: dict[str, _SourceFeatures] = {}
-        self._token_index: dict[str, set[tuple[str, int]]] = defaultdict(set)
+        self._token_index: dict[str, _Postings] = {}
         self._lock = asyncio.Lock()
         self._initialized = False
         self._repair_required = False
@@ -414,8 +433,7 @@ class KnowledgeLibrary:
                 self._repair_required = len(sources) != len(raw_sources)
                 if self._repair_required:
                     _LOGGER.warning(
-                        "Knowledge Library store=%s needs repair; %d of %d records remain readable. Writes and backup export are blocked; the original data was kept",
-                        getattr(self._storage, "key", "unknown"),
+                        "Knowledge Library needs repair. %d of %d records remain readable. Writes and backup export are blocked. The original data was kept",
                         len(sources),
                         len(raw_sources),
                     )
@@ -794,7 +812,12 @@ class KnowledgeLibrary:
 
         candidates: set[tuple[str, int]] = set()
         for token in query_tokens:
-            candidates.update(self._token_index.get(token, set()))
+            postings = self._token_index.get(token)
+            if postings:
+                if allowed is None:
+                    candidates.update(postings)
+                else:
+                    candidates.update(key for key in postings if key[0] in allowed)
 
         best_by_source: dict[str, tuple[bool, float, _Chunk]] = {}
         exact_terms = raw_query_tokens - _SEARCH_FILLER_TERMS
@@ -802,8 +825,6 @@ class KnowledgeLibrary:
         source_scores: dict[str, tuple[bool, bool, float, float, bool, bool]] = {}
         for chunk_key in candidates:
             chunk = self._chunks[chunk_key]
-            if allowed is not None and chunk.source_id not in allowed:
-                continue
             source_score = source_scores.get(chunk.source_id)
             if source_score is None:
                 features = self._source_features[chunk.source_id]
@@ -1082,6 +1103,9 @@ class KnowledgeLibrary:
             if existing is None:
                 self._token_index[token] = keys
             else:
+                if isinstance(existing, tuple):
+                    existing = {existing[0]}
+                    self._token_index[token] = existing
                 existing.update(sorted(keys))
 
     def _publish_index(self, index: _KnowledgeIndex) -> None:
@@ -1102,9 +1126,12 @@ class KnowledgeLibrary:
                 indexed = self._token_index.get(token)
                 if indexed is None:
                     continue
-                indexed.discard(key)
-                if not indexed:
+                if isinstance(indexed, tuple):
                     del self._token_index[token]
+                else:
+                    indexed.discard(key)
+                    if len(indexed) == 1:
+                        self._token_index[token] = (next(iter(indexed)),)
 
     async def _async_save_locked(self, *, replacing: bool = False) -> None:
         """Settle writes and rebuild the lexical index from persisted sources."""
@@ -1162,7 +1189,7 @@ class KnowledgeLibrary:
         self._sources.clear()
         self._chunks.clear()
         self._source_features.clear()
-        self._token_index = defaultdict(set)
+        self._token_index = {}
         self._initialized = False
         self._committed_state = None
 

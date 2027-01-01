@@ -1,0 +1,239 @@
+"""Regression contracts for the distinct Assist, HA log and debug audiences."""
+
+import errno
+import logging
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import httpx
+import pytest
+
+from custom_components.extended_openai_conversation_responses import (
+    operational_errors as operations,
+    provider_errors as provider,
+    provider_loop,
+    runtime_failure_hardening as runtime,
+)
+from custom_components.extended_openai_conversation_responses.exceptions import (
+    FunctionNotFound,
+    FunctionValidationInfrastructureError,
+    ParseArgumentsFailed,
+)
+from custom_components.extended_openai_conversation_responses.public_errors import (
+    SanitizedBackendError,
+    SanitizedTemplateError,
+)
+from homeassistant.exceptions import HomeAssistantError
+
+LOGGER = logging.getLogger(
+    "custom_components.extended_openai_conversation_responses.test"
+)
+PRIVATE = "PRIVATE_PAYLOAD"
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "guidance"),
+    [
+        (400, "context_length_exceeded", "context limit"),
+        (400, "invalid_json_schema", "output schema"),
+        (400, "unsupported_parameter", "Response creativity"),
+        (401, "invalid_api_key", "reauthenticate"),
+        (403, "", "permissions"),
+        (404, "model_not_found", "Azure deployment"),
+        (404, "", "API path"),
+        (405, "", "proxy methods"),
+        (408, "", "proxy timeouts"),
+        (413, "", "attachments"),
+        (422, "", "Function Tool definitions"),
+        (429, "insufficient_quota", "billing"),
+        (429, "rate_limit_exceeded", "rate limits"),
+        (503, "", "provider status"),
+        (504, "", "gateway timed out"),
+    ],
+)
+def test_provider_channels(caplog, status, code, guidance):
+    error = provider.ProviderStreamError(PRIVATE, status_code=status, code=code)
+    if code == "unsupported_parameter":
+        error.param = "temperature"
+    provider.annotate_provider_request(
+        error, "model-x", "responses", "initial", PRIVATE
+    )
+    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
+    provider.log_provider_failure(LOGGER, "Assistant request failed", error)
+    spoken = provider.provider_assist_message(error)
+    assert PRIVATE not in spoken + caplog.text
+    warning, debug = [r for r in caplog.records if r.name == LOGGER.name]
+    assert guidance in warning.getMessage()
+    assert debug.levelno == logging.DEBUG
+    assert "model-x" in debug.getMessage() and "operation" in debug.getMessage()
+    for marker in ("HTTP", "model-x", "status_code", "provider_error", "{", "entry="):
+        assert marker not in spoken + warning.getMessage()
+    assert "rate limits" not in spoken and "reauthenticate" not in spoken
+
+
+@pytest.mark.parametrize("satellite", [False, True])
+async def test_reply_budget_has_distinct_recovery_and_elapsed_time(
+    monkeypatch, caplog, satellite
+):
+    monkeypatch.setattr(provider_loop, "get_request_satellite", lambda: satellite)
+    monkeypatch.setattr(provider_loop, "reply_timeout", lambda *_: 0)
+    deadline = provider_loop.ProviderDeadline({}, "conversation")
+    with pytest.raises(provider.ProviderDeadlineExceeded) as caught:
+        deadline.remaining()
+    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
+    provider.log_provider_failure(LOGGER, "Assistant request failed", caught.value)
+    assert (
+        "Satellite reply limit" if satellite else "Model reply limit"
+    ) in caplog.text
+    assert "Base URL" not in caplog.text
+    assert "elapsed_ms" in caplog.text and "reply_deadline" in caplog.text
+    assert (
+        provider.provider_assist_message(caught.value) == "The model reply timed out."
+    )
+
+
+@pytest.mark.parametrize("status", [408, 429, 503])
+def test_burst_is_scoped_bounded_and_recovers(monkeypatch, caplog, status):
+    clock = Mock(return_value=100)
+    monkeypatch.setattr(provider, "monotonic", clock)
+    caplog.set_level(logging.INFO, logger=LOGGER.name)
+    first, second = SimpleNamespace(), SimpleNamespace()
+    error = provider.ProviderStreamError(PRIVATE, status_code=status)
+
+    def report(owner):
+        provider.log_provider_failure(
+            LOGGER, "Assistant request failed", error, owner=owner
+        )
+
+    for _ in range(6):
+        report(first)
+    assert len(caplog.records) == 1
+    report(second)
+    assert len(caplog.records) == 2
+    clock.return_value += 300
+    report(first)
+    assert "Repeated 5" in caplog.messages[-1]
+    report(first)
+    provider.provider_request_recovered(first, LOGGER)
+    assert "received a provider reply" in caplog.messages[-1]
+    report(first)
+    assert caplog.records[-1].levelno == logging.WARNING
+    assert "last received a provider reply" in caplog.messages[-1]
+    assert PRIVATE not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (FunctionValidationInfrastructureError(PRIVATE), "finish checking"),
+        (FunctionNotFound(PRIVATE), "isn't available"),
+        (ParseArgumentsFailed(PRIVATE), "understand the details"),
+        (HomeAssistantError("query must not be blank"), "search for"),
+        (HomeAssistantError("Missing required function input: query"), "search for"),
+        (HomeAssistantError("Missing required function input: list"), "Which actions"),
+        (
+            HomeAssistantError("Function input `limit` must be at most 100"),
+            "100 results",
+        ),
+        (
+            HomeAssistantError("Function input `limit` must be integer or null"),
+            "whole number",
+        ),
+        (
+            HomeAssistantError("Function input `offset` must be at least 0"),
+            "zero or higher",
+        ),
+        (HomeAssistantError("Unknown function input: " + PRIVATE), "clarify"),
+        (
+            HomeAssistantError("Use an exact scheduled action ID for cancellation"),
+            "cancel",
+        ),
+        (runtime.TimingClarificationRequired(), "when"),
+        (SanitizedBackendError(), "Check the result"),
+        (SanitizedTemplateError(), "administrator"),
+        (provider.IncompleteProviderStream(PRIVATE, empty=False), "interrupted"),
+        (provider.IncompleteProviderStream(PRIVATE, empty=True), "didn't receive"),
+    ],
+)
+def test_known_tool_and_stream_errors_preserve_receipt(error, expected, caplog):
+    entity = SimpleNamespace(_fire_conversation_finished=Mock())
+    result = runtime._conversation_error_result(
+        entity,
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        error,
+        action_receipt="Home Assistant accepted the command.",
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert speech.startswith("Home Assistant accepted the command.")
+    assert expected in speech
+    assert PRIVATE not in speech + caplog.text
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert all(
+        term not in speech + warnings[0]
+        for term in ("arguments", "query must", "error_type=", "terminal event")
+    )
+
+
+def test_storage_debug_does_not_read_source_or_format_exception(caplog, monkeypatch):
+    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
+    monkeypatch.setattr(
+        operations.traceback, "extract_tb", Mock(side_effect=AssertionError)
+    )
+    try:
+        raise OSError(errno.EIO, PRIVATE, "/path/" + PRIVATE)
+    except OSError as error:
+        operations.log_recovery(
+            LOGGER, "Usage save failed", error, advice="Check storage."
+        )
+    assert "storage device" in caplog.messages[0]
+    assert "test_error_guidance.py" in caplog.messages[-1]
+    assert PRIVATE not in caplog.text
+
+
+def test_transport_speech_and_rejected_setting_are_safe():
+    connection = provider.ProviderTransportError(PRIVATE)
+    connection.__cause__ = httpx.ReadTimeout(PRIVATE)
+    assert "timed out" in provider.provider_assist_message(connection)
+    connection.__cause__ = httpx.ReadError(PRIVATE)
+    assert "connection closed" in provider.provider_assist_message(connection)
+    error = provider.ProviderStreamError(PRIVATE, status_code=422)
+    error.param = "temperature"
+    assert "Response creativity" in provider.provider_log_remediation(error)
+    error.param = PRIVATE
+    assert PRIVATE not in provider.provider_log_remediation(error)
+
+
+def test_malformed_records_are_summarized_per_store(caplog):
+    from custom_components.extended_openai_conversation_responses import (
+        knowledge,
+        memory,
+    )
+
+    records = [{"invalid": PRIVATE} for _ in range(20)]
+    with caplog.at_level(logging.WARNING):
+        assert not knowledge._load_index(records)[0]
+        assert not memory._prepare_stored_memories({"memories": records})[0]
+    assert len(caplog.messages) == 2
+    assert all("20 malformed" in message for message in caplog.messages)
+    assert PRIVATE not in caplog.text
+
+
+def test_recovery_without_debug_keeps_only_operator_message(caplog):
+    caplog.set_level(logging.WARNING, logger=LOGGER.name)
+    operations.log_recovery(
+        LOGGER, "Usage save failed", ValueError(PRIVATE), advice="Check storage."
+    )
+    assert caplog.messages == ["Usage save failed. Check storage."]
+
+
+def test_deadline_grouping_preserves_the_affected_setting(caplog):
+    owner = SimpleNamespace()
+    caplog.set_level(logging.WARNING, logger=LOGGER.name)
+    for satellite in (False, False, True, True):
+        error = provider.ProviderDeadlineExceeded(PRIVATE, satellite=satellite)
+        provider.log_provider_failure(LOGGER, "Request failed", error, owner=owner)
+    assert len(caplog.messages) == 2
+    assert "Model reply limit" in caplog.messages[0]
+    assert "Satellite reply limit" in caplog.messages[1]

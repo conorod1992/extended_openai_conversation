@@ -8,6 +8,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
+from hashlib import sha256
 import logging
 from time import perf_counter
 from types import MappingProxyType
@@ -23,6 +24,7 @@ from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er, service as service_helper
+from homeassistant.helpers.json import json_bytes
 
 from .agent_config import (
     AGENT_CONFIG_FIELDS,
@@ -242,7 +244,7 @@ from .mutation_outcomes import (
     mutation_failure,
 )
 from .operation_settlement import async_settle_owned_operation
-from .operational_errors import log_handled_failure
+from .operational_errors import log_handled_failure, log_recovery
 from .persistence_hardening import StorageRepairRequired
 from .read_only import read_only_enabled, require_read_only_preserved
 from .regex_execution import async_process_speech_text
@@ -4104,11 +4106,29 @@ async def async_overview_command(request: _ManagementRequest) -> dict[str, Any]:
             )
         return overview_projection(result, is_admin=request.is_admin)
     except (HomeAssistantError, RuntimeError, ValueError, OSError) as err:
-        if request.is_admin:
+        # Only translate reads here. Mutation acknowledgement has its own contract.
+        if isinstance(err, OSError) and kind in {"knowledge", "memory", "guest_mode"}:
+            label = {
+                "knowledge": "Knowledge Library",
+                "memory": "Memory",
+                "guest_mode": "Guest Mode",
+            }[kind]
+            log_recovery(
+                _LOGGER,
+                f"Home Assistant could not read {label} status for Overview",
+                err,
+                advice="Check Home Assistant storage and refresh Overview.",
+            )
+            if request.is_admin:
+                raise HomeAssistantError(
+                    f"{label} status is unavailable. Check Home Assistant storage, then refresh Overview."
+                ) from None
+        elif request.is_admin:
             raise
-        log_handled_failure(
-            _LOGGER, f"Overview status unavailable ({kind or action})", err
-        )
+        else:
+            log_handled_failure(
+                _LOGGER, f"Overview status unavailable ({kind or action})", err
+            )
     raise HomeAssistantError(
         "Overview status is unavailable. Try again later."
     ) from None
@@ -4301,7 +4321,21 @@ async def _async_management_request(
     if action == "agents":
         from .management_loading_performance import async_agent_catalog
 
-        return await async_agent_catalog(hass, user_id, is_admin)
+        result = await async_agent_catalog(hass, user_id, is_admin)
+        if "revision" in message:
+            # Always project live membership and permissions. Only the transfer
+            # is conditional, and volatile measurement data is not identity.
+            revision = sha256(
+                json_bytes([user_id, is_admin, result["agents"]])
+            ).hexdigest()
+            if message["revision"] == revision:
+                return {
+                    "unchanged": True,
+                    "catalog_revision": revision,
+                    "is_admin": is_admin,
+                }
+            result["catalog_revision"] = revision
+        return result
 
     entry_id, subentry_id = message.get("entry_id"), message.get("subentry_id")
     if section == "memories" and action in {

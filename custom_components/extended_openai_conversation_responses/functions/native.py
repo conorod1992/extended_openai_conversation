@@ -62,7 +62,7 @@ from ..native_action_plan import (
     prepared_dispatch_plan,
 )
 from ..native_read_scope import current_native_read_entities, record_history_read
-from ..operational_errors import log_handled_failure
+from ..operational_errors import log_recovery
 from ..public_errors import (
     AutomationValidationError,
     RecorderProblem,
@@ -1124,8 +1124,14 @@ class NativeFunction(Function):
         from ..execution_outcomes import execution_refused
 
         execution_refused()
-        log_handled_failure(_LOGGER, "Native Function Tool preparation refused", err)
+        # Propagated failures are reported once at the execution boundary.
         failure = backend_failure(str(err), err)
+        log_recovery(
+            _LOGGER,
+            "Home Assistant could not prepare the action",
+            err,
+            advice="Check service availability, entity exposure and permissions.",
+        )
         return [failure] if implementation == "execute_service" else failure
 
     async def _async_execute_service_record(
@@ -1176,10 +1182,13 @@ class NativeFunction(Function):
             except HomeAssistantError as e:
                 if operation.receipt is None:
                     execution_refused()
-                log_handled_failure(
-                    _LOGGER, f"Native Function Tool action={domain}.{service} failed", e
-                )
                 failure = backend_failure(str(e), e)
+                log_recovery(
+                    _LOGGER,
+                    "Home Assistant could not complete the action",
+                    e,
+                    advice="Check the result and the target device before retrying.",
+                )
                 if type(e) is RepeatRefusal and type(e.problem) is RepeatProblem:
                     # Preserve strict propagation above. For model-visible results,
                     # project only our fixed reason, never arbitrary backend prose.
