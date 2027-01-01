@@ -166,7 +166,9 @@ class _UnsetType:
 
 _UNSET = _UnsetType()
 
-_TOKEN_PATTERN = re.compile(r"[\w'-]+", re.UNICODE)
+# Keep programming-language and model suffixes in exact phrases, just as
+# lexical_tokens does. A C++ guide is not an exact match for a C# guide.
+_TOKEN_PATTERN = re.compile(r"[\w'-]+[+#]*", re.UNICODE)
 _SPACE_PATTERN = re.compile(r"\s+")
 _MEMORY_KEY_PATTERN = re.compile(r"^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$")
 _STOP_WORDS = {
@@ -307,7 +309,9 @@ _RECALL_ASIDE = (
     r"|i\s+need\s+to\s+(?:make\s+a\s+note|write\s+it\s+down))"
 )
 _RECALL_STANDALONE_PREFIX = re.compile(
-    rf"^\s*(?:{_RECALL_STANDALONE_CLAUSE}|{_RECALL_GREETING})\s*+{_RECALL_STOP}\s*",
+    # A dotted identifier such as hello.spare.key must keep its first word.
+    rf"^\s*(?:{_RECALL_STANDALONE_CLAUSE}\s*+{_RECALL_STOP}"
+    rf"|{_RECALL_GREETING}\s*+{_RECALL_STOP}(?=\s|\Z))\s*",
     re.IGNORECASE,
 )
 _RECALL_STANDALONE_SUFFIX = re.compile(

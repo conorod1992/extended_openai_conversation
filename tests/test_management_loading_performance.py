@@ -2654,7 +2654,7 @@ def test_healthy_repair_cache_follows_owner_catalog_and_authoritative_fields(mon
     assert read() == (None, False)
 
 
-async def test_overlapping_health_reads_share_only_the_pending_exposure_scan(monkeypatch):
+async def test_overlapping_health_reads_share_only_the_pending_exposure_scan(monkeypatch, caplog):
     hass, entry, agent = _hass_with_agent()
     count = Mock(side_effect=[10, 4, RuntimeError("unavailable"), 0])
     monkeypatch.setattr(
@@ -2672,6 +2672,7 @@ async def test_overlapping_health_reads_share_only_the_pending_exposure_scan(mon
     assert count.call_count == 1
     assert await read() == 4
     assert await asyncio.gather(read(), read()) == [None, None]
+    assert caplog.text.count("Overview could not count entities exposed to Assist.") == 1
     assert await read() == 0
     assert count.call_count == 4
 
@@ -2697,3 +2698,28 @@ async def test_conditional_assistant_catalog_reprojects_owner_role_and_membershi
     assert renamed["agents"][0]["title"] == "Renamed"
     entry.subentries.clear()
     assert (await read(renamed["catalog_revision"]))["agents"] == []
+
+
+async def test_exposure_scan_abandoned_or_cancelled(monkeypatch, caplog):
+    hass, _, _ = _hass_with_agent()
+    count = Mock(side_effect=[RuntimeError("private details"), asyncio.CancelledError(), 6])
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.management_setup_health._exposed_entity_count",
+        count,
+    )
+    loop_error = Mock()
+    monkeypatch.setattr(asyncio.get_running_loop(), "call_exception_handler", loop_error)
+    abandoned = asyncio.create_task(loading._async_shared_exposure_count(hass))
+    await asyncio.sleep(0)
+    abandoned.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await abandoned
+    assert "Overview could not count entities exposed to Assist." in caplog.text
+    assert "private details" not in caplog.text
+    loop_error.assert_not_called()
+
+    # A cancelled scan must settle every waiter and allow a fresh read.
+    async with asyncio.timeout(2):
+        with pytest.raises(asyncio.CancelledError):
+            await loading._async_shared_exposure_count(hass)
+    assert await loading._async_shared_exposure_count(hass) == 6

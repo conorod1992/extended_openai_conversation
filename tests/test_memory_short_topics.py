@@ -186,3 +186,32 @@ async def test_incomplete_or_ambiguous_subject_gets_no_exact_bonus(subject):
         allow_fuzzy_only=False,
     )
     assert not hits
+
+
+@pytest.mark.parametrize(
+    ("subject", "nearby"),
+    [
+        ("C++ guide", "C guide"),
+        ("C# guide", "C++ guide"),
+        ("XP-4471+", "XP-4471"),
+        ("XP-4471", "XP-4471+"),
+    ],
+)
+async def test_exact_topic_keeps_technical_suffixes(subject, nearby):
+    query = f"Where is my {subject}? {REMINDER}"
+    match = await _store([f"The {subject} is on the shelf"])
+    other = await _store([f"The {nearby} is on the shelf"])
+    for automatic in (False, True):
+        options = {"automatic_recall": automatic, "allow_fuzzy_only": False}
+        assert await match.async_search("alice", query, **options)
+        assert not await other.async_search("alice", query, **options)
+
+
+async def test_dotted_identifier_is_not_a_greeting():
+    memory = await _store([FACT])
+    assert not await memory.async_search(
+        "alice",
+        "Hello.spare.key. Thank you!",
+        automatic_recall=True,
+        allow_fuzzy_only=False,
+    )
