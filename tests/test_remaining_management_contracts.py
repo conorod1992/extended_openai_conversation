@@ -128,7 +128,7 @@ async def test_overview_loads_only_requested_projection(hass, monkeypatch, actio
         request.entry,
         request.subentry,
         is_admin=True,
-        **({"kind": "usage"} if action == "detail" else {}),
+        **({"kind": "usage", "user_id": request.user_id} if action == "detail" else {}),
     )
     other.assert_not_awaited()
 

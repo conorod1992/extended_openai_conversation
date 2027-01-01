@@ -578,7 +578,8 @@ async def test_whitespace_search_query_is_rejected_before_spending_execution_slo
     if not recovery_enabled:
         search.assert_not_awaited()
         assert len(wire.requests) == 1
-        assert result.response.error_code is not None
+        assert result.response.error_code is None
+        assert result.continue_conversation and result.conversation_id
         speech = result.response.as_dict()["speech"]["plain"]["speech"]
         assert speech == "What would you like me to search for?"
         return
