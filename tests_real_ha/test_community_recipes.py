@@ -123,6 +123,7 @@ async def run(
     arguments=None,
     mode=MODES[0],
     expect_error=False,
+    expect_clarification=False,
 ):
     name, args, _ = CASES[recipe]
     chat = mode == MODES[0]
@@ -148,6 +149,14 @@ async def run(
     )
     answer = await _say(agent, "Try the selected example.", admin)
     assert name in _offered(wire.requests[0]["body"]["tools"])
+    if expect_clarification:
+        assert len(wire.requests) == 1
+        assert answer.response.error_code is None
+        assert answer.continue_conversation and answer.conversation_id
+        assert _speech(answer) == (
+            "I couldn't use those details. Please clarify your request."
+        )
+        return answer
     if expect_error:
         if answer.response.error_code:
             return answer
@@ -213,7 +222,7 @@ async def test_default_preview_reports_the_exact_target_without_a_service(
         recipe,
         arguments={**CASES[recipe][1], "preview_only": False},
         mode=mode,
-        expect_error=True,
+        expect_clarification=True,
     )
     assert calls == []
 
@@ -552,7 +561,7 @@ async def test_model_cannot_override_the_reviewed_mapping(
         monkeypatch,
         recipe,
         arguments=arguments,
-        expect_error=True,
+        expect_clarification=True,
     )
     assert not calls
 

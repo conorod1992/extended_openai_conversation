@@ -254,7 +254,15 @@ async def test_unknown_future_and_immediate_write_are_settled_before_dispatch(
     reply = await _converse(
         hass, agent, "Set the light now and schedule the other change", conversation_id
     )
-    assert reply.response.error_code
+    if validator_fails:
+        assert reply.response.error_code is not None
+        assert not reply.continue_conversation
+    else:
+        assert reply.response.error_code is None
+        assert reply.continue_conversation and reply.conversation_id == conversation_id
+        assert reply.response.speech["plain"]["speech"] == (
+            "Please confirm which action should run and when."
+        )
     assert "immediate" in attempted
     assert len(wire.requests) == 2
     assert not effects
