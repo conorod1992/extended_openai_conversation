@@ -762,7 +762,7 @@ def log_provider_failure(
     metadata = provider_error_metadata(error)
     request = getattr(error, "_eoai_provider_request", {})
     category = metadata["code"]
-    transient = category in {
+    transient = metadata.get("status_code") == 408 or category in {
         "provider_rate_limited",
         "provider_unavailable",
         "cannot_connect",

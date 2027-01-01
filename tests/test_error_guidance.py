@@ -92,7 +92,7 @@ async def test_reply_budget_has_distinct_recovery_and_elapsed_time(
     )
 
 
-@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("status", [408, 429, 503])
 def test_burst_is_scoped_bounded_and_recovers(monkeypatch, caplog, status):
     clock = Mock(return_value=100)
     monkeypatch.setattr(provider, "monotonic", clock)

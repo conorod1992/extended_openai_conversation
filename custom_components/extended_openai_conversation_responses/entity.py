@@ -257,7 +257,7 @@ from .request import (
     request_function_tools as provider_request_function_tools,
     validate_provider_tool_count,
 )
-from .request_context import _ACTIVE_INVOCATION
+from .request_context import _ACTIVE_INVOCATION, _ACTIVE_TURN
 from .request_static_cache import cached_format_tools
 from .resource_limits import (
     MAX_ATTACHMENT_COUNT,
@@ -1047,6 +1047,13 @@ def _format_tools(
 ) -> list[dict[str, Any]]:
     """Format function definitions for the selected OpenAI API."""
     return cached_format_tools(function_tools, api_mode, format_function_tools)
+
+
+def _check_tool_reflection(*fields: object) -> None:
+    """Keep a gateway's echoed conversation header out of HA logs and actions."""
+    tag = _ACTIVE_TURN.get().conversation_tag
+    if tag and any(isinstance(value, str) and tag in value for value in fields):
+        raise malformed_provider_output("unexpected conversation header in tool call")
 
 
 def _partition_provider_tool_calls(
@@ -2433,9 +2440,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
 
                 if pending_tool_calls:
                     _LOGGER.info(
-                        "Provider requested %d tool calls: %s",
-                        len(pending_tool_calls),
-                        ", ".join(call.tool_name for call in pending_tool_calls),
+                        "Provider requested %d tool calls", len(pending_tool_calls)
                     )
                 round_tool_calls = list(pending_tool_calls)
                 shortcut_call = next(
@@ -3450,6 +3455,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     call_id = "".join(fragments.id)
                     name = "".join(fragments.name)
                     raw_args = "".join(fragments.arguments)
+                    _check_tool_reflection(call_id, name, raw_args)
                     try:
                         args = (
                             {}
@@ -3773,6 +3779,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 "Provider returned an unfinished Function Tool call",
                                 error_type="invalid_event_sequence",
                             )
+                        _check_tool_reflection(
+                            getattr(item, "id", None),
+                            getattr(item, "call_id", None),
+                            getattr(item, "name", None),
+                            item.arguments,
+                        )
                         try:
                             raw_args = item.arguments
                             arguments = (

@@ -1406,6 +1406,7 @@ class ExtendedOpenAIAgentEntity(
                         tag = conversation_tag(
                             self.hass,
                             self.entry.entry_id,
+                            entry_data[CONF_CONVERSATION_HEADER]["endpoint"],
                             subentry_id,
                             scope.scope_id,
                             request_policy.guest_active,

@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 from io import BytesIO
 import json
+import logging
 import re
 
 import httpx
@@ -362,25 +363,35 @@ async def test_admin_header_draft_collision_probe_and_move(
 
 async def test_gateway_error_echo_is_redacted(hass, monkeypatch, caplog):
     tags = []
+    caplog.set_level(logging.DEBUG)
 
     def respond(request):
-        tags.append(request.headers[NAME])
-        return httpx.Response(
-            400, json={"error": {"message": "invalid header " + tags[-1]}}
-        )
+        tag = request.headers[NAME]
+        tags.append(tag)
+        if len(tags) == 1:
+            return httpx.Response(
+                400,
+                headers={"X-Request-ID": "req-" + tag},
+                json={"error": {"message": "invalid header " + tag, "code": tag}},
+            )
+        # An unrecognised tool name is provider data, even when it looks valid.
+        return _stream(_responses_sse_tool_call(name=tag))
 
     agent = await _agent(hass, monkeypatch, "responses", respond)
     manager = debug.get_debug_manager(
         hass, agent.entry.entry_id, agent.subentry.subentry_id
     )
     manager.configure(enabled=True)
-    result = await _say(hass, agent)
-    assert result.response.error_code
+    for _ in range(2):
+        result = await _say(hass, agent)
+        assert result.response.error_code
+        assert tags[-1] not in str(result.response.as_dict())
     traces = [manager.get(item["debug_id"]) for item in manager.summaries()]
-    assert traces and tags
-    assert tags[0] not in json.dumps(traces) + caplog.text + str(
-        result.response.as_dict()
-    )
+    assert len(traces) == len(tags) == 2
+    for tag in tags:
+        assert tag not in json.dumps(traces)
+        assert tag not in caplog.text
+
 
 
 async def test_shared_provider_omits_tag_for_ai_task(hass, monkeypatch):

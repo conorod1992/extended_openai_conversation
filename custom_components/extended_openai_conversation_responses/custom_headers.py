@@ -165,6 +165,7 @@ class _BoundTransport(httpx.AsyncBaseTransport):
             extensions=dict(request.extensions),
         )
         headers = self._headers
+        tag = None
         if (
             self._conversation_header is not None
             and request.method == "POST"
@@ -185,6 +186,17 @@ class _BoundTransport(httpx.AsyncBaseTransport):
         if response.has_redirect_location:
             await response.aclose()
             raise httpx.RequestError("Use the final provider address", request=request)
+        # The outer SDK client persists response cookies across all conversations
+        # on this connection. Drop reflected IDs before its cookie jar sees them.
+        if tag and "set-cookie" in response.headers:
+            marker = tag.encode("ascii")
+            response.headers = httpx.Headers(
+                [
+                    (key, value)
+                    for key, value in response.headers.raw
+                    if key.lower() != b"set-cookie" or marker not in value
+                ]
+            )
         return response
 
 

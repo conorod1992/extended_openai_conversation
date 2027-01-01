@@ -99,7 +99,8 @@ expects. Check trace attributes and spend records separately.
 EOAI sends an opaque value such as `eoai-` followed by 32 hexadecimal
 characters. It uses a fresh random key each time Home Assistant starts.
 The header contains no raw conversation, user, assistant or guest ID.
-Separate assistants, user scopes and Guest Mode have separate groups.
+Changing the approved provider address also changes the ID. Separate
+assistants, user scopes and Guest Mode have separate groups.
 Grouping follows conversation continuity. With Home Assistant's default
 behaviour, separate voice commands may start separate conversations.
 

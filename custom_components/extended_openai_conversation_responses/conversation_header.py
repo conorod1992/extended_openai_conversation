@@ -63,6 +63,7 @@ def configured_name(data: Mapping[str, Any]) -> str | None:
 def conversation_tag(
     hass: HomeAssistant,
     entry_id: str,
+    endpoint: str,
     assistant_id: str,
     scope_id: str,
     guest: bool,
@@ -73,6 +74,6 @@ def conversation_tag(
     if key is None:
         key = hass.data[_KEY] = secrets.token_bytes(32)
     identity = json.dumps(
-        [entry_id, assistant_id, scope_id, guest, conversation_id]
+        [entry_id, endpoint, assistant_id, scope_id, guest, conversation_id]
     ).encode()
     return "eoai-" + hmac.digest(key, identity, "sha256").hex()[:32]

@@ -443,11 +443,13 @@ def test_conversation_isolation():
     )
 
     runtime = SimpleNamespace(data={})
-    args = ["entry", "assistant", "owner", False, "guest-küche"]
+    args = ["entry", "gateway", "assistant", "owner", False, "guest-küche"]
     tag = conversation_tag(runtime, *args)
     assert tag == conversation_tag(runtime, *args)
     assert tag != conversation_tag(SimpleNamespace(data={}), *args)
-    for i, value in enumerate(["other", "second", "user", True, "new"]):
+    for i, value in enumerate(
+        ["other", "other_address", "second", "user", True, "new"]
+    ):
         changed = args.copy()
         changed[i] = value
         assert tag != conversation_tag(runtime, *changed)
@@ -467,6 +469,16 @@ async def test_tag_only_live_attempt_and_generation_routes(hass, monkeypatch):
 
     def respond(request):
         sent.append(request.headers.get(name))
+        if len(sent) == 1:
+            return httpx.Response(
+                200,
+                headers=[
+                    ("Set-Cookie", f"correlation={tag}; Path=/"),
+                    ("Set-Cookie", "route=sticky; Path=/"),
+                ],
+            )
+        # A gateway can echo the conversation identifier back as a cookie.
+        assert request.headers.get("cookie") == "route=sticky"
         return httpx.Response(200)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as shared:
@@ -489,3 +501,51 @@ async def test_tag_only_live_attempt_and_generation_routes(hass, monkeypatch):
             with pytest.raises(asyncio.CancelledError):
                 await DebugProviderAttempt(purpose="ai_task").create(Endpoint())
             assert sent == [tag] + [None] * 12
+
+
+@pytest.mark.asyncio
+async def test_chat_tool_reflection_is_rejected_after_fragment_assembly(hass):
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError,
+    )
+    from custom_components.extended_openai_conversation_responses.request_context import (
+        _ACTIVE_TURN,
+        ConversationTurnContext,
+    )
+    from tests.test_provider_tool_protocol import (
+        _chat_chunk,
+        _chat_log,
+        _entity,
+        _FakeStream,
+    )
+
+    tag = "eoai-" + "c" * 32
+    stream = _FakeStream(
+        [
+            _chat_chunk(
+                tool_calls=[
+                    SimpleNamespace(
+                        index=0,
+                        id=call_id,
+                        function=SimpleNamespace(name=name, arguments=arguments),
+                    )
+                ]
+            )
+            for call_id, name, arguments in [
+                ("call_1", "test", '{"value":"' + tag[:16]),
+                (None, None, tag[16:] + '"}'),
+            ]
+        ]
+        + [_chat_chunk(finish_reason="tool_calls")]
+    )
+    with _ACTIVE_TURN.set(ConversationTurnContext(conversation_tag=tag)):
+        with pytest.raises(
+            ProviderStreamError, match="unexpected conversation header"
+        ) as rejected:
+            async for delta in _entity(hass, [])._transform_chat_stream(
+                _chat_log(hass), stream
+            ):
+                assert "tool_calls" not in delta
+        assert tag not in str(rejected.value)
