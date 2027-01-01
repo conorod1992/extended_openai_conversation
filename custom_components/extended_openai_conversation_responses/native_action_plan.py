@@ -131,12 +131,17 @@ async def _async_without_authored_inputs(
         for index, action in enumerate(actions):
             if isinstance(action, Mapping) and (extra := action.keys() - fields):
                 queries["list", index] = extra
-    # Both shipped Execute services schemas use assertions already enforced
-    # by the local coercing validator. Authored contracts still run in isolation.
-    if (
-        not queries
-        and implementation == _MULTI
-        and parameters in _STOCK_EXECUTE_SERVICES_PARAMETERS
+    # The stock batch schemas are already checked by the coercing validator.
+    # An explicitly unrestricted object has no further assertions on a mapping.
+    # Still isolate every projection and every other authored contract.
+    if not queries and (
+        (implementation == _MULTI and parameters in _STOCK_EXECUTE_SERVICES_PARAMETERS)
+        or (
+            len(parameters) == 2
+            and parameters.get("type") == "object"
+            and parameters.get("additionalProperties") is True
+            and isinstance(validated, Mapping)
+        )
     ):
         return arguments
     # References and conditional requirements can reject an omitted field even
