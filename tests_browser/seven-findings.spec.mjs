@@ -66,6 +66,7 @@ test("failed search keeps the last successful page and identifies stale results"
   const panel = page.locator("extended-openai-management-panel");
   const previous = panel.getByRole("heading", {name:"Kitchen project"});
   await expect(previous).toBeVisible();
+  await expect(panel.locator(".open-session .meta")).toContainText("1 turn · Signed-in user");
   await panel.evaluate(host => {
     const call = host._hass.callWS;
     host._hass.callWS = async msg => {

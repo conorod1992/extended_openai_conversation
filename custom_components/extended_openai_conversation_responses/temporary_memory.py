@@ -52,8 +52,6 @@ MAX_INJECT_CHARACTERS = 6_000
 MAX_TEMPORARY_SEARCH_QUERY = 512
 MAX_TEMPORARY_SEARCH_RESULTS = 10
 _SEARCH_WORDS = re.compile(r"\w+[+#]*")
-# These scripts also commonly omit word separators. CJK is handled by bounded_phrase.
-_UNSEGMENTED_WORD = re.compile(r"[\u0e01-\u0eff\u1000-\u109f\u1780-\u17ff]+")
 
 TEMPORARY_MEMORY_TOOL_NAMES = runtime_function_tool_names("temporary_memory")
 
@@ -775,7 +773,6 @@ class TemporaryMemory:
         terms = set(word_tokens(phrase, _SEARCH_WORDS))
         if not terms:
             return []
-        unsegmented = bool(_UNSEGMENTED_WORD.fullmatch(phrase))
         async with async_storage_lock(self, self._lock):
             await self._async_initialize_locked()
             records = self._records_for_owner(owner)
@@ -794,10 +791,7 @@ class TemporaryMemory:
                     }
                 )
             )
-            phrase_match = any(
-                phrase in field if unsegmented else bounded_phrase(phrase, field)
-                for field in fields
-            )
+            phrase_match = any(bounded_phrase(phrase, field) for field in fields)
             if matched_terms or phrase_match:
                 matches.append((phrase_match, matched_terms, record))
         matches.sort(key=lambda result: (result[0], result[1]), reverse=True)

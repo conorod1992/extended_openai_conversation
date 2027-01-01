@@ -155,6 +155,18 @@ def _stem(token: str) -> str:
 _CJK_RUN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+")
 
 
+# Thai, Lao, Myanmar (including extensions), and Khmer. Match whole
+# query text, never score shared letters or detached vowel marks as terms.
+_SEA_RUN = re.compile(
+    r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\ua9e0-\ua9ff\uaa60-\uaa7f]+"
+)
+
+
+def has_unspaced_script(value: str) -> bool:
+    """Whether exact embedded matching may be needed beyond CJK tokenization."""
+    return not value.isascii() and _SEA_RUN.search(value) is not None
+
+
 def word_character_projection(value: str) -> str:
     """Match combining marks attached to letters or digits at their original offsets."""
     if value.isascii():
@@ -181,13 +193,18 @@ def word_tokens(value: str, pattern: re.Pattern[str]) -> list[str]:
 
 
 def bounded_phrase(phrase: str, text: str) -> bool:
-    """Match normalized phrases at word edges, allowing continuous CJK text.
+    """Match normalized phrases, including words in unspaced scripts."""
+    return phrase_offset(phrase, text) >= 0
+
+
+def phrase_offset(phrase: str, text: str) -> int:
+    """Locate a normalized phrase at valid boundaries.
 
     Inspect every occurrence: an embedded occurrence must not hide a later
     genuine phrase. Hyphens/apostrophes remain parts of technical/compound words.
     """
     if not phrase:
-        return False
+        return -1
 
     def word_edge(char: str) -> bool:
         return (
@@ -197,20 +214,29 @@ def bounded_phrase(phrase: str, text: str) -> bool:
         )
 
     start = text.find(phrase)
+    if start < 0:
+        return -1
+    # Khmer coeng and Myanmar virama join the following consonant.
+    embedded_start = bool(_SEA_RUN.fullmatch(phrase[0])) and phrase[0].isalpha()
+    embedded_end = bool(_SEA_RUN.fullmatch(phrase[-1])) and (
+        phrase[-1].isalpha() or unicodedata.category(phrase[-1]).startswith("M")
+    )
     while start >= 0:
         end = start + len(phrase)
         if (
             start == 0
             or _CJK_RUN.fullmatch(phrase[0])
+            or (embedded_start and text[start - 1] not in {"\u17d2", "\u1039"})
             or not word_edge(text[start - 1])
         ) and (
             end == len(text)
             or _CJK_RUN.fullmatch(phrase[-1])
+            or (embedded_end and not unicodedata.category(text[end]).startswith("M"))
             or not word_edge(text[end])
         ):
-            return True
+            return start
         start = text.find(phrase, start + 1)
-    return False
+    return -1
 
 
 def ordered_term_phrase(phrase: list[str], terms: Sequence[str]) -> bool:

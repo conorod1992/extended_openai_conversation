@@ -16,6 +16,15 @@ Monthly transcript partitions keep each write bounded. Compact session metadata 
 
 ## Searching prior discussions
 
+Conversations, Memory and the Knowledge Library can find an exact Thai, Lao,
+Khmer or Burmese word inside text without spaces. For example, searching
+for `ประตู` finds `รหัสประตูสวน`. Include the vowel and tone marks. This
+matching does not translate the query or infer word boundaries from a dictionary.
+
+In the Conversations list, **Signed-in user**, **Device assignment**,
+**Default voice user** and **Shared household** describe how the conversation
+was assigned. A device assignment does not identify who spoke.
+
 When model archive search is enabled, ask naturally:
 
 > What was that restaurant you recommended last week?

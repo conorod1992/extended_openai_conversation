@@ -45,6 +45,9 @@ from .restore_disk import (
 )
 from .retrieval_text import (
     _stem as _shared_stem,
+    bounded_phrase,
+    has_unspaced_script,
+    phrase_offset,
     word_character_projection,
     word_tokens,
 )
@@ -2992,6 +2995,27 @@ def _search_result_date(timestamp: datetime, time_zone: tzinfo) -> str:
     return local.date().isoformat()
 
 
+def _archive_scorer(query: str) -> Callable[[ArchiveTurn], float]:
+    """Share matching across Management and Assist while keeping their own paging."""
+    normalized = _normalize(query)
+    query_tokens = _tokens_from_normalized(normalized)
+    embedded = has_unspaced_script(normalized)
+    phrase = f" {normalized} " if normalized else ""
+    denominator = max(1, len(query_tokens))
+
+    def score(turn: ArchiveTurn) -> float:
+        text, tokens = _search_features(turn)
+        # Stop-word phrases remain searchable. Punctuation alone never matches.
+        literal = (
+            bounded_phrase(normalized, text)
+            if embedded
+            else bool(phrase and phrase in f" {text} ")
+        )
+        return len(query_tokens & tokens) / denominator + (2 if literal else 0)
+
+    return score
+
+
 def _search_archive_snapshot(
     snapshot: tuple[tuple[ArchiveSession, tuple[ArchiveTurn, ...]], ...],
     query: str,
@@ -3002,8 +3026,7 @@ def _search_archive_snapshot(
     time_zone: tzinfo | None = None,
 ) -> dict[str, Any]:
     """Rank one immutable Archive snapshot outside the event loop."""
-    query_tokens = _tokens(query)
-    normalized_query = _normalize(query)
+    score_turn = _archive_scorer(query)
     time_zone = time_zone or dt_util.DEFAULT_TIME_ZONE
     start, end = _local_date_bounds(start_date, end_date, time_zone)
     keep = offset + limit
@@ -3014,23 +3037,9 @@ def _search_archive_snapshot(
             timestamp = _parse_time(turn.timestamp)
             if (start_date or end_date) and not (start <= timestamp < end):
                 continue
-            normalized_combined, tokens = _search_features(turn)
-            overlap = len(query_tokens & tokens)
-            literal_match = bool(
-                normalized_query
-                and f" {normalized_query} " in f" {normalized_combined} "
-            )
-            if query_tokens:
-                if not overlap and not literal_match:
-                    continue
-            elif not literal_match:
-                # Queries reduced entirely to punctuation have no searchable
-                # content. Stop-word-only queries remain valid whole-word/phrase
-                # searches, but must not turn into a match-all archive query.
+            score = score_turn(turn)
+            if not score:
                 continue
-            score = overlap / max(1, len(query_tokens))
-            if literal_match:
-                score += 2
             # The sequence key preserves the previous stable ordering of ties.
             candidate = (score, timestamp, -total, session, turn, turn_index)
             total += 1
@@ -3321,11 +3330,13 @@ def _excerpt_match_offset(value: str, query: str) -> int:
     # Prefer the same whole phrase bonus as the ranker, including punctuation
     # normalized to spaces. A substring inside a different word is not a match.
     phrase = f" {normalized} ".find(f" {normalized_query} ") if normalized_query else -1
+    if has_unspaced_script(normalized_query):
+        phrase = phrase_offset(normalized_query, normalized)
     if phrase >= 0:
         position = 0
         for start, token in words:
-            if position == phrase:
-                return offsets[start]
+            if position <= phrase < position + len(token):
+                return offsets[start + phrase - position]
             position += len(token) + 1
 
     terms = _tokens_from_normalized(normalized_query)

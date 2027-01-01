@@ -19,12 +19,26 @@ function pageLabel(meta = {}, noun = "items") {
   return total === null ? `${range} ${noun}` : `${range} of ${total.toLocaleString()} ${noun}`;
 }
 
+const scopeLabels = new Map([
+  ["authenticated_user", "Signed-in user"],
+  ["device_mapping", "Device assignment"],
+  ["agent_default_user", "Default voice user"],
+  ["shared_voice_policy", "Shared household"],
+  ["legacy_anonymous", "Legacy anonymous session"],
+]);
+
+function conversationMetadata(item) {
+  if (item.searchMatch) return "Matching turn";
+  const count = integer(item.turn_count);
+  const scope = scopeLabels.get(item.scope_source);
+  return [count === 1 ? "1 turn" : count + " turns", scope].filter(Boolean).join(" · ");
+}
+
 function searchSessionRows(found) {
   return (found?.results || []).map((item) => ({
     ...item,
     last_message_at: item.timestamp,
-    turn_count: "matching",
-    scope_source: "search match",
+    searchMatch: true,
   }));
 }
 
@@ -414,7 +428,7 @@ export function renderConversations(panel) {
     <section class="content-card"><div class="section-heading"><div><h2>Retained conversations</h2><p>Search and review conversations for the selected scope.</p></div></div>${errors}<div class="search-row"><input id="archive-query" type="search" placeholder="Search retained conversations" aria-label="Search retained conversations"><button type="button" id="archive-search" ${canSearch ? "" : "disabled"}>Search</button></div><div class="list">${(result.sessions?.sessions || []).map((item) => {
       const id = panel._e(encodeCollectionId(item.session_id));
       const cursor = `data-start-turn="${integer(item.turn_index)}" data-text-offset="${integer(item.text_offset)}" data-id="${id}"`;
-      return `<article class="list-card"><div class="card-main clickable open-session" tabindex="0" role="button" ${cursor}><h3>${panel._e(item.title || "Untitled conversation")}</h3><p class="meta">${panel._e(panel._formatDate(item.last_message_at))} · ${panel._e(String(item.turn_count))} turns · ${panel._e(item.scope_source)}</p>${item.excerpt ? `<p class="search-excerpt">${panel._e(item.excerpt)}</p>` : ""}</div><div class="actions"><button type="button" class="secondary view-session" ${cursor}>View</button><button type="button" class="danger delete-session" data-id="${id}">Delete</button></div></article>`;
+      return `<article class="list-card"><div class="card-main clickable open-session" tabindex="0" role="button" ${cursor}><h3>${panel._e(item.title || "Untitled conversation")}</h3><p class="meta">${panel._e(panel._formatDate(item.last_message_at))} · ${panel._e(conversationMetadata(item))}</p>${item.excerpt ? `<p class="search-excerpt">${panel._e(item.excerpt)}</p>` : ""}</div><div class="actions"><button type="button" class="secondary view-session" ${cursor}>View</button><button type="button" class="danger delete-session" data-id="${id}">Delete</button></div></article>`;
     }).join("") || (errors && !canSearch ? "" : panel._empty(emptyMessage))}</div></section>`;
   return content;
 }

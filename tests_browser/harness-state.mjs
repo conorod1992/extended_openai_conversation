@@ -64,7 +64,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
   const save = () => localStorage.setItem(KEY, JSON.stringify(state));
   if (seedConversations && !state.conversations) {
     state.conversations = {
-      sessions: [{session_id: "session-1", scope_id: "user:test-user", title: "Kitchen project", last_message_at: "2026-09-01T12:00:00Z", turn_count: 1, scope_source: "Test User", turns: [{user_text: "What is the plan?", assistant_text: "Review the kitchen plan.", timestamp: "2026-09-01T12:00:00Z"}]}],
+      sessions: [{session_id: "session-1", scope_id: "user:test-user", title: "Kitchen project", last_message_at: "2026-09-01T12:00:00Z", turn_count: 1, scope_source: "authenticated_user", turns: [{user_text: "What is the plan?", assistant_text: "Review the kitchen plan.", timestamp: "2026-09-01T12:00:00Z"}]}],
       active: [{key: "active-1", label: "Kitchen speaker", last_active: "2026-09-01T12:00:00Z", expires_at: "2026-10-01T12:00:00Z"}],
     };
     state.scopes[0].conversation_count = 1;

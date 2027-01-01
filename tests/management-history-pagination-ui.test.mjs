@@ -51,10 +51,30 @@ assert.deepEqual(
     title:"Remember this",
     excerpt:"matching text",
     last_message_at:"2026-09-07T12:00:00+00:00",
-    turn_count:"matching",
-    scope_source:"search match",
+    searchMatch:true,
   }],
 );
+
+function metadata(session) {
+  const markup = pagination.renderConversations({
+    _contentData: {sessions: {sessions: [{session_id:"s1", ...session}]}},
+    _e: String, _formatDate: () => "Today", _empty: String,
+  });
+  return markup.match(/<p class="meta">([^<]+)<\/p>/)[1];
+}
+for (const [source, label] of [
+  ["authenticated_user", "Signed-in user"],
+  ["device_mapping", "Device assignment"],
+  ["agent_default_user", "Default voice user"],
+  ["shared_voice_policy", "Shared household"],
+  ["legacy_anonymous", "Legacy anonymous session"],
+]) {
+  assert.equal(metadata({turn_count:3, scope_source:source}), "Today · 3 turns · " + label);
+}
+for (const source of [undefined, "private_internal_value", "constructor"]) {
+  assert.equal(metadata({turn_count:1, scope_source:source}), "Today · 1 turn");
+}
+assert.equal(metadata(pagination.searchSessionRows({results:[{}]})[0]), "Today · Matching turn");
 
 const [source, bootstrap, loading, permissions, management] = await Promise.all([
   readFile(frontend("management-history-pagination.js"), "utf8"),

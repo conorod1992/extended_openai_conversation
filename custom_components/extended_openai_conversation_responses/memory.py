@@ -54,7 +54,13 @@ from .persistence_hardening import (
 )
 from .provider_errors import provider_failure_category, provider_log_remediation
 from .record_timestamps import parse_datetime, stored_timestamp_instant
-from .retrieval_text import _stem, bounded_phrase, ordered_term_phrase, word_tokens
+from .retrieval_text import (
+    _stem,
+    bounded_phrase,
+    has_unspaced_script,
+    ordered_term_phrase,
+    word_tokens,
+)
 from .scope import LEGACY_ANONYMOUS_SCOPE_ID
 from .storage_namespaces import MEMORY_PREFIX as STORAGE_KEY_PREFIX
 from .storage_repairs import StorageRepairReporter, report_storage_repair
@@ -3025,6 +3031,7 @@ def _rank_memory_snapshot(
     # Preserve the existing phrase bonus for a complete, bounded subject.
     # Partial matches still have to pass the normal BM25 and topic gates.
     normalized_query = _normalize(query)
+    embedded_query = has_unspaced_script(normalized_query)
     exact_topic = _exact_recall_topic(
         _normalize(topic) if topic_terms else normalized_query, normalized_query
     )
@@ -3109,7 +3116,7 @@ def _rank_memory_snapshot(
         phrase_bonus = 0.0
         if (
             normalized_query
-            and query_tokens & token_set
+            and (embedded_query or query_tokens & token_set)
             and (
                 bounded_phrase(normalized_query, normalized_content)
                 or (exact_topic and bounded_phrase(exact_topic, normalized_content))
@@ -3159,6 +3166,8 @@ def _rank_memory_snapshot(
         fuzzy_pairs = len(query_tokens) * len(token_set)
         if (
             lexical <= 0
+            # One edit can remove a vowel or tone mark and change the word.
+            and not embedded_query
             and 0 < fuzzy_pairs <= fuzzy_pairs_remaining
             and (
                 allow_fuzzy_only

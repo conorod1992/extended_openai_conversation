@@ -18,13 +18,11 @@ from .conversation_archive import (
     ArchiveSession,
     ArchiveTurn,
     ConversationArchive,
+    _archive_scorer,
     _excerpt_with_match,
     _local_date_bounds,
-    _normalize,
     _parse_time,
-    _search_features,
     _search_result_date,
-    _tokens,
     _turn_payload,
 )
 from .management_result_limits import (
@@ -430,8 +428,7 @@ def _archive_search_sync(
     limit: int,
     time_zone: Any,
 ) -> dict[str, Any]:
-    query_tokens = _tokens(query)
-    normalized_query = _normalize(query)
+    score_turn = _archive_scorer(query)
     start, end = _local_date_bounds(start_date, end_date, time_zone)
     keep = offset + limit
     heap: list[tuple[float, datetime, str, str, Any, Any, int]] = []
@@ -443,20 +440,9 @@ def _archive_search_sync(
             timestamp = _parse_time(turn.timestamp)
             if (start_date or end_date) and not (start <= timestamp < end):
                 continue
-            normalized_combined, tokens = _search_features(turn)
-            overlap = len(query_tokens & tokens)
-            literal_match = bool(
-                normalized_query
-                and f" {normalized_query} " in f" {normalized_combined} "
-            )
-            if query_tokens:
-                if not overlap and not literal_match:
-                    continue
-            elif not literal_match:
+            score = score_turn(turn)
+            if not score:
                 continue
-            score = overlap / max(1, len(query_tokens))
-            if literal_match:
-                score += 2
             total += 1
             candidate = (
                 score,
