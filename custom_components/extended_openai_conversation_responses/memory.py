@@ -2911,7 +2911,8 @@ def _snapshot_embedding(
 
 
 _RECALL_SUBJECT_PREFIX = re.compile(
-    r"^(?:(?:where|what)(?: is| are| was| were|'s)|where (?:can i find|do i keep)) "
+    r"^(?:(?:where|what|when|who)(?: is| are| was| were|'s)"
+    r"|where (?:can i find|do i keep|did i put)) "
     r"(?:(?:the|my|our) )?"
 )
 
@@ -2954,7 +2955,8 @@ def _focused_question(query: str) -> str:
         return query
     if re.search(
         r"\b(?:not|instead|except|actually|rather|ignore|forget|mean|meant|correction|"
-        r"but|only|which|where|what|whose|or)\b|n['\u2019]t\b",
+        r"but|only|which|where|what|whose|or)\b|"
+        r"\b(?:when|who)(?:\s+(?:is|are|was|were)|['\u2019]s)\b|n['\u2019]t\b",
         context,
         re.I,
     ):
@@ -3012,6 +3014,11 @@ def _rank_memory_snapshot(
             topic = focused
     topic_terms = (
         _token_list(topic)[:MAX_MEMORY_SEARCH_QUERY_TERMS] if topic != query else []
+    )
+    # A category in the surrounding story (e.g. "home") can clear the
+    # lexical threshold by itself. Only boost metadata in the actual question.
+    metadata_tokens = (
+        set(topic_terms) if automatic_recall and subject_terms else query_tokens
     )
     topic_weights = _bm25_term_weights(topic_terms)
     # In a tiny corpus even two exact matches can have very little IDF.
@@ -3092,12 +3099,12 @@ def _rank_memory_snapshot(
             candidate_weights = previous_weights if previously_eligible else None
             candidate_bm25 = previous_bm25 if previously_eligible else base_bm25
         lexical = _score_prepared_bm25(candidate_bm25, terms, average_length)
-        lexical += _metadata_bonus(query_tokens, memory, candidate_weights)
+        lexical += _metadata_bonus(metadata_tokens, memory, candidate_weights)
         previous_lexical = None
         if previously_eligible and candidate_weights != previous_weights:
             previous_lexical = _score_prepared_bm25(
                 previous_bm25, terms, average_length
-            ) + _metadata_bonus(query_tokens, memory, previous_weights)
+            ) + _metadata_bonus(metadata_tokens, memory, previous_weights)
         normalized_content = _normalize(memory.content)
         phrase_bonus = 0.0
         if (

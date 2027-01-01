@@ -56,7 +56,7 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
     """Map known failures to fixed speech and an operator action, never model input."""
     if isinstance(error, TimingClarificationRequired):
         return (
-            "Please confirm which action should run and when.",
+            _Clarification("Please confirm which action should run and when."),
             "Confirm the action and its timing before scheduling it.",
         )
     if isinstance(error, IncompleteProviderStream):
@@ -168,7 +168,12 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
             return _Clarification(
                 "Which device should I use for that action?"
             ), tool_advice
-        return "I couldn't use those details. Please clarify your request.", tool_advice
+        return (
+            _Clarification(
+                "I couldn't use those details. Please clarify your request."
+            ),
+            tool_advice,
+        )
     return None
 
 

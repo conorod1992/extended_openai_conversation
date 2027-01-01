@@ -33,6 +33,16 @@ def expected_lingering_tasks():
     ("tool", "args", "question"),
     [
         ("execute_services", {}, "Which actions should I perform?"),
+        (
+            "execute_services",
+            {"list": "invalid"},
+            "I couldn't use those details. Please clarify your request.",
+        ),
+        (
+            "execute_services",
+            {"list": [], "schedule_at": "2027-01-02T18:00:00"},
+            "Please confirm which action should run and when.",
+        ),
         ("memory_search", {"query": ""}, "What would you like me to search for?"),
         (
             "cancel_scheduled_action",

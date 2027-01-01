@@ -218,26 +218,43 @@ async def test_dotted_identifier_is_not_a_greeting():
 
 
 @pytest.mark.parametrize("size", [1, 2, 3])
-async def test_single_question_surrounded_by_narration(size):
+@pytest.mark.parametrize(
+    "fact,question",
+    [
+        (FACT, QUESTION),
+        (FACT, "What was the spare key again?"),
+        (FACT, "Where did I put my spare key?"),
+        ("The piano lesson starts at six", "When is the piano lesson?"),
+        ("Dr. O'Neill is our family dentist", "Who is our family dentist?"),
+    ],
+)
+async def test_single_question_surrounded_by_narration(size, fact, question):
     memory = await _store(
-        [FACT, "The garden gate is green", "The oven is electric"][:size]
+        [fact, "The garden gate is green", "The oven is electric"][:size]
     )
-    for question in (QUESTION, "What was the spare key again?"):
-        for query in (
-            "My sister just called and she wants to know. " + question,
-            "A question for you: " + question,
-            question + " The plumber is standing at the door.",
-        ):
-            hits = await memory.async_search(
-                "alice", query, automatic_recall=True, allow_fuzzy_only=False
-            )
-            assert [r.content for r in hits] == [FACT]
+    for query in (
+        "My sister just called and she wants to know. " + question,
+        "A question for you: " + question,
+        "When I got home, the door was locked. " + question,
+        "My sister who lives abroad called. " + question,
+        question + " The plumber is standing at the door.",
+    ):
+        hits = await memory.async_search(
+            "alice", query, automatic_recall=True, allow_fuzzy_only=False
+        )
+        assert [r.content for r in hits] == [fact]
 
 
 @pytest.mark.parametrize(
     "query",
     [
+        "Where did I put my spare key? Who is the owner",
+        "Where did I put my spare key? When is the return date",
         "My sister called. Where is the key?",
+        "My sister called. Where did I put my key?",
+        "My sister called. When is the spare key delivery?",
+        "My sister called. Who is the spare key holder?",
+        "Where did I put my spare key? Actually I meant my passport.",
         "My sister called. Where is the spare key for the garage?",
         "Where is the spare key? Actually I meant the mailbox code.",
         "Where is the spare key? Where is the mailbox code?",

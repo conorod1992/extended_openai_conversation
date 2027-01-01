@@ -450,7 +450,8 @@ async def test_nonobject_knowledge_arguments_follow_error_recovery(
         assert feedback["error"] == "Function input must be an object"
     else:
         assert len(wire.requests) == 1
-        assert result.response.error_code is not None
+        assert result.response.error_code is None
+        assert result.continue_conversation and result.conversation_id
         assert "Please clarify your request." in result.response.as_dict()["speech"]["plain"]["speech"]
 
 
