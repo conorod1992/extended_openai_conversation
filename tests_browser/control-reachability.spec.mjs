@@ -355,6 +355,7 @@ async function hiddenReason(control, width) {
     if (element.closest(".eoc-agent-context-row>.agent-picker") && viewportWidth <= 800) return "mobile-desktop-scope";
     if (element.closest("header:not([data-mobile-search-open]) .eoc-global-search") && viewportWidth <= 800) return "closed-mobile-search";
     if (element.closest(".broadcast-back")) return "closed-broadcast-destination";
+    if (element.matches(".broadcast-shortcut") && viewportWidth > 800) return "desktop-inline-broadcast";
     if (element.closest("#broadcast-card") && viewportWidth <= 800) return "mobile-broadcast-shortcut";
     if (element.closest(".eoc-agent-context-row:not(:has([data-mobile-scope]> *))") && viewportWidth <= 800) return "global-route-scope";
     if (element.matches(".local-handling-review > summary")) return "conditional-review-summary";

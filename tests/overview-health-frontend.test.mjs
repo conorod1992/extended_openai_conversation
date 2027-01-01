@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 
 import {buildSetupHealth} from "../custom_components/extended_openai_conversation_responses/frontend/overview-health.js";
+import {renderOverviewSnapshot} from "../custom_components/extended_openai_conversation_responses/frontend/overview-page.js";
 import {renderOverview} from "../custom_components/extended_openai_conversation_responses/frontend/overview-page-impl.js";
 import {enhanceOverviewHealthClarity} from "../custom_components/extended_openai_conversation_responses/frontend/management-overview-health-clarity.js";
 
@@ -138,6 +139,8 @@ assert.match(markup, /Configuration & health/);
 assert.match(markup, /<summary[^>]*>Detailed health checks<\/summary>/);
 assert.doesNotMatch(markup, /id="overview-health-details" open/);
 assert.match(markup, /Long-term memory off by choice · Knowledge enabled, no sources/);
+assert.match(markup, /0 Knowledge sources/);
+assert.match(renderOverview(panel, {...agent, knowledge_total_source_count: 1}), /1 Knowledge source<\/p>/);
 assert.match(markup, /Run live test/);
 assert.match(markup, /data-target="config-api_mode"/);
 assert.match(markup, /<ha-icon icon="mdi:information-outline" aria-hidden="true"><\/ha-icon> Connection tests only run when you start one from Diagnostics\./);
@@ -282,3 +285,40 @@ const budgetDisabledCheck = buildSetupHealth({
   function_tools: {enabled_count: 3, effective_count: 0, usable_count: 3},
 }).checks.find(check => check.id === "function_tools");
 assert.equal(budgetDisabledCheck.value, "0 functions configured");
+
+for (const count of [0, 1, 2]) {
+  const overview = renderOverview({...panel, _result:{
+    agent:{...agent, effective_function_count:count, knowledge_total_source_count:count},
+    setup_health:defaultFacts,
+  }}, agent);
+  const suffix = count === 1 ? "" : "s";
+  const preview = renderOverviewSnapshot(panel, {...agent, effective_function_count:count, function_group_count:count});
+  assert.ok(preview.includes(`${count} available function${suffix} · ${count} group${suffix}<`));
+  assert.ok(overview.includes(`${count} configured function${suffix} ·`));
+  assert.ok(overview.includes(`${count} Knowledge source${suffix}<`));
+}
+const pendingFacts = {
+  ...defaultFacts, exposed_entity_count_loading:true, function_tools:{loading:true},
+  memory:{mode:"off", loading:true}, knowledge:{enabled:true, loading:true},
+};
+for (const facts of [{}, pendingFacts]) {
+  const health = buildSetupHealth(facts);
+  assert.equal(health.state, "pending");
+  assert.equal(health.unknown_count, 0);
+}
+const mixed = renderOverview({...panel, _result:{
+  setup_health:pendingFacts, loading:{knowledge:true},
+  load_errors:[{key:"guest_mode", label:"Guest Mode"}],
+}}, agent);
+assert.match(mixed, /setup-health-warning/);
+assert.match(mixed, /Status incomplete/);
+assert.match(mixed, /Retry Guest Mode/);
+
+const unrestricted = renderOverview({...panel, _result:{
+  setup_health:defaultFacts,
+  agent:{...agent, guest_mode:{state:"active", currently_active:true, has_home_assistant_restrictions:false}},
+}}, agent);
+assert.match(unrestricted, /setup-health-warning/);
+assert.match(unrestricted, /See warnings above/);
+assert.doesNotMatch(unrestricted, /Restrictions are in effect|Core setup ready/);
+assert.match(mixed, /setup-health-check-pending/);

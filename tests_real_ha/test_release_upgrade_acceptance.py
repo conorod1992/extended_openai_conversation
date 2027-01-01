@@ -197,21 +197,29 @@ class _ActiveUpgradeWire:
         del args, kwargs
         self.requests.append(request.url.path)
         if self.mode == "after_tool" and len(self.requests) == 1:
+            # Use the actual release's offered schema. New timing presets
+            # require explicit intent, older releases reject extra arguments.
+            tools = json.loads(request.content)["tools"]
+            spec = next(
+                tool["function"] for tool in tools
+                if tool.get("function", {}).get("name") == "execute_services"
+            )
+            arguments: dict[str, Any] = {
+                "list": [
+                    {
+                        "domain": "upgrade_probe",
+                        "service": "record",
+                        "service_data": {
+                            "entity_id": ["switch.upgrade_probe_target"],
+                            "marker": "ACTIVE_UPGRADE_EFFECT",
+                        },
+                    }
+                ],
+            }
+            if "timing" in spec["parameters"]["properties"]:
+                arguments["timing"] = {"mode": "now"}
             content = _chat_sse_tool_call(
-                "active-upgrade-effect",
-                "execute_services",
-                {
-                    "list": [
-                        {
-                            "domain": "upgrade_probe",
-                            "service": "record",
-                            "service_data": {
-                                "entity_id": ["switch.upgrade_probe_target"],
-                                "marker": "ACTIVE_UPGRADE_EFFECT",
-                            },
-                        }
-                    ]
-                },
+                "active-upgrade-effect", "execute_services", arguments
             )
             return httpx.Response(
                 200,

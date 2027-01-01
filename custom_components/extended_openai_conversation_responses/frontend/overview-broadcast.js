@@ -1,3 +1,4 @@
+import {updateBroadcastShortcut} from "./overview-destination.js";
 import {formatManagementTimestamp} from "./management-data-state.js";
 import {callMutation, captureConfigurationOwner, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
 import {acknowledgeBroadcast, requireBroadcastAdmission} from "./broadcast-acknowledgement.js";
@@ -505,9 +506,7 @@ function applyBroadcastSnapshot(panel, snapshot, {authoritative = true} = {}) {
   panel._eocBroadcastSnapshot = snapshot;
   panel._eocBroadcastSnapshotVisit = panel._loadToken;
   panel._eocBroadcastSnapshotIsCurrent = captureAuthentication(panel);
-  const shortcut = panel.shadowRoot.querySelector(".broadcast-shortcut");
-  if (shortcut) shortcut.textContent = snapshot.enabled === true ? "Send a broadcast"
-    : snapshot.enabled === false && snapshot.can_manage === true ? "Set up Broadcast" : "Broadcast";
+  updateBroadcastShortcut(panel, snapshot);
   if (previous && host.querySelector?.(".broadcast-history")) {
     reconcileBroadcastPoll(panel, host, previous, snapshot);
   } else renderBroadcastCard(panel, host, snapshot);

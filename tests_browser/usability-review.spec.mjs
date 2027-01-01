@@ -47,7 +47,8 @@ test("mobile Scheduled Actions cancels only in the selected assistant queue", as
       }]};
     };
   });
-  await panel.getByRole("button", {name:"Scheduled Actions", exact:true}).click();
+  await panel.locator(".mobile-destinations summary").filter({hasText:"Navigate"}).click();
+  await panel.getByRole("link", {name:"Scheduled Actions", exact:true}).click();
   await expect(panel.getByRole("heading", {name:"Scheduled Actions", level:1})).toBeVisible();
   const scope = panel.locator(".mobile-scope-picker summary");
   await scope.click();
@@ -105,7 +106,7 @@ test("the wrapped Save bar stays below the Voice assignment controls", async ({p
   await expect(panel.locator("[data-voice-mapping-row]")).toHaveCount(1);
 });
 
-test("the intermediate header keeps navigation and + Add on single rows", async ({page}) => {
+test("the intermediate header shows every navigation choice and keeps + Add compact", async ({page}) => {
   for (const width of [820, 1280]) {
     await page.setViewportSize({width, height:900});
     await page.goto(fixtureUrl("capabilities/functions", "&agents=2"));
@@ -117,7 +118,13 @@ test("the intermediate header keeps navigation and + Add on single rows", async 
       panel.locator(".subsection-nav").boundingBox(), add.boundingBox(),
     ]);
     expect(search.y).toBeLessThan(title.y + title.height);
-    expect(nav.height).toBeLessThan(56);
+    expect(nav.height).toBeLessThan(width === 820 ? 100 : 56);
+    for (const tab of await panel.locator(".subsection-nav button").all()) {
+      await expect(tab).toBeInViewport({ratio:1});
+      const box = await tab.boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(nav.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(nav.x + nav.width);
+    }
     expect(control.y).toBeLessThan(500);
     expect(control.height).toBeLessThan(52);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);

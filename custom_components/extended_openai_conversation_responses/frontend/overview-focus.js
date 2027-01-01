@@ -25,5 +25,7 @@ export function restoreOverviewFocus(panel, container, terminal = false) {
     .find(element => element.dataset.overviewFocus === saved.key);
   if (!control && !terminal) return;
   panel._eocOverviewFocus = null;
-  (control || root.querySelector('[data-overview-focus="refresh"]'))?.focus({preventScroll: true});
+  // Cleared warnings move their action inside the collapsed health checks.
+  const summary = control?.closest("#overview-health-details:not([open])")?.querySelector("summary");
+  (summary || control || root.querySelector('[data-overview-focus="refresh"]'))?.focus({preventScroll: true});
 }

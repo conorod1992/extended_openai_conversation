@@ -70,7 +70,7 @@ export function renderOverviewSnapshot(panel, agent) {
       ${snapshotCard(panel, "Assistant", agent.title, "Detailed configuration is loading.", "assistant", "basics", "Configure")}
       ${snapshotCard(panel, "Capabilities", `${agent?.effective_function_count == null
         ? (agent?.function_count == null ? "Loading…" : `${Number(agent.function_count).toLocaleString()} individually enabled`)
-        : `${Number(agent.effective_function_count).toLocaleString()} available functions`} · ${agent?.function_group_count == null ? "Unknown" : Number(agent.function_group_count).toLocaleString()} groups`, "Home Assistant access, custom functions, and visitor restrictions.", "capabilities", "home-assistant", "Manage")}
+        : `${Number(agent.effective_function_count).toLocaleString()} available function${agent.effective_function_count === 1 ? "" : "s"}`} · ${agent?.function_group_count == null ? "Unknown" : Number(agent.function_group_count).toLocaleString()} group${agent.function_group_count === 1 ? "" : "s"}`, "Home Assistant access, custom functions, and visitor restrictions.", "capabilities", "home-assistant", "Manage")}
       ${snapshotCard(panel, "Memory & Knowledge", overviewMemoryStatus(agent), "Stored memory and Knowledge counts are loading.", "data-memory", "memories", "Manage")}
       ${snapshotCard(panel, "Conversation history", agent?.archive_enabled ? "Archive enabled" : "Archive disabled", "Retention details are loading.", "data-memory", "conversations", "View")}
       ${snapshotCard(panel, "Guest Mode", guestState, "Integration-enforced visitor access and data restrictions.", "capabilities", "guest-mode", "Configure")}

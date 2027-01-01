@@ -65,6 +65,8 @@ test("Broadcast mounts during stalled Overview detail and reconciles live contro
   await panel.locator('.top-nav button[data-page="overview"]').click();
   await expect.poll(() => panel.evaluate(host => typeof host._releaseOverviewMemory)).toBe("function");
   const message = panel.locator("#broadcast-message");
+  const shortcut = panel.locator(".broadcast-shortcut");
+  await expect(shortcut).toHaveText("Send a broadcast");
   const target = panel.locator('[data-broadcast-entity="assist_satellite.kitchen"]');
   await target.check();
   await message.fill("Keep this draft");
@@ -73,6 +75,8 @@ test("Broadcast mounts during stalled Overview detail and reconciles live contro
     host._broadcastFixture.updated = true;
     host._releaseOverviewMemory();
   });
+  await expect.poll(() => panel.evaluate(host => host._result.loading.memory)).toBe(false);
+  await expect(shortcut).toHaveText("Send a broadcast");
   await expect(panel.locator("#broadcast-builtin-voice-command")).not.toBeChecked();
   await expect(panel.locator(".broadcast-target")).toContainText("Busy");
   await expect(target).toBeChecked();
@@ -101,7 +105,7 @@ test("Overview is usable while Broadcast implementation is still loading", async
     });
   });
 
-  await page.goto(fixtureUrl("overview"));
+  await page.goto(fixtureUrl("overview"), {waitUntil:"domcontentloaded"});
   const panel = page.locator("extended-openai-management-panel");
   await requested;
 
@@ -134,7 +138,7 @@ test("leaving Overview while Broadcast loads prevents stale hydration", async ({
     });
   });
 
-  await page.goto(fixtureUrl("overview"));
+  await page.goto(fixtureUrl("overview"), {waitUntil:"domcontentloaded"});
   const panel = page.locator("extended-openai-management-panel");
   await requested;
   await panel.evaluate((host) => host._navigate("guide"));
@@ -382,6 +386,11 @@ test("Overview preserves focus, Getting Started progress and dismissal without s
   });
   const diagnostics = panel.getByRole("button", {name:"Open Diagnostics"});
   await expect(diagnostics).toBeVisible();
+  // Simulate the available width with an expanded HA sidebar on a tablet.
+  await panel.locator("#eoc-getting-started").evaluate(card => { card.style.width = "640px"; });
+  const action = await diagnostics.boundingBox();
+  const copy = await diagnostics.locator("..").locator(".setup-copy").boundingBox();
+  expect(action.y).toBeGreaterThanOrEqual(copy.y + copy.height - 1);
   await diagnostics.focus();
   await page.evaluate(() => { reviewOverview.hold = false; reviewOverview.release(); });
   await expect(panel.locator('[data-overview-section="memories"]')).toContainText("1 memory");

@@ -135,12 +135,6 @@ export function bindManagementNavigation(panel) {
     panel.route = panel._route;
     syncOverviewBroadcastDestination(panel, true);
   };
-  // Match the horizontal strip layout in management.css. Entering this range
-  // reveals the current tab once and leaves subsequent manual scrolling alone.
-  const stripLayout = window.matchMedia?.("(800px < width <= 1050px)");
-  const revealOnEntry = event => {
-    if (event.matches) revealActiveSubsection(panel.shadowRoot?.querySelector(".subsection-nav"));
-  };
   // HA intercepts fragment links with pushState, which emits no hashchange.
   const haNavigation = () => {
     if (window.location.pathname === "/extended-openai/overview" && panel._viewKey() === "overview") {
@@ -150,23 +144,12 @@ export function bindManagementNavigation(panel) {
   window.addEventListener("location-changed", haNavigation);
   window.addEventListener("popstate", historyNavigation);
   window.addEventListener("hashchange", historyNavigation);
-  stripLayout?.addEventListener("change", revealOnEntry);
   panel._eocNavigationCleanup = () => {
     window.removeEventListener("location-changed", haNavigation);
     window.removeEventListener("popstate", historyNavigation);
     window.removeEventListener("hashchange", historyNavigation);
-    stripLayout?.removeEventListener("change", revealOnEntry);
     panel._eocNavigationCleanup = null;
   };
-}
-
-export function revealActiveSubsection(nav) {
-  const current = nav?.querySelector('[aria-current="page"]');
-  if (!current || nav.scrollWidth <= nav.clientWidth) return;
-  const {left, right} = current.getBoundingClientRect();
-  const start = nav.getBoundingClientRect().left + nav.clientLeft;
-  const end = start + nav.clientWidth;
-  nav.scrollLeft += Math.floor(Math.min(0, left - start)) + Math.ceil(Math.max(0, right - end));
 }
 
 // A pending route keeps its previous main content, but its destination controls
@@ -429,6 +412,10 @@ function updateOverviewAroundBroadcast(main, markup) {
   const next = template.content.querySelector("#broadcast-card");
   if (next?.parentNode !== template.content || next.nextElementSibling) return false;
   next.remove();
+  // The retained card owns the snapshot. Its shortcut is outside the card.
+  const label = main.querySelector(".broadcast-shortcut span")?.textContent;
+  const shortcut = template.content.querySelector(".broadcast-shortcut span");
+  if (shortcut && label) shortcut.textContent = label;
   for (const child of [...main.childNodes]) if (child !== current) child.remove();
   current.before(template.content);
   return true;
