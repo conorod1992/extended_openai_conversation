@@ -58,12 +58,13 @@ export function watchLiveStatus(panel, key, {view, delay, refresh, boundary, max
   const current = () => !watch.stopped && watch.authCurrent() && panel.isConnected !== false
     && panel._viewKey?.() === view
     && identityFor(panel, view) === identity;
+  let crossed = false;
   const schedule = () => {
     if (!current() || watch.attempts >= maxRefreshes) return stop();
     // A boundary watch follows the accepted snapshot, even when its deadline
     // passed during a delayed response. Retry an overdue timestamp only once.
     const milliseconds = boundary !== undefined
-      ? boundaryDelay(boundary, !watch.attempts)
+      ? boundaryDelay(boundary, !crossed)
       : typeof delay === "function" ? delay() : delay;
     if (milliseconds == null) return stop();
     const tick = async () => {
@@ -75,6 +76,9 @@ export function watchLiveStatus(panel, key, {view, delay, refresh, boundary, max
         document.addEventListener("visibilitychange", tick, {signal:watch.visibility.signal});
         return;
       }
+      // The response can arrive after expiry with facts read before expiry.
+      // Only a read started after the boundary counts as a catch-up.
+      if (boundary != null) crossed = Date.now() >= Date.parse(boundary);
       watch.attempts++;
       try { await refresh(current); }
       catch (_err) { /* A transient read failure must not invalidate the user's draft. */ }

@@ -165,6 +165,23 @@ assert.equal(hasPendingBroadcast({history:[{deliveries:{speaker:{status:"failed"
       }
       assert.equal(calls, scheduled ? 1 : 2);
     }
+    // A routine refresh can begin before expiry and deliver its old snapshot
+    // afterwards. This still needs one prompt check on the far side of expiry.
+    const expiry = now + 60500;
+    const before = await render({currently_active:true, active_until:new Date(expiry).toISOString()});
+    assert.equal(before.delay, 60000);
+    now += before.delay;
+    due.clear();
+    const inFlight = before.tick();
+    now = expiry + 100;
+    await inFlight;
+    const after = due.values().next().value;
+    assert.equal(after.delay, 200);
+    now += after.delay;
+    due.clear();
+    await after.tick();
+    assert.equal(due.values().next().value.delay, 60000);
+
     const late = await render({scheduled:true, active_from:new Date(now - 1000).toISOString()});
     assert.equal(late.delay, 200);
     due.clear();

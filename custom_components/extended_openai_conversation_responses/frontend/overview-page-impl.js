@@ -14,6 +14,7 @@ const HEALTH_ICONS = {
   error: "mdi:close-circle-outline",
   neutral: "mdi:minus-circle-outline",
   unknown: "mdi:help-circle-outline",
+  pending: "mdi:clock-outline",
 };
 
 function healthAction(panel, health, check) {
@@ -30,29 +31,31 @@ function healthAction(panel, health, check) {
   return `<button type="button" class="secondary setup-health-action setup-action" data-overview-focus="health:${panel._e(check.id)}" data-page="${panel._e(check.action.page || "")}" data-subsection="${panel._e(check.action.subsection || "")}" data-target="${panel._e(check.action.target || "")}">${panel._e(label)}</button>`;
 }
 
-function setupHealthMarkup(panel, health, cards, incomplete, loading) {
+function setupHealthMarkup(panel, health, cards, incomplete, loading, reviewGuest) {
   const {error_count:errors, warning_count:warnings, unknown_count:unknown} = health;
   const issues = errors + warnings;
-  const state = issues ? health.state : unknown || incomplete ? "warning"
+  const problems = health.checks.filter(check => ["error", "warning"].includes(check.state));
+  const state = issues ? health.state : unknown || incomplete || reviewGuest ? "warning"
     : loading ? "pending" : health.state;
-  const summaryTitle = issues ? health.summary : state === "warning" ? "Status incomplete"
+  const summaryTitle = issues ? health.summary : unknown || incomplete ? "Status incomplete"
+    : reviewGuest ? "Review recommended"
     : state === "pending" ? "Checking setup" : "Core setup ready";
   const summaryDetail = [
     issues && `${issues} ${issues === 1 ? "issue" : "issues"} to review`,
-    unknown ? `${unknown} ${unknown === 1 ? "check" : "checks"} unavailable` : incomplete && "See warnings above",
+    unknown ? `${unknown} ${unknown === 1 ? "check" : "checks"} unavailable` : (incomplete || reviewGuest) && "See warnings above",
   ].filter(Boolean).join(" · ") || (state === "pending" ? "Loading checks…" : "Checks complete");
   return `<section class="content-card configuration-health setup-health setup-health-${state}" aria-label="Configuration and health">
     <div class="setup-heading">
       <h2>Configuration & health</h2>
       <div class="setup-health-summary setup-summary" role="status"><strong>${panel._e(summaryTitle)}</strong><span>${panel._e(summaryDetail)}</span></div>
     </div>
-    ${health.checks.some(check => ["error", "warning"].includes(check.state)) ? `<ul class="notice ${errors ? "error" : "warning"} configuration-health-issues" aria-label="Health issues">${health.checks.filter(check => ["error", "warning"].includes(check.state)).map(check => `<li><strong>${panel._e(check.title)}:</strong> ${panel._e(check.value)}${healthAction(panel, health, check)}</li>`).join("")}</ul>` : ""}
+    ${issues ? `<ul class="notice ${errors ? "error" : "warning"} configuration-health-issues" aria-label="Health issues">${problems.map(check => `<li><strong>${panel._e(check.title)}:</strong> ${panel._e(check.value)}${healthAction(panel, health, check)}</li>`).join("")}</ul>` : ""}
     ${cards}
     <details class="eoc-details-base" id="overview-health-details"><summary data-overview-focus="health-details">Detailed health checks</summary>
     <div class="setup-health-grid setup-grid">
       ${health.checks.map((check) => {
         const checkState = HEALTH_ICONS[check.state] ? check.state : "unknown";
-        const actionMarkup = ["error", "warning"].includes(check.state) ? "" : healthAction(panel, health, check);
+        const actionMarkup = problems.includes(check) ? "" : healthAction(panel, health, check);
         return `<article class="setup-check setup-health-check-${checkState} setup-check-${checkState}" data-health-check="${panel._e(check.id)}"><ha-icon class="setup-icon" icon="${HEALTH_ICONS[checkState]}" aria-hidden="true"></ha-icon><div class="setup-copy"><span>${panel._e(check.title)}</span><strong>${panel._e(check.value)}</strong><p>${panel._e(check.detail)}</p></div>${actionMarkup}</article>`;
       }).join("")}
     </div>
@@ -180,9 +183,9 @@ export function renderOverview(panel, agent) {
           : loading("setup_health") ? "Loading…" : "Function count unavailable"} · ${overviewCount(snapshot.function_group_count) ? `${snapshot.function_group_count.toLocaleString()} group${snapshot.function_group_count === 1 ? "" : "s"}` : "Group count unavailable"}`,`${checks.home_assistant_exposure?.value || "Assist exposure unavailable"}${repairTools ? ` · ${checks.function_tools.value}` : ""}`,"capabilities","home-assistant","Manage","mdi:tools")}
       ${card(panel,"Memory & Knowledge",`Long-term memory ${memoryStatus} · Knowledge ${knowledgeStatus}`,`${countText("memory", snapshot.memory_count, snapshot.memory_count === 1 ? "memory" : "memories", "Memory")} · ${countText("knowledge", knowledgeCount, knowledgeCount === 1 ? "Knowledge source" : "Knowledge sources", "Knowledge")}`,"data-memory","memories","Manage","mdi:brain")}
       ${card(panel,"Conversation history",archiveEnabled == null ? "Archive status unavailable" : archiveEnabled ? "Archive enabled" : "Archive disabled",Number.isInteger(retentionDays) ? `Retention: ${retentionDays} days` : "Retention unavailable","data-memory","conversations","View","mdi:message-text-clock-outline",archiveTone)}
-      ${card(panel,"Guest Mode",guestStatus,guest.currently_active ? "Restrictions are in effect." : "","capabilities","guest-mode","Configure","mdi:account-lock-outline",guestTone)}
+      ${card(panel,"Guest Mode",guestStatus,unrestrictedGuest(guest) ? "No Home Assistant exclusions." : "","capabilities","guest-mode","Configure","mdi:account-lock-outline",guestTone)}
       ${card(panel,"Usage",usageStatus,usageDetail,"usage-maintenance","usage","View","mdi:chart-line",usage.storage_warning || usage.totals_available === false ? "warning" : "neutral",usage.storage_warning || (usage.totals_available === false ? "Stored totals could be incomplete." : ""))}
-    </section>`, warnings.length, Object.values(result.loading || {}).some(Boolean))}
+    </section>`, warnings.length, Object.values(result.loading || {}).some(Boolean), unrestrictedGuest(guest))}
     ${broadcastCard}`;
 }
 

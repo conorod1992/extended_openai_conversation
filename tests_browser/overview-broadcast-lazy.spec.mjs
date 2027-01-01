@@ -105,7 +105,7 @@ test("Overview is usable while Broadcast implementation is still loading", async
     });
   });
 
-  await page.goto(fixtureUrl("overview"));
+  await page.goto(fixtureUrl("overview"), {waitUntil:"domcontentloaded"});
   const panel = page.locator("extended-openai-management-panel");
   await requested;
 
@@ -138,7 +138,7 @@ test("leaving Overview while Broadcast loads prevents stale hydration", async ({
     });
   });
 
-  await page.goto(fixtureUrl("overview"));
+  await page.goto(fixtureUrl("overview"), {waitUntil:"domcontentloaded"});
   const panel = page.locator("extended-openai-management-panel");
   await requested;
   await panel.evaluate((host) => host._navigate("guide"));

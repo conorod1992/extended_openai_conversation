@@ -272,7 +272,19 @@ test("Overview separates loading, failure, recovery and provider guidance on pho
     host._render();
   });
   await expect(panel.locator(".configuration-health-issues")).toContainText("Provider runtime could not be loaded");
-  await panel.getByRole("button", {name:"Run live test"}).click();
+  // If the warning clears while its action has keyboard focus, the action
+  // moves into the collapsed details. Keep a visible tab stop at that point.
+  const liveTest = panel.getByRole("button", {name:"Run live test"});
+  await liveTest.focus();
+  await panel.evaluate(host => {
+    host._result.setup_health.provider_runtime.client_loaded = true;
+    host._render();
+  });
+  const details = panel.locator("#overview-health-details");
+  await expect(details.locator("summary")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(liveTest).toBeVisible();
+  await liveTest.click();
   await expect(panel.locator("#test-agent")).toBeVisible();
 });
 

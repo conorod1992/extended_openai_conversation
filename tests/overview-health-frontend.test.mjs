@@ -313,3 +313,12 @@ const mixed = renderOverview({...panel, _result:{
 assert.match(mixed, /setup-health-warning/);
 assert.match(mixed, /Status incomplete/);
 assert.match(mixed, /Retry Guest Mode/);
+
+const unrestricted = renderOverview({...panel, _result:{
+  setup_health:defaultFacts,
+  agent:{...agent, guest_mode:{state:"active", currently_active:true, has_home_assistant_restrictions:false}},
+}}, agent);
+assert.match(unrestricted, /setup-health-warning/);
+assert.match(unrestricted, /See warnings above/);
+assert.doesNotMatch(unrestricted, /Restrictions are in effect|Core setup ready/);
+assert.match(mixed, /setup-health-check-pending/);

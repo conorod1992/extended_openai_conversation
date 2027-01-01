@@ -34,3 +34,9 @@ export const broadcastShortcut = '<a tabindex="0" class="quiet-link broadcast-sh
 
 export const overviewTitle = '<h1 tabindex="-1" data-overview-focus="broadcast-title">Overview</h1>'
   + '<a tabindex="0" class="quiet-link broadcast-back" data-overview-focus="broadcast-back" href="/extended-openai/overview#overview">Back to Overview</a>';
+
+export function updateBroadcastShortcut(panel, snapshot) {
+  const shortcut = panel.shadowRoot.querySelector(".broadcast-shortcut");
+  if (shortcut) (shortcut.querySelector?.("span") || shortcut).textContent = snapshot.enabled === true ? "Send a broadcast"
+    : snapshot.enabled === false && snapshot.can_manage === true ? "Set up Broadcast" : "Broadcast";
+}
