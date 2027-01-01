@@ -1287,10 +1287,22 @@ async def test_custom_header_admin_draft_probe_save_remove(hass, monkeypatch):
                 flow_id = form["flow_id"]
                 assert "header_save" not in form["menu_options"]
                 await submit("header_add")
-                assert (await submit(name="Host",value="bad"))["errors"]["base"] == "header_reserved"
+                for name, value, error in (
+                    ("X-Gateway", secret + " ", "header_value"),
+                    ("X Invalid Name", secret, "header_name"),
+                    ("Host", secret, "header_reserved"),
+                ):
+                    retry = await submit(name=name, value=value)
+                    assert retry["errors"] == {"base": error}
+                    schema = retry["data_schema"]
+                    assert _suggested_values(schema) == {"name": name}
+                    # Suggestions must not become defaults when clearing to cancel.
+                    assert schema({}) == {}
                 await submit(name="X-Gateway",value=secret)
                 await submit("header_add")
-                assert (await submit(name="x-gateway",value="bad"))["errors"]["base"] == "header_duplicate"
+                duplicate = await submit(name="x-gateway", value=secret)
+                assert duplicate["errors"]["base"] == "header_duplicate"
+                assert _suggested_values(duplicate["data_schema"]) == {"name": "x-gateway"}
                 assert (await submit(name="authorization",value="override"))["step_id"] == "header_override"
                 await submit(approve=False)
                 await submit("header_add")
@@ -1364,6 +1376,12 @@ async def test_custom_header_admin_draft_probe_save_remove(hass, monkeypatch):
                 assert provider_errors.request_reauthentication(hass, entry, rejection)
                 await submit("header_replace")
                 await submit(name="X-Gateway")
+                retry = await submit(value=secret + " ")
+                assert retry["errors"] == {"base": "header_value"}
+                assert retry["description_placeholders"]["name"] == "X-Gateway"
+                schema = retry["data_schema"]
+                assert list(schema.schema) == ["value"]
+                assert _suggested_values(schema) == {} and schema({}) == {}
                 assert "header_save" not in (await submit())["menu_options"]
                 await submit("header_replace")
                 await submit(name="X-Gateway")
