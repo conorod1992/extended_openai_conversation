@@ -318,9 +318,10 @@ async def test_admin_header_draft_collision_probe_and_move(
             await submit("header_add")
             await submit(name=NAME.upper(), value="static")
             await submit("conversation_header")
-            assert (await submit(enabled=True, name=NAME))["errors"][
-                "base"
-            ] == "conversation_header_duplicate"
+            retry = await submit(enabled=True, name=NAME)
+            assert retry["errors"]["base"] == "conversation_header_duplicate"
+            defaults = {str(k): k.default() for k in retry["data_schema"].schema}
+            assert defaults == {"enabled": True, "name": NAME}
             await submit(enabled=False)
             await submit("header_discard")
             assert (await submit(confirm=True))["reason"] == "header_discarded"

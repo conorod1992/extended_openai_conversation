@@ -174,6 +174,8 @@ class HeaderOptionsFlow(OptionsFlow):
         if not self._current():
             return self.async_abort(reason="header_changed")
         errors: dict[str, str] = {}
+        enabled = bool(self._conversation)
+        name = self._conversation or DEFAULT_NAME
         if user_input is not None:
             enabled = user_input["enabled"]
             name = user_input.get("name", "")
@@ -194,12 +196,8 @@ class HeaderOptionsFlow(OptionsFlow):
             data_schema=schema_for_ha(
                 vol.Schema(
                     {
-                        vol.Required(
-                            "enabled", default=bool(self._conversation)
-                        ): BooleanSelector(),
-                        vol.Optional(
-                            "name", default=self._conversation or DEFAULT_NAME
-                        ): str,
+                        vol.Required("enabled", default=enabled): BooleanSelector(),
+                        vol.Optional("name", default=name): str,
                     }
                 )
             ),
@@ -281,7 +279,14 @@ class HeaderOptionsFlow(OptionsFlow):
                 self._tested = False
                 return await self.async_step_custom_headers()
         if self._editing is None:
-            fields[vol.Optional("name")] = str
+            # Suggest only the public name. A default would prevent clearing
+            # both inputs to cancel, and the password must never round-trip.
+            description = (
+                {"suggested_value": user_input["name"]}
+                if user_input and "name" in user_input
+                else None
+            )
+            fields[vol.Optional("name", description=description)] = str
         fields[vol.Optional("value")] = TextSelector(
             TextSelectorConfig(type=TextSelectorType.PASSWORD)
         )
