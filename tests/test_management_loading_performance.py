@@ -221,6 +221,7 @@ async def test_frontend_manifest_load_is_executor_backed_and_cached(
     hass = SimpleNamespace(
         data={},
         async_add_executor_job=executor,
+        bus=Mock(),
         http=SimpleNamespace(async_register_static_paths=register_static),
     )
     monkeypatch.setattr(frontend_assets, "_load_entry_urls_sync", loader)
@@ -228,10 +229,11 @@ async def test_frontend_manifest_load_is_executor_backed_and_cached(
     await frontend_assets.async_register_frontend_assets(hass)
     await frontend_assets.async_register_frontend_assets(hass)
 
-    executor.assert_awaited_once_with(loader)
-    loader.assert_called_once_with()
+    executor.assert_awaited_once_with(frontend_assets._snapshot_sync)
+    loader.assert_called_once()
     register_static.assert_awaited_once()
     assert frontend_assets.frontend_entry_url(hass, "management") == urls["management"]
+    await hass.bus.async_listen_once.call_args.args[1](None)
 
 
 def test_cached_setup_uses_shared_production_asset_boundary() -> None:
@@ -2723,3 +2725,21 @@ async def test_exposure_scan_abandoned_or_cancelled(monkeypatch, caplog):
         with pytest.raises(asyncio.CancelledError):
             await loading._async_shared_exposure_count(hass)
     assert await loading._async_shared_exposure_count(hass) == 6
+
+
+async def test_mixed_runtime_restricts_overview_until_privacy_helpers_are_loaded(monkeypatch):
+    hass, entry, agent = _hass_with_agent()
+    monkeypatch.delattr(loading.management_projections, "restricted_usage_summary")
+    monkeypatch.delattr(loading.operational_errors, "log_recovery")
+    for result in (
+        loading.async_overview_primary(hass, entry, agent, is_admin=False),
+        loading.async_overview_detail(hass, entry, agent, is_admin=False, kind="usage"),
+    ):
+        with pytest.raises(HomeAssistantError, match="Restart Home Assistant"):
+            await result
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.management_setup_health._exposed_entity_count",
+        Mock(side_effect=RuntimeError("unavailable")),
+    )
+    result = await loading.async_overview_detail(hass, entry, agent, is_admin=True, kind="setup_health")
+    assert result["setup_health"]["exposed_entity_count"] is None

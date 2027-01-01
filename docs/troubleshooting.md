@@ -2,6 +2,19 @@
 
 Start with the simplest possible conversation-agent configuration, confirm it works, then enable advanced features one at a time.
 
+## Management stops loading after a HACS update
+
+Restart Home Assistant to finish the update, then reopen Management. If the
+page was already open, reload it. Avoid changing settings until the restart
+finishes. On older releases, a fresh visit can fail because Home Assistant
+still requests a file that HACS replaced.
+
+Starting with this update, Extended OpenAI keeps a temporary copy of the
+panel files from startup, including sections you open later. A running
+older release cannot use this safeguard until you restart. If a section
+cannot safely load with the versions currently in memory, you may see a
+request to restart Home Assistant.
+
 ## Management asks me to update my browser
 
 Home Assistant can open in some older browsers that lack features Management uses.
@@ -75,6 +88,12 @@ can lose the protection against repeating a toggle, notification or script.
   account's access. If Home Assistant reports a retired model, change it in
   **Assistant → Model & provider** or use **Reconfigure** on the AI Task agent.
   If a Request Rule selected the model, update that rule's override.
+- **Repeated request stopped** — The AI service reused an identifier from a
+  previous action. Check the result in Home Assistant before repeating it.
+  If this recurs, check the provider or proxy for repeated responses.
+- **Action unavailable** — Check the assistant's enabled tools, device
+  availability and access permissions. Automatic correction does not grant
+  access to a device or override a refusal.
 - **Empty or interrupted reply** — Check the provider and any proxy between
   Home Assistant and the provider. Confirm the proxy supports streaming. Check
   the action result before repeating a command.

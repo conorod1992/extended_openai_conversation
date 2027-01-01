@@ -1932,6 +1932,7 @@ async def test_websocket_and_setup_wiring(monkeypatch) -> None:
 
     hass = _residual_hass()
     register_command = MagicMock()
+    hass.bus = MagicMock()
     hass.async_add_executor_job = AsyncMock(side_effect=lambda callback: callback())
     register_panel = AsyncMock()
     monkeypatch.setattr(
@@ -1954,6 +1955,7 @@ async def test_websocket_and_setup_wiring(monkeypatch) -> None:
     module_url = register_panel.await_args.kwargs["module_url"]
     assert module_url.startswith(f"/{DOMAIN}/frontend/assets/management-")
     assert module_url.endswith(".js")
+    await hass.bus.async_listen_once.call_args.args[1](None)
 
 
 async def test_guest_domains_include_unexposed_registry_entries_and_saved_domains(monkeypatch):

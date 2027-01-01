@@ -967,14 +967,14 @@ async def test_provider_rejection_never_leaks_or_retains_wire_image(
         (None, None, "couldn't reach the AI service", False),
         (401, "invalid_api_key", "couldn't sign in", True),
         (403, "invalid_api_key", "doesn't have access", False),
-        (404, "model_not_found", "could not complete the camera inspection", False),
+        (404, "model_not_found", "couldn't finish checking the camera", False),
         (429, "rate_limit_exceeded", "Please wait a moment", False),
         (429, "insufficient_quota", "account limit", False),
         (503, "model_not_found", "temporarily unavailable", False),
         (200, "invalid_api_key", "couldn't sign in", True),
         (200, "insufficient_quota", "account limit", False),
         (200, "rate_limit_exceeded", "Please wait a moment", False),
-        (200, "unrecognized", "could not complete the camera inspection", False),
+        (200, "unrecognized", "couldn't finish checking the camera", False),
     ],
 )
 async def test_camera_failure_recovers_only_fixed_connection_guidance(
@@ -989,7 +989,7 @@ async def test_camera_failure_recovers_only_fixed_connection_guidance(
     [
         ("invalid_api_key", "couldn't sign in", True),
         ("insufficient_quota", "account limit", False),
-        ("unrecognized", "could not complete the camera inspection", False),
+        ("unrecognized", "couldn't finish checking the camera", False),
     ],
 )
 async def test_incomplete_camera_error_keeps_only_safe_guidance(

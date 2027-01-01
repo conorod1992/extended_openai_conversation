@@ -68,3 +68,34 @@ async def test_startup_serves_bundled_assets_idempotently(
         assert response.status == 404 or (
             response.status == 200 and response.content_type == "text/html"
         ), name
+
+
+@pytest.mark.usefixtures("socket_enabled")
+async def test_registered_frontend_survives_in_place_replacement(
+    hass, aiohttp_client, tmp_path, monkeypatch
+):
+    """Cold entry and lazy imports use the same release until HA restarts."""
+    import shutil
+
+    original = frontend_assets._PRODUCTION_DIR
+    installed = tmp_path / "dist"
+    await hass.async_add_executor_job(shutil.copytree, original, installed)
+    monkeypatch.setattr(frontend_assets, "_PRODUCTION_DIR", installed)
+    monkeypatch.setattr(frontend_assets, "_MANIFEST_PATH", installed / "manifest.json")
+    await _setup_entry(hass, _entry("Upgrade in progress"))
+    entry = frontend_assets.frontend_entry_url(hass, "management")
+    client = await aiohttp_client(hass.http.app)
+    # No browser cache or warm request. Remove the entire old public directory.
+    await hass.async_add_executor_job(installed.rename, tmp_path / "old")
+    await frontend_assets.async_register_frontend_assets(hass)
+    assert frontend_assets.frontend_entry_url(hass, "management") == entry
+    manifest = json.loads(await hass.async_add_executor_job(
+        (original / "manifest.json").read_text, "utf-8"
+    ))
+    for part in manifest.values():
+        filename = part["file"]
+        response = await client.get(f"{frontend_assets._ASSET_URL_PREFIX}/{filename}")
+        assert response.status == 200
+        assert await response.read() == await hass.async_add_executor_job(
+            (original / filename).read_bytes
+        )

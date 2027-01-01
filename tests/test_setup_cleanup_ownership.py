@@ -104,6 +104,7 @@ async def test_shared_versioned_assets_retry_and_register_once(monkeypatch):
     register = AsyncMock(side_effect=[RuntimeError("HTTP unavailable"), None])
     hass = SimpleNamespace(
         data={},
+        bus=Mock(),
         http=SimpleNamespace(async_register_static_paths=register),
         async_add_executor_job=AsyncMock(side_effect=lambda callback: callback()),
     )
@@ -117,6 +118,7 @@ async def test_shared_versioned_assets_retry_and_register_once(monkeypatch):
     assert hass.async_add_executor_job.await_count == 2
     asset = register.await_args.args[0][0]
     assert asset.cache_headers is True
+    await hass.bus.async_listen_once.call_args.args[1](None)
     assert frontend_assets.frontend_entry_url(hass, "management").startswith(
         asset.url_path + "/assets/management-"
     )

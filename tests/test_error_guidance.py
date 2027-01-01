@@ -20,6 +20,8 @@ from custom_components.extended_openai_conversation_responses.exceptions import 
     ParseArgumentsFailed,
 )
 from custom_components.extended_openai_conversation_responses.public_errors import (
+    RepeatProblem,
+    RepeatRefusal,
     SanitizedBackendError,
     SanitizedTemplateError,
 )
@@ -125,6 +127,69 @@ def test_burst_is_scoped_bounded_and_recovers(monkeypatch, caplog, status):
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
+        (
+            HomeAssistantError("Provider repeated a completed tool call id"),
+            "avoid running it twice",
+        ),
+        (
+            HomeAssistantError(f"Provider returned duplicate tool call id `{PRIVATE}`"),
+            "safely match",
+        ),
+        (
+            HomeAssistantError("Provider returned an invalid tool call id"),
+            "safely match",
+        ),
+        (
+            HomeAssistantError(
+                "Provider tool loop exceeded the safety limit of 8 requests with 2 unresolved tool result(s)"
+            ),
+            "safety limit",
+        ),
+        (runtime.FunctionCallLimitReached(PRIVATE), "action limit"),
+        (HomeAssistantError(f"Tool `{PRIVATE}` was not advertised"), "isn't available"),
+        (
+            HomeAssistantError(f"Tool `{PRIVATE}` was not advertised for finalization"),
+            "isn't available",
+        ),
+        (
+            HomeAssistantError("Agent configuration changed during this request"),
+            "settings changed",
+        ),
+        (
+            HomeAssistantError("History access changed during this request"),
+            "Access changed",
+        ),
+        (
+            HomeAssistantError("Scheduled Action could not be saved"),
+            "Check the schedule",
+        ),
+        (
+            HomeAssistantError("OpenAI could not complete the camera inspection"),
+            "checking the camera",
+        ),
+        (runtime.EffectOutcomeUnknown(PRIVATE), "may have taken effect"),
+        (
+            runtime.EffectOutcomeUnknown(PRIVATE, lookup_failed=True),
+            "Check for earlier changes",
+        ),
+        (runtime.EffectResultUnavailable(PRIVATE), "acknowledged the request"),
+        (runtime.FunctionResponseParseError(PRIVATE), "read the result"),
+        (HomeAssistantError(runtime.NO_BROADCAST_TARGETS), "available speaker"),
+        (
+            HomeAssistantError(
+                "Home Assistant tool arguments do not match the requested schema"
+            ),
+            "use those details",
+        ),
+        (
+            HomeAssistantError(
+                f"{PRIVATE} does not support function/tool calling through the test API"
+            ),
+            "can't use actions",
+        ),
+        (RepeatRefusal(RepeatProblem.CHANGED), "wait one minute"),
+        (runtime.AgentConfigError(PRIVATE, PRIVATE), "assistant settings"),
+        (runtime.BasicProviderSettingError(PRIVATE), "model settings"),
         (FunctionValidationInfrastructureError(PRIVATE), "finish checking"),
         (FunctionNotFound(PRIVATE), "isn't available"),
         (ParseArgumentsFailed(PRIVATE), "understand the details"),
@@ -298,3 +363,36 @@ def test_native_refusal_guidance_distinguishes_uncertain_actions():
     refusal.native_action_refused = True
     assert "availability and access" in runtime._resident_guidance(refusal)[0]
     assert "Check the result" in runtime._resident_guidance(SanitizedBackendError())[0]
+
+
+def test_unrecognized_failure_keeps_diagnostics_out_of_speech_and_logs(caplog):
+    error = HomeAssistantError(f"SDK schema from /config/{PRIVATE}")
+    entity = SimpleNamespace(_fire_conversation_finished=Mock())
+    result = runtime._conversation_error_result(
+        entity,
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        error,
+        clarification_continues=True,
+    )
+    assert result.response.error_code
+    assert not result.continue_conversation
+    speech = result.response.speech["plain"]["speech"]
+    assert (
+        speech
+        == "I couldn't complete that request. Check the Home Assistant logs for details."
+    )
+    assert "Conversation failed" in caplog.text
+    assert PRIVATE not in speech + caplog.text
+
+
+def test_unavailable_result_without_receipt_still_warns_against_repeating():
+    result = runtime._conversation_error_result(
+        SimpleNamespace(_fire_conversation_finished=Mock()),
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        runtime.EffectResultUnavailable(PRIVATE),
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert "acknowledged the request" in speech and PRIVATE not in speech
+    assert speech.count("Check the result before repeating") == 1

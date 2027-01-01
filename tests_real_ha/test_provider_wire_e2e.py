@@ -640,7 +640,7 @@ async def test_gpt_62_assist_tools_use_responses(hass, monkeypatch, model, api_m
 
     if api_mode == API_MODE_CHAT_COMPLETIONS:
         assert result.response.error_code is not None
-        assert "does not support function/tool calling" in (
+        assert "model can't use actions with the current settings" in (
             result.response.as_dict()["speech"]["plain"]["speech"]
         )
         assert wire.requests == calls == []
@@ -1333,3 +1333,30 @@ async def test_filter_speech_and_usage(hass, monkeypatch, api):
     run = (await agent._usage.async_backup_data())["runs"][-1]
     assert run["total_tokens"] == 14
     assert not run["successful"]
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("duplicate", [True, False])
+async def test_provider_protocol_failure_is_spoken_safely(hass, monkeypatch, api_mode, duplicate):
+    agent = await _agent(hass, api_mode)
+    effects = await _prepare_service(hass)
+    chat = api_mode == API_MODE_CHAT_COMPLETIONS
+    tool = _chat_sse_tool_call if chat else _responses_sse_tool_call
+    if duplicate:
+        replies = [tool(), tool()]
+    else:
+        args = {"arguments": {}} if chat else {"tool_arguments": {}}
+        replies = [tool(name="set_continue_conversation", **args)]
+    wire = _install_wire(monkeypatch, agent, replies)
+    result = await _say(hass, agent)
+    assert result.response.error_code and not result.continue_conversation
+    assert len(effects) == int(duplicate)
+    assert len(wire.requests) == len(replies)
+    speech = result.response.speech["plain"]["speech"]
+    if duplicate:
+        assert speech.startswith("Home Assistant accepted the command. Check the result before repeating")
+        assert "avoid running it twice" in speech
+    else:
+        assert speech == "The AI service requested an action that isn't available."
+    assert _TOOL_CALL_ID not in speech and "set_continue_conversation" not in speech
+    assert not agent._usage.runs[-1].successful

@@ -489,7 +489,7 @@ async def test_malformed_rest_xml_returns_assist_error_after_completed_effect(
     )
     result = await _say(hass, agent, "Record then fetch")
     assert result.response.error_code is not None
-    assert "REST response parsing failed" in _speech(
+    assert "acknowledged the request, but I couldn't read the result" in _speech(
         result, successful=False
     )
     assert "<root>" not in _speech(result, successful=False)

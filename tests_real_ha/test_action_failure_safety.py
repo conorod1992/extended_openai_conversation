@@ -263,7 +263,7 @@ async def test_origin_only_builtin_broadcast_is_handled_failure(hass, monkeypatc
     )
     await hass.async_block_till_done()
     assert result["successful"] is False
-    assert "No matching announcement-capable" in str(result)
+    assert "available speaker you can use" in str(result)
     assert "Unexpected fallback" not in str(result)
     assert sent == []
     assert manager.history() == []

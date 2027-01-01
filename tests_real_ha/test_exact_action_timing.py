@@ -3047,7 +3047,7 @@ async def test_legacy_rejected_write_holds_overlapping_immediate_action(
     assert result.response.error_code
     assert (
         result.response.speech["plain"]["speech"]
-        == "Something went wrong: Scheduled Action could not be saved"
+        == "I couldn't save the scheduled action. Check the schedule in Home Assistant."
     )
     assert len(wire.requests) == 1
     save.assert_awaited_once()
