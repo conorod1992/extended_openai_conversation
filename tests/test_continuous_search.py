@@ -117,13 +117,14 @@ async def test_missing_vowel_does_not_match_through_fuzzy_or_catalog_search():
     assert not await library.async_search("ประตู")
 
 
-async def test_chunk_cut_before_vowel_cannot_create_a_match():
+@pytest.mark.parametrize("word,partial", [("ประตู", "ประต"), ("ตู้", "ตู")])
+async def test_chunk_cut_before_combining_mark_cannot_create_a_match(word, partial):
     library = await _library()
-    text = "ก" * (CHUNK_SIZE - 4) + "ประตู" + "ข" * CHUNK_SIZE
+    text = "ก" * (CHUNK_SIZE - len(partial)) + word + "ข" * CHUNK_SIZE
     await library.async_create("Manual", "", text)
-    assert not await library.async_search("ประต")
-    [hit] = await library.async_search("ประตู")
-    assert "ประตู" in hit.excerpt
+    assert not await library.async_search(partial)
+    [hit] = await library.async_search(word)
+    assert word in hit.excerpt
 
 
 @pytest.mark.parametrize("text,word", EXAMPLES)
