@@ -187,6 +187,45 @@ export function parameterControlState(capability = {}, effort = null, configured
   };
 }
 
+export function toolsRequired(config) {
+  return Number(config.max_function_calls_per_conversation ?? 10) !== 0
+    || config.continue_conversation === "conditional";
+}
+
+export function modelCapabilitiesForDraft(panel) {
+  const config = panel?._draft || panel?._result?.config || {};
+  const model = capabilityModelForPanel(panel, config);
+  const catalog = panel?._modelCatalogData;
+  const provider = modelProviderForPanel(panel);
+  const validated = panel?._eocDraftModelCapabilities;
+  const savedResult = panel?._result?.config ? panel._result : panel?._configData || panel?._result;
+  const saved = savedResult?.config;
+  const fallback = (saved && capabilityModelForPanel(panel, saved) !== model)
+    || (savedResult?.api_provider && savedResult.api_provider !== provider)
+    ? {} : savedResult?.model_capabilities || {};
+  const draftCapabilities = validated && validated.draft === panel._draft
+    && validated.model === model && validated.provider === provider ? validated.capabilities : null;
+  if (catalog?.requested_model !== model || (catalog.requested_provider && catalog.requested_provider !== provider)) return draftCapabilities || fallback;
+  if (catalog.model_capabilities) return catalog.model_capabilities;
+  // Older catalogue envelopes expose metadata separately from the legacy
+  // support flags. Reuse those flags only when they belong to this same model.
+  return Object.keys(fallback).length ? {...fallback, ...catalog.model_metadata} : catalog.model_metadata || {};
+}
+
+export function draftApiPath(config, metadata) {
+  const effort = config.reasoning_effort ?? metadata.recommended_profile?.reasoning_effort ?? "null";
+  return config.api_mode === "auto"
+    ? metadata.auto_paths?.[`${effort}:${Number(toolsRequired(config))}:${Number(Boolean(config.web_search))}`]
+    : config.api_mode;
+}
+
+export function draftTokenLimits(panel, metadata = modelCapabilitiesForDraft(panel)) {
+  const config = panel?._draft || panel?._result?.config || {};
+  const min = draftApiPath(config, metadata) === "responses" ? 16 : 1;
+  const max = Number(metadata.limits?.max_output_tokens);
+  return Number.isSafeInteger(max) && max > 0 ? {min, max} : {min};
+}
+
 export function apiPathSelectable(metadata = {}, api, toolsRequired = false, effort = null, webSearch = false) {
   if (api === "auto") {
     const key = `${effort == null ? "null" : effort}:${Number(Boolean(toolsRequired))}:${Number(Boolean(webSearch))}`;

@@ -1,4 +1,6 @@
-import {apiPathSelectable, capabilityModelForPanel, modelProviderForPanel, parameterControlState} from "./model-catalog.js";
+import {apiPathSelectable, capabilityModelForPanel, modelProviderForPanel, parameterControlState, toolsRequired, modelCapabilitiesForDraft, draftApiPath, draftTokenLimits} from "./model-catalog.js";
+
+export {modelCapabilitiesForDraft} from "./model-catalog.js";
 
 export function reasoningEffortOptionsForResult(result = {}) {
   const values = result?.model_capabilities?.reasoning_effort_options;
@@ -29,31 +31,6 @@ export function webSearchControlState(panel) {
   };
 }
 
-function toolsRequired(config) {
-  return Number(config.max_function_calls_per_conversation ?? 10) !== 0
-    || config.continue_conversation === "conditional";
-}
-
-export function modelCapabilitiesForDraft(panel) {
-  const config = panel?._draft || panel?._result?.config || {};
-  const model = capabilityModelForPanel(panel, config);
-  const catalog = panel?._modelCatalogData;
-  const provider = modelProviderForPanel(panel);
-  const validated = panel?._eocDraftModelCapabilities;
-  const savedResult = panel?._result?.config ? panel._result : panel?._configData || panel?._result;
-  const saved = savedResult?.config;
-  const fallback = (saved && capabilityModelForPanel(panel, saved) !== model)
-    || (savedResult?.api_provider && savedResult.api_provider !== provider)
-    ? {} : savedResult?.model_capabilities || {};
-  const draftCapabilities = validated && validated.draft === panel._draft
-    && validated.model === model && validated.provider === provider ? validated.capabilities : null;
-  if (catalog?.requested_model !== model || (catalog.requested_provider && catalog.requested_provider !== provider)) return draftCapabilities || fallback;
-  if (catalog.model_capabilities) return catalog.model_capabilities;
-  // Older catalogue envelopes expose metadata separately from the legacy
-  // support flags. Reuse those flags only when they belong to this same model.
-  return Object.keys(fallback).length ? {...fallback, ...catalog.model_metadata} : catalog.model_metadata || {};
-}
-
 export function resetReasoningEffort(panel, fallback) {
   const config = panel._draft;
   const metadata = modelCapabilitiesForDraft(panel);
@@ -75,17 +52,12 @@ export function modelFieldPresentation(panel, key, value) {
   const data = catalog?.requested_model === capabilityModelForPanel(panel, config)
     && (!catalog.requested_provider || catalog.requested_provider === modelProviderForPanel(panel)) ? catalog : null;
   const metadata = modelCapabilitiesForDraft(panel);
-  if (key === "response_verbosity" || key === "service_tier" || key === "max_tokens") {
-    const effort = config.reasoning_effort ?? metadata.recommended_profile?.reasoning_effort ?? "null";
-    const route = config.api_mode === "auto"
-      ? metadata.auto_paths?.[`${effort}:${Number(toolsRequired(config))}:${Number(Boolean(config.web_search))}`]
-      : config.api_mode;
-    if (key === "max_tokens") {
-      const max = Number(metadata.limits?.max_output_tokens);
-      const min = route === "responses" ? 16 : 1;
-      return Number.isSafeInteger(max) && max > 0
-        ? {min, max, note:`Selected model maximum output: ${max.toLocaleString()} tokens.`} : {min};
-    }
+  if (key === "max_tokens") {
+    const limits = draftTokenLimits(panel, metadata);
+    return limits.max ? {...limits, note:`Selected model maximum output: ${limits.max.toLocaleString()} tokens.`} : limits;
+  }
+  if (key === "response_verbosity" || key === "service_tier") {
+    const route = draftApiPath(config, metadata);
     if (key === "service_tier") {
       const native = panel?._result?.direct_openai ?? panel?._configData?.direct_openai;
       const available = native && metadata.openai_service_tiers

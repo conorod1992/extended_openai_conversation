@@ -16,12 +16,11 @@ import {destinationHeading} from "./management-focus.js";
 import {assistantScopeLabel, restoreConfirmationFocus} from "./management-confirmation-scope.js";
 import {reconcileOverviewAssistant, resumeOverviewDetails} from "./overview-page.js";
 import {acknowledgeGuestConfigurationRevision} from "./management-page-drafts.js";
-
-import {modelFieldPresentation} from "./agent-config-model-presentation.js";
+import {draftTokenLimits} from "./model-catalog.js";
 
 function draftNumberError(panel, key) {
   const value = panel._draft?.[key];
-  return numericError(key, value, key === "max_tokens" ? modelFieldPresentation(panel, key, value) : {});
+  return numericError(key, value, key === "max_tokens" ? draftTokenLimits(panel) : {});
 }
 
 const savedReceipt = "Changes saved";
