@@ -111,6 +111,9 @@ function decorateConversationPager(panel) {
   // Only a completed collection can supply a count. The section itself
   // owns initial loading, failure and retry messages.
   if (!sessions || target.loading?.sessions || target.load_errors?.some(issue => issue.key === "sessions")) return;
+  // Starting a search only redraws the pager. Retire the last empty
+  // message too, including a failed page's retry hint.
+  if (pending && !sessions.sessions?.length) card.querySelector(".list > .empty")?.remove();
   const pager = document.createElement("div");
   pager.className = "section-actions eoc-history-pager";
 

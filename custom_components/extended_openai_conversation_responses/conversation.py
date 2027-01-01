@@ -2190,7 +2190,7 @@ class ExtendedOpenAIAgentEntity(
                 prompt_for_admitted_tools=prompt_for_admitted_tools,
                 camera_route_is_current=camera_route,
                 camera_menu=camera_menu,
-                recover_output_cutoff=True,
+                cutoff_turn_start_ids=existing_content_ids,
             )
             continuation_accepted = True
         except asyncio.CancelledError:

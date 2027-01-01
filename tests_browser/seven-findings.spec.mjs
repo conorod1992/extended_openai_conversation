@@ -43,7 +43,7 @@ for (const [route, field, invalid, valid] of [
   ["assistant/basics","max_tokens",[15,128001],128000],
   ["assistant/basics","max_function_calls_per_conversation",[-1,1.5],0],
   ["data-memory/memory-settings","memory_auto_retrieve_limit",[-1,11],10],
-  ["assistant/conversation","context_threshold",[0],1000],
+  ["assistant/conversation","context_threshold",[-1,0],1],
 ]) test("draft bounds for " + field, async ({page}) => {
   const panel = await open(page, route);
   if (field === "max_function_calls_per_conversation") await panel.locator(".general-advanced summary").click();
@@ -78,4 +78,45 @@ test("failed search keeps the last successful page and identifies stale results"
   await expect(panel.locator(".eoc-history-pager")).toContainText("showing previous results");
   await expect(previous).toBeVisible();
   await expect(panel.getByText("No conversations match this search.")).toHaveCount(0);
+});
+
+for (const [section, field, value, message] of [
+  ["conversation", "context_threshold", "-1", "at least 1"],
+  ["basics", "max_tokens", "128001", "128000"],
+]) test("shared save checks " + field + " away from its editor", async ({page}) => {
+  const panel = await open(page, "assistant/" + section);
+  const control = panel.locator("#config-" + field);
+  await control.fill(value);
+  await panel.evaluate(host => host._navigate("data-memory", "memories"));
+  await panel.locator("#eoc-shared-configuration-bar #save-config").click();
+  await expect(panel.locator("#configuration-errors")).toContainText(message);
+  expect(await page.evaluate(() => browserHarness.calls.filter(m => m.section === "configuration" && m.action === "save"))).toHaveLength(0);
+  await panel.evaluate((host, name) => host._navigate("assistant", name), section);
+  await expect(control).toHaveValue(value);
+});
+
+test("an empty page is retired while a new search loads and retries", async ({page}) => {
+  const panel = await open(page, "data-memory/conversations");
+  await panel.locator('[data-history-retry="sessions"]').click();
+  const empty = panel.getByText("No retained conversations in this scope.");
+  await expect(empty).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host._hass.callWS;
+    host._hass.callWS = msg => msg.section === "conversations" && msg.action === "search"
+      ? new Promise((resolve, reject) => { window.searchResponse = {resolve, reject}; })
+      : call(msg);
+  });
+  await panel.locator("#archive-query").fill("solar");
+  await panel.locator("#archive-search").click();
+  const pager = panel.locator(".eoc-history-pager");
+  await expect(pager).toContainText("Loading results");
+  await expect(empty).toHaveCount(0, {timeout:1000});
+  await page.evaluate(() => window.searchResponse.reject(new Error("Offline")));
+  await expect(pager).toContainText("Unable to load results");
+  const noMatches = panel.getByText("No conversations match this search.");
+  await expect(noMatches).toHaveCount(0);
+  await pager.getByText("Retry").click();
+  await expect(pager).toContainText("Loading results");
+  await page.evaluate(() => window.searchResponse.resolve({results:[], returned:0, total:0}));
+  await expect(noMatches).toBeVisible();
 });

@@ -467,3 +467,20 @@ for (const retire of [
   retry.click();
   assert.equal(calls.length, 2, "A retired retry cannot read for a different owner");
 }
+
+// Navigating away and back to the same scope invalidates both success and failure.
+for (const mode of ["list", "search"]) {
+  for (const failed of [false, true]) {
+    const panel = historyPanel();
+    panel._loadToken = 7;
+    panel._eocHistoryMode = mode;
+    panel._toast = () => assert.fail("A retired page must not report errors");
+    const pending = loadConversationPage(panel, 50);
+    panel._loadToken++;
+    if (failed) panel.calls[0].request.reject(new Error("Late failure"));
+    else panel.calls[0].request.resolve({sessions:[], results:[], total:0});
+    assert.equal(await pending, false);
+    assert.deepEqual(panel._contentData.sessions, {});
+    assert.equal(panel._eocHistoryPageError, null);
+  }
+}
