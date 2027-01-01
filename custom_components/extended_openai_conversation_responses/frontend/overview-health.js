@@ -26,7 +26,7 @@ function providerRuntimeCheck(facts, fallback = {}) {
     id: "provider_runtime",
     state: loaded ? "ready" : "error",
     title: "Provider connection",
-    value: `${provider} · ${model}`,
+    value: loaded ? `${provider} · ${model}` : "Provider runtime could not be loaded",
     detail: loaded
       ? "The provider runtime is loaded. Diagnostics can verify the connection with an on-demand request."
       : "The provider runtime could not be loaded. Your provider and model settings are still saved.",
@@ -71,7 +71,7 @@ function functionToolsCheck(facts) {
     action: action("capabilities", "functions"),
   };
   if (tools.loading === true) return {
-    id: "function_tools", state: "unknown", title: "Function Tools",
+    id: "function_tools", state: "pending", title: "Function Tools",
     value: "Loading…", detail: "Checking the selected assistant's Function Tools.",
     action: action("capabilities", "functions"),
   };
@@ -157,7 +157,7 @@ function instructionsCheck(facts) {
 
 function exposureCheck(facts) {
   if (facts.exposed_entity_count_loading === true) return {
-    id: "home_assistant_exposure", state: "unknown", title: "Home Assistant access",
+    id: "home_assistant_exposure", state: "pending", title: "Home Assistant access",
     value: "Loading…", detail: "Counting entities exposed to Assist.",
     action: action("capabilities", "home-assistant"),
   };
@@ -235,7 +235,7 @@ function memoryCheck(facts) {
   if (memory.loading === true) {
     return {
       id: "memory",
-      state: "unknown",
+      state: "pending",
       title: "Long-term memory",
       value: "Loading…",
       detail: "Loading the current long-term memory status.",
@@ -282,7 +282,7 @@ function knowledgeCheck(facts) {
   if (knowledge.loading === true) {
     return {
       id: "knowledge",
-      state: "unknown",
+      state: "pending",
       title: "Knowledge Library",
       value: "Loading…",
       detail: "Loading the stored Knowledge source count.",
@@ -375,7 +375,7 @@ export function buildSetupHealth(facts = {}, fallback = {}) {
   const loading = !Object.keys(facts).length;
   const primaryCheck = unavailable || loading ? {
     id: "setup_health",
-    state: "unknown",
+    state: loading ? "pending" : "unknown",
     title: "Setup health",
     value: loading ? "Loading…" : "Unable to determine",
     detail: loading
@@ -396,10 +396,11 @@ export function buildSetupHealth(facts = {}, fallback = {}) {
   const errorCount = checks.filter((check) => check.state === "error").length;
   const warningCount = checks.filter((check) => check.state === "warning").length;
   const unknownCount = checks.filter((check) => check.state === "unknown").length;
-  const state = errorCount ? "error" : warningCount || unknownCount ? "warning" : "ready";
+  const state = errorCount ? "error" : warningCount || unknownCount ? "warning"
+    : checks.some(check => check.state === "pending") ? "pending" : "ready";
   return {
     state,
-    summary: state === "error" ? "Needs attention" : state === "warning" ? "Review recommended" : "Ready",
+    summary: state === "error" ? "Needs attention" : state === "warning" ? "Review recommended" : state === "pending" ? "Checking setup" : "Ready",
     error_count: errorCount,
     warning_count: warningCount,
     unknown_count: unknownCount,

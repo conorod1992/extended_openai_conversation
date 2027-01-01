@@ -128,6 +128,7 @@ for (const bundled of [false, true]) test(`Behaviour controls handoff and preser
 for (const bundled of [false, true]) test(`Legacy fuzzy rule editor saves only deterministic settings (${bundled})`, async ({page}) => {
   await page.goto(fixtureUrl("capabilities/request-rules", bundled ? "&bundle=1" : ""));
   const panel = panelFor(page);
+  await expect(panel.locator(".rule-edit").first()).toBeVisible();
   await panel.evaluate(host => {
     const rule = host._result.rules[0];
     rule.matching_behavior = "custom";
@@ -451,6 +452,7 @@ for (const bundled of [false, true]) {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("capabilities/request-rules", bundled ? "&bundle=1" : ""));
     const panel = panelFor(page);
+    await expect(panel.locator("#rule-add")).toBeVisible();
     await panel.evaluate(host => {
       host._result = {...host._result, api_provider: "azure", configured_model: "home-deployment", azure_model: "gpt-5.6", effective_model: "gpt-5.6"};
       const original = host._hass.callWS.bind(host._hass);

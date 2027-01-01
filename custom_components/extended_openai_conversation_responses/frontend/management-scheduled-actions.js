@@ -64,7 +64,8 @@ export function renderScheduledActions(panel) {
   } else if (result?.status !== "ok" || !Array.isArray(result.actions)) {
     content = '<p class="notice warning" role="alert">Unable to read scheduled actions. Refresh to try again.</p>';
   } else if (!result.actions.length) {
-    content = panel._empty("No pending actions for this assistant.");
+    content = '<section class="content-card"><h2>No pending actions for this assistant.</h2>'
+      + '<p>Scheduled tools appear here with their start times. Select Refresh to check for new actions.</p></section>';
   } else {
     content = '<div class="list">' + result.actions.map(action => {
       const {html: scheduled, label: date} = timestamp(panel, action, "scheduled_at");
@@ -80,9 +81,9 @@ export function renderScheduledActions(panel) {
         + '"' + (busy ? " disabled" : "") + '>Cancel</button></div></article>';
     }).join("") + '</div>';
   }
-  return '<div class="page-intro-with-action"><section class="page-intro"><h1>Scheduled Actions</h1>'
-    + '<p>Pending EOAI Function Tools for this assistant. Home Assistant timers and delayed conversation commands are managed separately.</p></section>'
-    + '<button type="button" class="secondary" id="refresh-scheduled-actions">Refresh</button></div>'
+  return '<section class="page-intro queue-heading"><h1>Scheduled Actions</h1>'
+    + '<button type="button" class="secondary" id="refresh-scheduled-actions">Refresh</button>'
+    + '<p>Review or cancel pending Function Tools for this assistant. Home Assistant timers and delayed conversation commands are managed separately.</p></section>'
     + renderHealth(result?.health, busy) + content;
 }
 
