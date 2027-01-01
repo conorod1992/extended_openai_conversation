@@ -54,7 +54,7 @@ async def test_non_admin_cannot_access_usage_details(hass, action):
 
 
 @pytest.mark.parametrize("is_admin", [True, False])
-async def test_usage_summary_keeps_aggregates_and_only_exposes_admin_latest(
+async def test_usage_summary_only_exposes_agent_aggregates_to_admin(
     hass, management_message, monkeypatch, is_admin
 ):
     raw = {
@@ -69,6 +69,10 @@ async def test_usage_summary_keeps_aggregates_and_only_exposes_admin_latest(
     result = await ui.async_management_command(
         hass, "user", is_admin, management_message("usage", "summary")
     )
+    if not is_admin:
+        assert result == {"restricted": True, "latest": None}
+        get_usage.assert_not_awaited()
+        return
     assert result["lifetime"]["total_tokens"] == 1234
     assert result["today"]["total_tokens"] == 42
     assert result["latest"] == (raw["latest"] if is_admin else None)
@@ -91,7 +95,11 @@ async def test_overview_bounds_and_sanitizes_usage_once(
         loading,
         "async_get_memory",
         AsyncMock(
-            return_value=SimpleNamespace(memory_count=2, needs_storage_repair=False)
+            return_value=SimpleNamespace(
+                memory_count=2,
+                scope_counts=lambda: {"user": 1, "other": 1},
+                needs_storage_repair=False,
+            )
         ),
     )
     monkeypatch.setattr(
@@ -111,12 +119,18 @@ async def test_overview_bounds_and_sanitizes_usage_once(
     result = await ui.async_management_command(
         hass, "user", is_admin, management_message("overview", "summary")
     )
-    assert result["usage"]["today"]["total_tokens"] == 42
-    assert result["usage"]["latest"] == ({"run_id": "private"} if is_admin else None)
-    assert result["agent"]["memory_count"] == 2
+    if is_admin:
+        assert result["usage"]["today"]["total_tokens"] == 42
+        assert result["usage"]["latest"] == {"run_id": "private"}
+        assert result["agent"]["memory_count"] == 2
+    else:
+        assert result["usage"] == {"restricted": True, "latest": None}
+        assert "tokens_today" not in result["agent"]
+        assert "memory_count" not in result["agent"]
+        assert result["agent"]["personal_memory_count"] == 1
     assert result["agent"]["knowledge_source_count"] == 0
     assert result["load_errors"] == []
-    get_usage.assert_awaited_once()
+    assert get_usage.await_count == int(is_admin)
 
 
 class _QuietHoursManager:

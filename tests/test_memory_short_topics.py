@@ -215,3 +215,56 @@ async def test_dotted_identifier_is_not_a_greeting():
         automatic_recall=True,
         allow_fuzzy_only=False,
     )
+
+
+@pytest.mark.parametrize("size", [1, 2, 3])
+async def test_single_question_surrounded_by_narration(size):
+    memory = await _store(
+        [FACT, "The garden gate is green", "The oven is electric"][:size]
+    )
+    for question in (QUESTION, "What was the spare key again?"):
+        for query in (
+            "My sister just called and she wants to know. " + question,
+            "A question for you: " + question,
+            question + " The plumber is standing at the door.",
+        ):
+            hits = await memory.async_search(
+                "alice", query, automatic_recall=True, allow_fuzzy_only=False
+            )
+            assert [r.content for r in hits] == [FACT]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "My sister called. Where is the key?",
+        "My sister called. Where is the spare key for the garage?",
+        "Where is the spare key? Actually I meant the mailbox code.",
+        "Where is the spare key? Where is the mailbox code?",
+        "The spare key is missing. Where is the passport?",
+    ],
+)
+async def test_narration_does_not_promote_weak_or_changed_questions(query):
+    memory = await _store([FACT])
+    assert not await memory.async_search(
+        "alice", query, automatic_recall=True, allow_fuzzy_only=False
+    )
+
+
+@pytest.mark.parametrize(
+    "fact,subject",
+    [
+        ("Tom is allergic to hazelnuts", "tom allergic"),
+        ("The Wi-Fi password for guests is on the fridge", "wi-fi password guests"),
+        ("The café on Mill Lane closes at five", "café mill lane"),
+        ("Dr. O'Neill is the family dentist", "o'neill dentist"),
+    ],
+)
+async def test_contextual_recall_matches_full_noncontiguous_subject(fact, subject):
+    memory = await _store([fact])
+    for framing in ("The builders just arrived. {}", "{} My hands are full."):
+        query = framing.format(f"What was the {subject} again?")
+        hits = await memory.async_search(
+            "alice", query, automatic_recall=True, allow_fuzzy_only=False
+        )
+        assert [r.content for r in hits] == [fact]

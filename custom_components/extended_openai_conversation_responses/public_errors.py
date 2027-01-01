@@ -55,6 +55,7 @@ class SanitizedBackendError(HomeAssistantError):
             "Function execution failed. Check the tool configuration and permissions."
         )
         self.reported = False
+        self.native_action_refused = False
 
 
 _INCOMPLETE_VALIDATION = (

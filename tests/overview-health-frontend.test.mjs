@@ -322,3 +322,18 @@ assert.match(unrestricted, /setup-health-warning/);
 assert.match(unrestricted, /See warnings above/);
 assert.doesNotMatch(unrestricted, /Restrictions are in effect|Core setup ready/);
 assert.match(mixed, /setup-health-check-pending/);
+
+{
+  const {overviewDetailPatch, settleOverviewDetail} = await import("../custom_components/extended_openai_conversation_responses/frontend/overview-snapshot.js");
+  const restricted = overviewDetailPatch("usage", {usage:{restricted:true, latest:null}});
+  const personal = overviewDetailPatch("memory", {
+    agent:{personal_memory_count:2},
+    setup_health:{memory:{mode:"manual", available:true}},
+  });
+  const result = settleOverviewDetail({...panel._result, agent}, "usage", restricted);
+  assert.deepEqual(result.load_errors, []);
+  const view = renderOverview({...panel, _data:{is_admin:false},
+    _result:settleOverviewDetail(result,"memory",personal)}, agent);
+  assert.match(view, /2 personal memories/);
+  assert.doesNotMatch(view, /tokens today|Usage unavailable|data-overview-section="usage"/);
+}

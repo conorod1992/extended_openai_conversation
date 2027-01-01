@@ -144,6 +144,37 @@ async def test_overview_and_catalog_public_projections_at_real_websocket(
     token = await hass.auth.async_create_refresh_token(restricted, CLIENT_ID)
     user = await hass_ws_client(hass, hass.auth.async_create_access_token(token))
 
+    # The caller's HA identity owns the count even if they request another scope.
+    memory = await overview.async_get_memory(hass, entry.entry_id, subentry.subentry_id)
+    await memory.async_add(restricted.id, "Personal note", "general", "explicit")
+    await memory.async_add(voice_owner, "Private note", "general", "explicit")
+    for scope in (restricted.id, voice_owner):
+        for action, extra in (("summary", {}), ("detail", {"kind": "memory"})):
+            reply = await _management_response(
+                user, entry=entry, section="overview", action=action,
+                scope_id=f"user:{scope}", **extra,
+            )
+            assert reply["success"], reply
+            projected = reply["result"]["agent"]
+            assert projected["personal_memory_count"] == 1
+            assert "memory_count" not in projected and "tokens_today" not in projected
+            if action == "summary":
+                assert reply["result"]["usage"] == {"restricted": True, "latest": None}
+    for section, action, extra in (
+        ("overview", "detail", {"kind": "usage"}), ("usage", "summary", {})
+    ):
+        reply = await _management_response(
+            user, entry=entry, section=section, action=action, **extra
+        )
+        assert reply["success"], reply
+        result = reply["result"]
+        assert result.get("usage", result) == {"restricted": True, "latest": None}
+    totals = await _management_response(
+        admin, entry=entry, section="overview", action="summary"
+    )
+    assert totals["result"]["agent"]["memory_count"] == 2
+    assert "lifetime" in totals["result"]["usage"]
+
     marker = "SYNTHETIC_ADMIN_ONLY_FIELD"
     health = {
         "enabled_count": 1,

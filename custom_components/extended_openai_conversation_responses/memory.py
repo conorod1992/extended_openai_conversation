@@ -2911,7 +2911,7 @@ def _snapshot_embedding(
 
 
 _RECALL_SUBJECT_PREFIX = re.compile(
-    r"^(?:(?:where|what)(?: is| are|'s)|where (?:can i find|do i keep)) "
+    r"^(?:(?:where|what)(?: is| are| was| were|'s)|where (?:can i find|do i keep)) "
     r"(?:(?:the|my|our) )?"
 )
 
@@ -2931,6 +2931,35 @@ def _exact_recall_topic(topic: str, normalized_query: str) -> str:
     anchors = {_stem(word) for word in words if word not in _STOP_WORDS}
     anchors.difference_update(_AUTOMATIC_MEMORY_FILLER_TERMS)
     return phrase if len(anchors) >= 2 else ""
+
+
+def _contains_subject(terms: Sequence[str], subject: Sequence[str]) -> bool:
+    """Require every term in order, allowing intervening words in the fact."""
+    remaining = iter(terms)
+    return all(word in remaining for word in subject)
+
+
+def _focused_question(query: str) -> str:
+    """Score one explicit recall question independently of adjacent narration."""
+    # Do not detach quoted speech, competing questions or corrections. Keep
+    # every qualifier inside the question and use the original semantic vector.
+    if query.count("?") != 1 or any(c in query for c in '"“”«»\uff1f'):
+        return query
+    before, after = query.split("?")
+    question = re.split(r"(?<=[.!:])\s+", before)[-1].strip()
+    if not _RECALL_SUBJECT_PREFIX.match(_normalize(question)):
+        return query
+    context = before.rstrip().removesuffix(question) + " " + after
+    if re.match(r"\s*(?:for|in|from|with|at|on)\b", after, re.I):
+        return query
+    if re.search(
+        r"\b(?:not|instead|except|actually|rather|ignore|forget|mean|meant|correction|"
+        r"but|only|which|where|what|whose|or)\b|n['\u2019]t\b",
+        context,
+        re.I,
+    ):
+        return query
+    return question + "?"
 
 
 def _rank_memory_snapshot(
@@ -2965,6 +2994,22 @@ def _rank_memory_snapshot(
     if not corpus or (not query_tokens and not (hybrid and query_embedding)):
         return []
     topic = _recall_topic(query)
+    focused = _focused_question(topic)
+    subject_terms: list[str] = []
+    if focused != topic:
+        subject = _RECALL_SUBJECT_PREFIX.sub("", _normalize(focused)).removesuffix(
+            " again"
+        )
+        # Count original words, not generated aliases, as independent anchors.
+        if (
+            len(
+                {_stem(word) for word in subject.split() if word not in _STOP_WORDS}
+                - _AUTOMATIC_MEMORY_FILLER_TERMS
+            )
+            >= 2
+        ):
+            subject_terms = _token_list(subject)
+            topic = focused
     topic_terms = (
         _token_list(topic)[:MAX_MEMORY_SEARCH_QUERY_TERMS] if topic != query else []
     )
@@ -3081,10 +3126,16 @@ def _rank_memory_snapshot(
         if (
             lexical < MIN_LEXICAL_RELEVANCE_SCORE
             and topic_weights
-            and sum(
-                weight for term, weight in topic_weights.items() if term in token_set
+            and (
+                _contains_subject(terms, subject_terms)
+                if subject_terms
+                else sum(
+                    weight
+                    for term, weight in topic_weights.items()
+                    if term in token_set
+                )
+                >= 2.5
             )
-            >= 2.5
         ):
             topic_lexical = _score_prepared_bm25(topic_bm25, terms, average_length)
             if topic_lexical >= MIN_LEXICAL_RELEVANCE_SCORE:

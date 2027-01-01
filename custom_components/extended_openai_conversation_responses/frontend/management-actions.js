@@ -17,6 +17,13 @@ import {assistantScopeLabel, restoreConfirmationFocus} from "./management-confir
 import {reconcileOverviewAssistant, resumeOverviewDetails} from "./overview-page.js";
 import {acknowledgeGuestConfigurationRevision} from "./management-page-drafts.js";
 
+import {modelFieldPresentation} from "./agent-config-model-presentation.js";
+
+function draftNumberError(panel, key) {
+  const value = panel._draft?.[key];
+  return numericError(key, value, key === "max_tokens" ? modelFieldPresentation(panel, key, value) : {});
+}
+
 const savedReceipt = "Changes saved";
 
 function fieldErrorKey(key) {
@@ -182,7 +189,7 @@ export function refreshConfigurationErrors(panel) {
       descriptions.add(node.id);
       if (node.matches(".field-error") && node.textContent) {
         if (control.dataset.type === "number" && !node.hasAttribute("data-eoc-configuration-error")
-            && !numericError(key, panel._draft?.[key])) {
+            && !draftNumberError(panel, key)) {
           node.textContent = "";
           return;
         }
@@ -292,8 +299,12 @@ async function saveConfiguration(panel, button) {
   // Check edited values even after leaving their route. Untouched legacy
   // values stay in the server's repair path until the user edits them.
   const invalid = {};
-  for (const key of panel._eocDirtyConfigKeys || []) {
-    const message = numericError(key, panel._draft[key]);
+  const edited = new Set(panel._eocDirtyConfigKeys || []);
+  if (["api_mode", "chat_model", "azure_model", "web_search", "reasoning_effort",
+    "max_function_calls_per_conversation", "continue_conversation"].some(key => edited.has(key))
+    && panel._draft.max_tokens != null) edited.add("max_tokens");
+  for (const key of edited) {
+    const message = draftNumberError(panel, key);
     if (message) invalid[key] = message;
   }
   for (const control of panel.shadowRoot?.querySelectorAll?.('input[data-type=number]') || []) {

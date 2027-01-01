@@ -89,7 +89,7 @@ assert.match(management, /"conversations": async_conversations_command/);
 for (const query of ["archive_list_page", "archive_search_page", "archive_get_page", "archive_get_before_page"]) {
   assert.ok(management.includes(`return await ${query}(`), `${query} remains the History read owner`);
 }
-assert.match(management, /result = usage_summary\(usage\)/);
+assert.match(management, /return usage_summary\(usage\)/);
 assert.match(loading, /usage = usage_summary\(manager\)/);
 assert.match(management, /require_management_permission\(is_admin, message\)/);
 assert.match(permissions, /section == "usage" and action != "summary"/);

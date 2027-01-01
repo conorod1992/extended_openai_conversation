@@ -113,7 +113,13 @@ export function modelFieldPresentation(panel, key, value) {
   }
   if (key === "max_tokens") {
     const max = Number(metadata.limits?.max_output_tokens);
-    return Number.isInteger(max) && max > 0 ? {max, note:`Selected model maximum output: ${max.toLocaleString()} tokens.`} : {};
+    const effort = config.reasoning_effort ?? metadata.recommended_profile?.reasoning_effort ?? "null";
+    const route = config.api_mode === "auto"
+      ? metadata.auto_paths?.[`${effort}:${Number(toolsRequired(config))}:${Number(Boolean(config.web_search))}`]
+      : config.api_mode;
+    const min = route === "responses" ? 16 : 1;
+    return Number.isSafeInteger(max) && max > 0
+      ? {min, max, note:`Selected model maximum output: ${max.toLocaleString()} tokens.`} : {min};
   }
   if (key === "reasoning_effort") {
     const reasoning = metadata.reasoning || {};
@@ -189,6 +195,13 @@ function updateCapabilityNote(control, field, text) {
 // for blur. As in field/select, malformed values must remain repairable.
 export function refreshMountedParameters(panel) {
   const metadata = modelCapabilitiesForDraft(panel);
+  const tokens = panel.shadowRoot.querySelector('[data-config="max_tokens"]');
+  if (tokens) {
+    const {min, max} = modelFieldPresentation(panel, "max_tokens");
+    tokens.dataset.min = String(min);
+    if (max == null) delete tokens.dataset.max;
+    else tokens.dataset.max = String(max);
+  }
   for (const key of ["temperature", "top_p", "reasoning_effort"]) {
     const control = panel.shadowRoot.querySelector(`[data-config="${key}"]`);
     const supported = metadata[`supports_${key}`];

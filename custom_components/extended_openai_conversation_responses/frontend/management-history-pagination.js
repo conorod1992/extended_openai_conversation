@@ -100,14 +100,17 @@ function decorateConversationPager(panel) {
   const draft = panel._eocHistoryDraft || "";
   if (input.value !== draft) input.value = draft;
 
-  const sessions = conversationResult(panel).sessions || {};
   const target = conversationResult(panel);
+  const sessions = target.sessions;
   const successful = panel._eocHistoryResult && panel._eocHistoryResult.sessions === target.sessions ? panel._eocHistoryResult : {mode:"list", query:""};
   const pending = panel._eocHistoryPagePending && panel._eocHistoryPendingSessions === target.sessions;
   const error = panel._eocHistoryPageError && panel._eocHistoryPageError.sessions === target.sessions ? panel._eocHistoryPageError : null;
   const existing = card.querySelector(".eoc-history-pager");
   const focusedAction = existing?.contains(panel.shadowRoot.activeElement) ? panel.shadowRoot.activeElement.textContent : null;
   existing?.remove();
+  // Only a completed collection can supply a count. The section itself
+  // owns initial loading, failure and retry messages.
+  if (!sessions || target.loading?.sessions || target.load_errors?.some(issue => issue.key === "sessions")) return;
   const pager = document.createElement("div");
   pager.className = "section-actions eoc-history-pager";
 
@@ -116,7 +119,9 @@ function decorateConversationPager(panel) {
   status.tabIndex = -1;
   status.style.marginRight = "auto";
   status.setAttribute("role", "status");
-  status.textContent = `${pending ? "Loading; showing previous results. " : error ? "Unable to load results; showing previous results. " : ""}${pageLabel(
+  status.textContent = (pending || error) && !sessions.sessions?.length
+    ? pending ? "Loading results…" : "Unable to load results."
+    : `${pending ? "Loading; showing previous results. " : error ? "Unable to load results; showing previous results. " : ""}${pageLabel(
     sessions,
     successful.mode === "search" ? "matching turns" : "conversations",
   )}${successful.mode === "search" ? ` for “${successful.query}”` : ""}${sessions.browse_limit_reached ? ". Browse limit reached. Narrow your search to see more results." : ""}`;
@@ -400,12 +405,13 @@ export function renderConversations(panel) {
       : result.loading?.sessions ? "Loading retained conversations…"
         : completedMode === "search" ? "No conversations match this search." : "No retained conversations in this scope.";
   const errors = historyErrors(panel, result, ["scopes", "sessions"]);
-  const canSearch = !result.loading?.sessions && Boolean(result.sessions);
+  const canSearch = !result.loading?.sessions && Boolean(result.sessions)
+    && !result.load_errors?.some(issue => issue.key === "sessions");
   const content = `<div data-eoc-active-conversations>${activeConversationMarkup(panel, result)}</div>
     <section class="content-card"><div class="section-heading"><div><h2>Retained conversations</h2><p>Search and review conversations for the selected scope.</p></div></div>${errors}<div class="search-row"><input id="archive-query" type="search" placeholder="Search retained conversations" aria-label="Search retained conversations"><button type="button" id="archive-search" ${canSearch ? "" : "disabled"}>Search</button></div><div class="list">${(result.sessions?.sessions || []).map((item) => {
       const id = panel._e(encodeCollectionId(item.session_id));
       const cursor = `data-start-turn="${integer(item.turn_index)}" data-text-offset="${integer(item.text_offset)}" data-id="${id}"`;
       return `<article class="list-card"><div class="card-main clickable open-session" tabindex="0" role="button" ${cursor}><h3>${panel._e(item.title || "Untitled conversation")}</h3><p class="meta">${panel._e(panel._formatDate(item.last_message_at))} · ${panel._e(String(item.turn_count))} turns · ${panel._e(item.scope_source)}</p>${item.excerpt ? `<p class="search-excerpt">${panel._e(item.excerpt)}</p>` : ""}</div><div class="actions"><button type="button" class="secondary view-session" ${cursor}>View</button><button type="button" class="danger delete-session" data-id="${id}">Delete</button></div></article>`;
-    }).join("") || (errors && !result.sessions ? "" : panel._empty(emptyMessage))}</div></section>`;
+    }).join("") || (errors && !canSearch ? "" : panel._empty(emptyMessage))}</div></section>`;
   return content;
 }

@@ -2262,7 +2262,7 @@ async def test_owned_command_routes_directly_to_loading_and_save(
         hass, "user", True, management_message("configuration", "save")
     ) == {"path": "save"}
     agents.assert_awaited_once_with(hass, "user", False)
-    overview.assert_awaited_once_with(hass, *management_agent, is_admin=False)
+    overview.assert_awaited_once_with(hass, *management_agent, is_admin=False, user_id="user")
     save.assert_awaited_once()
     assert save.await_args.args[0].subentry is management_agent[1]
 
@@ -2576,7 +2576,7 @@ async def test_overview_summary_isolates_projection_exceptions(hass, monkeypatch
         return project(detail, is_admin=is_admin)
 
     monkeypatch.setattr(loading, "overview_projection", fail_projection)
-    result = await loading.async_overview_summary(fake_hass, entry, subentry, is_admin=False)
+    result = await loading.async_overview_summary(fake_hass, entry, subentry, is_admin=True)
     assert [issue["key"] for issue in result["load_errors"]] == ["memories" if kind == "memory" else kind]
     assert result["agent"]["memory_count"] == (None if kind == "memory" else 7)
     assert result["agent"]["knowledge_total_source_count"] == (None if kind == "knowledge" else 4)

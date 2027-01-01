@@ -172,7 +172,7 @@ def overview_agent_projection(
             "model",
             "memory_mode",
             "temporary_memory",
-            "memory_count",
+            "personal_memory_count",
             "knowledge_enabled",
             "knowledge_source_count",
             "knowledge_total_source_count",
@@ -181,7 +181,6 @@ def overview_agent_projection(
             "function_group_count",
             "archive_enabled",
             "read_only",
-            "tokens_today",
         ),
     )
     if isinstance(guest := agent.get("guest_mode"), Mapping):
@@ -271,6 +270,11 @@ def conversation_settings_projection(
     return result
 
 
+def restricted_usage_summary() -> dict[str, Any]:
+    """Keep summary endpoints compatible without exposing household activity."""
+    return {"restricted": True, "latest": None}
+
+
 def overview_projection(overview: dict[str, Any], *, is_admin: bool) -> dict[str, Any]:
     """Share the non-admin wire contract for primary, detail and combined reads."""
     if is_admin:
@@ -285,21 +289,8 @@ def overview_projection(overview: dict[str, Any], *, is_admin: bool) -> dict[str
             overview["conversations"], is_admin=False
         )
     if "usage" in overview:
-        usage = overview["usage"]
-        result["usage"] = {
-            **{
-                key: usage[key]
-                for key in (
-                    "lifetime",
-                    "today",
-                    "month",
-                    "storage_warning",
-                    "totals_available",
-                )
-                if key in usage
-            },
-            **({"latest": None} if "latest" in usage else {}),
-        }
+        # Usage is recorded per assistant. No period is caller-scoped.
+        result["usage"] = restricted_usage_summary()
     if "loading" in overview:
         result["loading"] = _public_scalars(
             overview["loading"],

@@ -30,11 +30,17 @@ export function configKeyForControl(control) {
 
 // A native number input can discard a comma *before* input fires. Keep the
 // complete text and ask mobile keyboards for the right set of characters.
-export function numericInput(key, max) {
+function integerBounds(key, {min, max} = {}) {
+  if (isTimeoutKey(key)) return [1, 1440];
+  if (key === "provider_timeout" || key === "satellite_provider_timeout") return [5, 3600];
+  if (key === "max_tokens") return [min ?? 1, max];
+  if (key === "memory_auto_retrieve_limit") return [0, 10];
+  return [key === "context_threshold" ? 1 : 0, max];
+}
+
+export function numericInput(key, max, min) {
   if (isOptionalSamplingKey(key)) return 'inputmode="decimal" dir="ltr"';
-  const reply = key === "provider_timeout" || key === "satellite_provider_timeout";
-  const minimum = reply ? 5 : isTimeoutKey(key) || key === "max_tokens" || key === "context_threshold" ? 1 : 0;
-  const maximum = reply ? 3600 : isTimeoutKey(key) ? 1440 : max;
+  const [minimum, maximum] = integerBounds(key, {min, max});
   return `inputmode="numeric" dir="ltr" aria-keyshortcuts="ArrowUp ArrowDown" data-min="${minimum}"${maximum != null ? ` data-max="${maximum}"` : ""}`;
 }
 
@@ -64,7 +70,7 @@ function numericValue(key, value) {
   return Number.isFinite(number) && significantDigits(decimal) === significantDigits(String(number)) ? number : value;
 }
 
-export function numericError(key, value) {
+export function numericError(key, value, limits = {}) {
   if (isOptionalSamplingKey(key)) {
     const max = key === "temperature" ? 2 : 1;
     if (value !== null && !(typeof value === "number" && value >= 0 && value <= max)) {
@@ -74,9 +80,13 @@ export function numericError(key, value) {
     if (!validTimeout(value)) return "Use 1 to 1440 minutes.";
   } else if (key === "provider_timeout" || key === "satellite_provider_timeout") {
     if (!Number.isInteger(value) || value < 5 || value > 3600) return "Enter a whole number from 5 to 3600 seconds.";
-  } else if (["max_tokens", "max_function_calls_per_conversation", "memory_auto_retrieve_limit", "context_threshold"].includes(key)
-      && !Number.isSafeInteger(numericValue(key, value))) {
-    return "Enter a whole number without commas or spaces.";
+  } else if (["max_tokens", "max_function_calls_per_conversation", "memory_auto_retrieve_limit", "context_threshold"].includes(key)) {
+    const number = numericValue(key, value);
+    if (!Number.isSafeInteger(number)) return "Enter a whole number without commas or spaces.";
+    const [min, max] = integerBounds(key, limits);
+    if (number < min || (max != null && number > max)) {
+      return max == null ? `Enter a whole number of at least ${min}.` : `Enter a whole number from ${min} to ${max}.`;
+    }
   }
   return "";
 }

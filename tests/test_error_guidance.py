@@ -148,6 +148,26 @@ def test_burst_is_scoped_bounded_and_recovers(monkeypatch, caplog, status):
             HomeAssistantError("Use an exact scheduled action ID for cancellation"),
             "cancel",
         ),
+        (HomeAssistantError("OpenAI response incomplete: content_filter"), "blocked"),
+        (
+            HomeAssistantError(
+                "OpenAI response was blocked by the provider content filter"
+            ),
+            "blocked",
+        ),
+        (
+            HomeAssistantError(
+                "Provider content filtering failed; response cannot be trusted"
+            ),
+            "withheld",
+        ),
+        (HomeAssistantError("OpenAI response incomplete: " + PRIVATE), "stopped"),
+        (
+            HomeAssistantError(
+                "Function Tool configuration changed during the provider request; the pending tool call was stopped"
+            ),
+            "settings changed",
+        ),
         (runtime.TimingClarificationRequired(), "when"),
         (SanitizedBackendError(), "Check the result"),
         (SanitizedTemplateError(), "administrator"),
@@ -162,9 +182,11 @@ def test_known_tool_and_stream_errors_preserve_receipt(error, expected, caplog):
         SimpleNamespace(language="en", conversation_id="c"),
         SimpleNamespace(),
         error,
+        clarification_continues=True,
         action_receipt="Home Assistant accepted the command.",
     )
     speech = result.response.speech["plain"]["speech"]
+    assert not result.continue_conversation
     assert speech.startswith("Home Assistant accepted the command.")
     assert expected in speech
     assert PRIVATE not in speech + caplog.text
@@ -237,3 +259,9 @@ def test_deadline_grouping_preserves_the_affected_setting(caplog):
     assert len(caplog.messages) == 2
     assert "Model reply limit" in caplog.messages[0]
     assert "Satellite reply limit" in caplog.messages[1]
+
+
+@pytest.mark.parametrize("kind", ["incomplete", "provider_error"])
+def test_filter_code_is_not_spoken(kind):
+    error = provider.ProviderStreamError(PRIVATE, code="content_filter", error_type=kind)
+    assert provider.provider_assist_message(error) == provider.FILTERED_REPLY

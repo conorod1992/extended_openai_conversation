@@ -100,6 +100,7 @@ export function renderOverview(panel, agent) {
   const loading = kind => !panel._result || result.loading?.[kind];
   const failed = kind => loadErrors.some(issue => issue.key === kind);
   const stale = kind => result.stale?.[kind] ? (loading(kind) ? " · refreshing" : " · last available") : "";
+  const memoryLabel = (panel._data?.is_admin === false ? "personal " : "") + (snapshot.memory_count === 1 ? "memory" : "memories");
   const memoryStatus = checks.memory?.value.toLowerCase() || (loading("memory") ? "loading…" : "status unavailable");
   const knowledgeStatus = checks.knowledge?.value.toLowerCase() || (loading("knowledge") ? "loading…" : "status unavailable");
   const knowledgeCount = snapshot.knowledge_total_source_count ?? snapshot.knowledge_source_count;
@@ -183,10 +184,10 @@ export function renderOverview(panel, agent) {
         ? `${snapshot.effective_function_count.toLocaleString()} configured function${snapshot.effective_function_count === 1 ? "" : "s"}`
         : overviewCount(snapshot.function_count) && !failed("setup_health") ? `${snapshot.function_count.toLocaleString()} individually enabled`
           : loading("setup_health") ? "Loading…" : "Function count unavailable"} · ${overviewCount(snapshot.function_group_count) ? `${snapshot.function_group_count.toLocaleString()} group${snapshot.function_group_count === 1 ? "" : "s"}` : "Group count unavailable"}`,`${checks.home_assistant_exposure?.value || "Assist exposure unavailable"}${repairTools ? ` · ${checks.function_tools.value}` : ""}`,"capabilities","home-assistant","Manage","mdi:tools")}
-      ${card(panel,"Memory & Knowledge",`Long-term memory ${memoryStatus} · Knowledge ${knowledgeStatus}`,`${countText("memory", snapshot.memory_count, snapshot.memory_count === 1 ? "memory" : "memories", "Memory")} · ${countText("knowledge", knowledgeCount, knowledgeCount === 1 ? "Knowledge source" : "Knowledge sources", "Knowledge")}`,"data-memory","memories","Manage","mdi:brain")}
+      ${card(panel,"Memory & Knowledge",`Long-term memory ${memoryStatus} · Knowledge ${knowledgeStatus}`,`${countText("memory", snapshot.memory_count, memoryLabel, "Memory")} · ${countText("knowledge", knowledgeCount, knowledgeCount === 1 ? "Knowledge source" : "Knowledge sources", "Knowledge")}`,"data-memory","memories","Manage","mdi:brain")}
       ${card(panel,"Conversation history",archiveEnabled == null ? "Archive status unavailable" : archiveEnabled ? "Archive enabled" : "Archive disabled",Number.isInteger(retentionDays) ? `Retention: ${retentionDays} days` : "Retention unavailable","data-memory","conversations","View","mdi:message-text-clock-outline",archiveTone)}
       ${card(panel,"Guest Mode",guestStatus,unrestrictedGuest(guest) ? "No Home Assistant exclusions." : "","capabilities","guest-mode","Configure","mdi:account-lock-outline",guestTone)}
-      ${card(panel,"Usage",usageStatus,usageDetail,"usage-maintenance","usage","View","mdi:chart-line",usage.storage_warning || usage.totals_available === false ? "warning" : "neutral",usage.storage_warning || (usage.totals_available === false ? "Stored totals could be incomplete." : ""))}
+      ${panel._data?.is_admin === false || usage.restricted ? "" : card(panel,"Usage",usageStatus,usageDetail,"usage-maintenance","usage","View","mdi:chart-line",usage.storage_warning || usage.totals_available === false ? "warning" : "neutral",usage.storage_warning || (usage.totals_available === false ? "Stored totals could be incomplete." : ""))}
     </section>`, warnings.length, Object.values(result.loading || {}).some(Boolean), unrestrictedGuest(guest))}
     ${broadcastCard}`;
 }

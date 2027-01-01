@@ -52,8 +52,8 @@ async def test_overview_usage_detail_hides_latest_for_non_admin(
         kind="usage",
     )
 
-    assert result["agent"]["tokens_today"] == 42
-    assert result["usage"]["latest"] is None
+    assert result == {"kind": "usage", "usage": {"restricted": True, "latest": None}}
+    loading.async_get_usage.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -537,7 +537,7 @@ async def test_foreground_chat_checks_azure_prompt_and_choice_filters(
     result = await _say(hass, agent)
     if failure:
         assert result.response.error_code is not None
-        assert "content filtering failed" in json.dumps(result.response.as_dict())
+        assert "couldn't check the reply for safety" in result.response.speech["plain"]["speech"]
         assert text not in json.dumps(result.response.as_dict())
     else:
         assert _speech(result) == text
@@ -1303,3 +1303,33 @@ async def test_provider_burst_preserves_turns_and_resets_after_success(
     assert (await _say(hass, agent)).response.error_code
     assert sum(warning in msg for msg in caplog.messages) == 2
     assert len(wire.requests) == 8
+
+
+@pytest.mark.parametrize("api", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_filter_speech_and_usage(hass, monkeypatch, api):
+    agent = await _agent(hass, api)
+    if api == API_MODE_RESPONSES:
+        response = _response_object("resp-filter", [])
+        response.update(
+            status="incomplete",
+            incomplete_details={"reason": "content_filter"},
+            usage={"input_tokens": 11, "output_tokens": 3, "total_tokens": 14},
+        )
+        event = {"type": "response.incomplete", "sequence_number": 0, "response": response}
+        reply = f"event: response.incomplete\ndata: {json.dumps(event)}\n\n".encode()
+    else:
+        frame = json.loads(_chat_sse_text("Withheld").splitlines()[0].removeprefix(b"data: "))
+        frame["choices"][0]["finish_reason"] = "content_filter"
+        usage = {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
+        trailer = {**frame, "choices": [], "usage": usage}
+        reply = f"data: {json.dumps(frame)}\n\ndata: {json.dumps(trailer)}\n\ndata: [DONE]\n\n".encode()
+    wire = _install_wire(monkeypatch, agent, [reply])
+    result = await _say(hass, agent)
+    assert result.response.error_code is not None
+    assert result.response.speech["plain"]["speech"] == (
+        "The AI service blocked the reply for safety reasons. Try rephrasing your request."
+    )
+    assert len(wire.requests) == 1
+    run = (await agent._usage.async_backup_data())["runs"][-1]
+    assert run["total_tokens"] == 14
+    assert not run["successful"]

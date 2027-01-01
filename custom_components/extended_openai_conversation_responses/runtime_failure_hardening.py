@@ -27,6 +27,8 @@ from .exceptions import (
 from .model_lifecycle import record_entity_retirement_failure
 from .operational_errors import log_handled_failure, log_recovery
 from .provider_errors import (
+    FILTER_UNAVAILABLE,
+    FILTERED_REPLY,
     PREVIOUS_CONNECTION_FAILURE,
     IncompleteProviderStream,
     ProviderTransportError,
@@ -46,6 +48,10 @@ _LOGGER = logging.getLogger(__name__)
 _USE_INPUT_CONVERSATION_ID = object()
 
 
+class _Clarification(str):
+    """Fixed question safe to retain as assistant speech for a follow-up."""
+
+
 def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
     """Map known failures to fixed speech and an operator action, never model input."""
     if isinstance(error, TimingClarificationRequired):
@@ -61,6 +67,12 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
             "Check provider availability and proxy streaming support.",
         )
     if isinstance(error, SanitizedBackendError):
+        if error.native_action_refused:
+            return (
+                "I couldn't use one of the requested devices or actions. "
+                "Check availability and access in Home Assistant.",
+                "Check service availability, entity exposure and permissions.",
+            )
         return (
             "I couldn't complete that action. Check the result in Home Assistant.",
             "Check the Function Tool configuration, target availability and permissions.",
@@ -71,6 +83,31 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
             "Check the template and its inputs in the assistant settings.",
         )
     text = str(error)
+    if text in {
+        "OpenAI response incomplete: content_filter",
+        "OpenAI response was blocked by the provider content filter",
+    }:
+        return (
+            FILTERED_REPLY,
+            "The provider content filter blocked the reply. Check the provider's safety policy.",
+        )
+    if text == "Provider content filtering failed; response cannot be trusted":
+        return (
+            FILTER_UNAVAILABLE,
+            "Check the provider's content filtering service.",
+        )
+    if text.startswith("OpenAI response incomplete:"):
+        return (
+            "The AI service stopped before finishing its reply.",
+            "Check the provider's incomplete response status.",
+        )
+    if text.startswith(
+        "Function Tool configuration changed during the provider request"
+    ):
+        return (
+            "The assistant's settings changed, so I stopped the pending action.",
+            "Check the current Function Tool configuration before requesting the action again.",
+        )
     if text.startswith("OpenAI Responses completed without assistant output"):
         return (
             "I didn't receive a usable answer from the AI service.",
@@ -92,24 +129,34 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
         "query must not be blank",
         "query is required",
         "Missing required function input: query",
+        "Function input `query` must contain at least 1 characters",
     }:
         return (
-            "What would you like me to search for?",
+            _Clarification("What would you like me to search for?"),
             "The assistant needs a search term.",
         )
-    if text == "Missing required function input: list":
-        return "Which actions should I perform?", tool_advice
+    if text in {
+        "Missing required function input: list",
+        "Function input `list` must contain at least 1 items",
+    }:
+        return _Clarification("Which actions should I perform?"), tool_advice
     if text == "Function input `limit` must be at most 100":
         return "Please ask for no more than 100 results at a time.", tool_advice
     if text == "Function input `limit` must be integer or null":
         return (
-            "How many results should I return? Please use a whole number.",
+            _Clarification(
+                "How many results should I return? Please use a whole number."
+            ),
             tool_advice,
         )
     if text == "Function input `offset` must be at least 0":
         return "Please choose a starting position of zero or higher.", tool_advice
-    if text.startswith("Use an exact scheduled action ID for cancellation"):
-        return "Which scheduled action would you like to cancel?", tool_advice
+    if text == "Missing required function input: action_id" or text.startswith(
+        "Use an exact scheduled action ID for cancellation"
+    ):
+        return _Clarification(
+            "Which scheduled action would you like to cancel?"
+        ), tool_advice
     if text.startswith(
         (
             "Function input ",
@@ -118,7 +165,9 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
         )
     ):
         if ".service_data.entity_id" in text:
-            return "Which device should I use for that action?", tool_advice
+            return _Clarification(
+                "Which device should I use for that action?"
+            ), tool_advice
         return "I couldn't use those details. Please clarify your request.", tool_advice
     return None
 
@@ -134,6 +183,7 @@ def _conversation_error_result(
     conversation_id: Any = _USE_INPUT_CONVERSATION_ID,
     handled_locally: bool = False,
     action_receipt: str = "",
+    clarification_continues: bool | None = None,
 ) -> ConversationResult:
     """Build the same Assist error result for failures before or during provider prep."""
     if isinstance(err, httpx.RequestError):
@@ -149,6 +199,7 @@ def _conversation_error_result(
     if usage is not None:
         usage.mark_current_run_failed(type(err).__name__)
 
+    clarification = False
     if isinstance(err, OpenAIError):
         entry = getattr(entity, "entry", None)
         request_reauthentication(entity.hass, entry, err)
@@ -165,6 +216,15 @@ def _conversation_error_result(
             message = provider_assist_message(err)
     elif resident := _resident_guidance(err):
         message, advice = resident
+        # Only fixed, locally authored questions about missing inputs qualify.
+        # Never infer continuation from a provider or exception's punctuation.
+        clarification = (
+            clarification_continues is not None
+            and not action_receipt
+            and not current_rule_handoff(entity)
+            and isinstance(message, _Clarification)
+        )
+        message = str(message)
         impact = "The assistant could not complete the request"
         if isinstance(err, IncompleteProviderStream):
             impact = (
@@ -204,8 +264,12 @@ def _conversation_error_result(
         message = f"{local} {message}"
 
     response = intent.IntentResponse(language=user_input.language)
-    response.async_set_error(intent.IntentResponseErrorCode.UNKNOWN, message)
-    if handled_locally:
+    if clarification:
+        response.async_set_speech(message)
+        conversation_id = chat_log.conversation_id
+    else:
+        response.async_set_error(intent.IntentResponseErrorCode.UNKNOWN, message)
+    if handled_locally or clarification:
         chat_log.content.append(
             AssistantContent(agent_id=entity.entity_id, content=message)
         )
@@ -218,6 +282,7 @@ def _conversation_error_result(
     )
     return ConversationResult(
         response=response,
+        continue_conversation=clarification and bool(clarification_continues),
         conversation_id=(
             user_input.conversation_id
             if conversation_id is _USE_INPUT_CONVERSATION_ID
