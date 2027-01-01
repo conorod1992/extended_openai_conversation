@@ -28,6 +28,6 @@ export const overviewTitle = '<h1 tabindex="-1" data-overview-focus="broadcast-t
 
 export function updateBroadcastShortcut(panel, snapshot) {
   const shortcut = panel.shadowRoot.querySelector(".broadcast-shortcut");
-  if (shortcut) shortcut.textContent = snapshot.enabled === true ? "Send a broadcast"
+  if (shortcut) (shortcut.querySelector?.("span") || shortcut).textContent = snapshot.enabled === true ? "Send a broadcast"
     : snapshot.enabled === false && snapshot.can_manage === true ? "Set up Broadcast" : "Broadcast";
 }

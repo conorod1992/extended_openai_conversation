@@ -129,6 +129,11 @@ function updateNavigation(panel, navigation) {
 
 export function bindManagementNavigation(panel) {
   if (panel._eocNavigationCleanup) return;
+  const collapsed = window.matchMedia?.("(max-width: 800px)");
+  const revealComposer = event => {
+    if (!event.matches) panel.shadowRoot.querySelector("#broadcast-card")?.openBroadcast?.();
+  };
+  collapsed?.addEventListener("change", revealComposer);
   const historyNavigation = () => {
     const path = window.location.pathname;
     if (path !== "/extended-openai" && !path.startsWith("/extended-openai/")) return;
@@ -138,11 +143,6 @@ export function bindManagementNavigation(panel) {
   // Match the horizontal strip layout in management.css. Entering this range
   // reveals the current tab once and leaves subsequent manual scrolling alone.
   const stripLayout = window.matchMedia?.("(800px < width <= 1050px)");
-  const collapsed = window.matchMedia?.("(max-width: 800px)");
-  const revealComposer = event => {
-    if (!event.matches) panel.shadowRoot.querySelector("#broadcast-card")?.openBroadcast?.();
-  };
-  collapsed?.addEventListener("change", revealComposer);
   const revealOnEntry = event => {
     if (event.matches) revealActiveSubsection(panel.shadowRoot?.querySelector(".subsection-nav"));
   };
@@ -158,9 +158,9 @@ export function bindManagementNavigation(panel) {
   stripLayout?.addEventListener("change", revealOnEntry);
   panel._eocNavigationCleanup = () => {
     window.removeEventListener("location-changed", haNavigation);
+    collapsed?.removeEventListener("change", revealComposer);
     window.removeEventListener("popstate", historyNavigation);
     window.removeEventListener("hashchange", historyNavigation);
-    collapsed?.removeEventListener("change", revealComposer);
     stripLayout?.removeEventListener("change", revealOnEntry);
     panel._eocNavigationCleanup = null;
   };

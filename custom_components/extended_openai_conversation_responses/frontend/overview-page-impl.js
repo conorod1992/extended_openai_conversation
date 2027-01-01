@@ -223,18 +223,20 @@ export function watchBroadcastShortcut(panel, card, owns, type) {
     bindOverviewBroadcast(panel, null, () => owns() && authenticated());
   };
   card.openBroadcast = open;
+  let sequence = 0;
   const refresh = async (active = () => true) => {
     if (!active() || !current()) return;
+    const request = ++sequence;
     try {
       const status = await panel._hass.callWS({type, action:"status"});
-      if (!current() || !active()) return;
+      if (request !== sequence || !current() || !active()) return;
       if (status?.has_pending !== false || typeof status.enabled !== "boolean") return open();
       card.restoreBroadcastShortcut = () => {
         if (current()) updateBroadcastShortcut(panel, status);
       };
       card.restoreBroadcastShortcut();
     } catch {
-      if (active()) open();
+      if (request === sequence && active()) open();
     }
   };
   watchLiveStatus(panel, "broadcast", {view:"overview", delay:20000, refresh});
