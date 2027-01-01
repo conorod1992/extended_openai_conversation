@@ -75,11 +75,17 @@ export function modelFieldPresentation(panel, key, value) {
   const data = catalog?.requested_model === capabilityModelForPanel(panel, config)
     && (!catalog.requested_provider || catalog.requested_provider === modelProviderForPanel(panel)) ? catalog : null;
   const metadata = modelCapabilitiesForDraft(panel);
-  if (key === "response_verbosity" || key === "service_tier") {
+  if (key === "response_verbosity" || key === "service_tier" || key === "max_tokens") {
     const effort = config.reasoning_effort ?? metadata.recommended_profile?.reasoning_effort ?? "null";
     const route = config.api_mode === "auto"
       ? metadata.auto_paths?.[`${effort}:${Number(toolsRequired(config))}:${Number(Boolean(config.web_search))}`]
       : config.api_mode;
+    if (key === "max_tokens") {
+      const max = Number(metadata.limits?.max_output_tokens);
+      const min = route === "responses" ? 16 : 1;
+      return Number.isSafeInteger(max) && max > 0
+        ? {min, max, note:`Selected model maximum output: ${max.toLocaleString()} tokens.`} : {min};
+    }
     if (key === "service_tier") {
       const native = panel?._result?.direct_openai ?? panel?._configData?.direct_openai;
       const available = native && metadata.openai_service_tiers
@@ -110,16 +116,6 @@ export function modelFieldPresentation(panel, key, value) {
         ? "Custom or unknown model. Extended OpenAI will use conservative capabilities until explicit metadata is available."
         : "";
     return {models:data.catalog_models || [], note, noteClass:"model-lifecycle-note"};
-  }
-  if (key === "max_tokens") {
-    const max = Number(metadata.limits?.max_output_tokens);
-    const effort = config.reasoning_effort ?? metadata.recommended_profile?.reasoning_effort ?? "null";
-    const route = config.api_mode === "auto"
-      ? metadata.auto_paths?.[`${effort}:${Number(toolsRequired(config))}:${Number(Boolean(config.web_search))}`]
-      : config.api_mode;
-    const min = route === "responses" ? 16 : 1;
-    return Number.isSafeInteger(max) && max > 0
-      ? {min, max, note:`Selected model maximum output: ${max.toLocaleString()} tokens.`} : {min};
   }
   if (key === "reasoning_effort") {
     const reasoning = metadata.reasoning || {};

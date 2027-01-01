@@ -3184,6 +3184,8 @@
     "tests_real_ha/test_provider_transport_diagnostics_privacy.py::test_http_200_invalid_provider_body_fails_then_next_turn_recovers[responses-unrelated-json]",
     "tests_real_ha/test_provider_transport_diagnostics_privacy.py::test_http_200_invalid_provider_body_fails_then_next_turn_recovers[responses-wrong-content-type-sse-lookalike]",
     "tests_real_ha/test_provider_transport_diagnostics_privacy.py::test_provider_service_error_is_safe_in_core_logs_and_external_tracebacks",
+    "tests_real_ha/test_provider_wire_e2e.py::test_filter_speech_and_usage[chat_completions]",
+    "tests_real_ha/test_provider_wire_e2e.py::test_filter_speech_and_usage[responses]",
     "tests_real_ha/test_provider_wire_e2e.py::test_gpt_62_assist_tools_use_responses[auto-gpt-6.2-sol]",
     "tests_real_ha/test_provider_wire_e2e.py::test_gpt_62_assist_tools_use_responses[auto-gpt-6.2-astra]",
     "tests_real_ha/test_provider_wire_e2e.py::test_gpt_62_assist_tools_use_responses[chat_completions-gpt-6.2-sol]",

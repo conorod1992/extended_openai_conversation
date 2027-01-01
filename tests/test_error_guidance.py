@@ -263,5 +263,38 @@ def test_deadline_grouping_preserves_the_affected_setting(caplog):
 
 @pytest.mark.parametrize("kind", ["incomplete", "provider_error"])
 def test_filter_code_is_not_spoken(kind):
-    error = provider.ProviderStreamError(PRIVATE, code="content_filter", error_type=kind)
+    error = provider.ProviderStreamError(
+        PRIVATE, code="content_filter", error_type=kind
+    )
     assert provider.provider_assist_message(error) == provider.FILTERED_REPLY
+
+
+@pytest.mark.parametrize("continue_mode", [True, False, None])
+def test_clarification_history_respects_action_safety_and_listening(continue_mode):
+    entity = SimpleNamespace(
+        entity_id="conversation.test", _fire_conversation_finished=Mock()
+    )
+    chat_log = SimpleNamespace(conversation_id="generated", content=[])
+    result = runtime._conversation_error_result(
+        entity,
+        SimpleNamespace(language="en", conversation_id=None),
+        chat_log,
+        HomeAssistantError("Missing required function input: list"),
+        clarification_continues=continue_mode,
+    )
+    assert result.continue_conversation is (continue_mode is True)
+    if continue_mode is None:
+        assert result.conversation_id is None
+        assert not chat_log.content
+    else:
+        assert result.conversation_id == "generated"
+        assert [item.content for item in chat_log.content] == [
+            "Which actions should I perform?"
+        ]
+
+
+def test_native_refusal_guidance_distinguishes_uncertain_actions():
+    refusal = SanitizedBackendError()
+    refusal.native_action_refused = True
+    assert "availability and access" in runtime._resident_guidance(refusal)[0]
+    assert "Check the result" in runtime._resident_guidance(SanitizedBackendError())[0]

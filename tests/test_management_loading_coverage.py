@@ -310,3 +310,16 @@ def test_precomputed_overview_does_not_reopen_knowledge_or_guest_mode(
     assert cached == live
     loading.get_loaded_knowledge.assert_not_called()
     loading.get_loaded_guest_mode.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_memory_detail_without_viewer_never_defaults_to_global_count(
+    hass, monkeypatch
+):
+    entry, subentry = _entry_and_subentry()
+    memory = SimpleNamespace(memory_count=7, needs_storage_repair=False)
+    monkeypatch.setattr(loading, "async_get_memory", AsyncMock(return_value=memory))
+    detail = await loading.async_overview_detail(
+        hass, entry, subentry, is_admin=False, kind="memory"
+    )
+    assert detail["agent"] == {"personal_memory_count": None}
