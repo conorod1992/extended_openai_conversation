@@ -125,62 +125,41 @@ function functionToolsCheck(facts) {
 }
 
 function instructionsCheck(facts) {
-  if (facts.prompt_state === "empty") {
-    return {
-      id: "instructions",
-      state: "warning",
-      title: "Assistant instructions",
-      value: "Empty",
-      detail: "No system instructions are configured for this assistant.",
-      action: action("assistant", "prompt-context", "prompt-editor"),
-    };
-  }
-  if (facts.prompt_state === "custom") {
-    return {
-      id: "instructions",
-      state: "ready",
-      title: "Assistant instructions",
-      value: "Customised",
-      detail: "This assistant uses customised system instructions.",
-      action: action("assistant", "prompt-context", "prompt-editor"),
-    };
-  }
+  const empty = facts.prompt_state === "empty";
+  const custom = facts.prompt_state === "custom";
   return {
     id: "instructions",
-    state: "ready",
+    state: empty ? "warning" : "ready",
     title: "Assistant instructions",
-    value: "Starter instructions",
-    detail: "The built-in starter prompt is in use. Custom instructions are optional.",
+    value: empty ? "Empty" : custom ? "Customised" : "Starter instructions",
+    detail: empty ? "No system instructions are configured for this assistant."
+      : custom ? "This assistant uses customised system instructions."
+        : "The built-in starter prompt is in use. Custom instructions are optional.",
     action: action("assistant", "prompt-context", "prompt-editor"),
   };
 }
 
 function exposureCheck(facts) {
-  if (facts.exposed_entity_count_loading === true) return {
-    id: "home_assistant_exposure", state: "pending", title: "Assist exposure",
-    value: "Loading…", detail: "Counting entities exposed to Assist.",
+  const check = {
+    id: "home_assistant_exposure",
+    title: "Assist exposure",
     action: action("capabilities", "home-assistant"),
   };
+  if (facts.exposed_entity_count_loading === true) return {
+    ...check, state: "pending", value: "Loading…", detail: "Counting entities exposed to Assist.",
+  };
   const count = facts.exposed_entity_count;
-  if (!Number.isFinite(count)) {
-    return {
-      id: "home_assistant_exposure",
-      state: "unknown",
-      title: "Assist exposure",
-      value: "Unable to determine",
-      detail: "Overview could not count the entities currently exposed to Assist.",
-      action: action("capabilities", "home-assistant"),
-    };
-  }
+  if (!Number.isFinite(count)) return {
+    ...check, state: "unknown", value: "Unable to determine",
+    detail: "Overview could not count the entities exposed to Assist.",
+  };
   return {
-    id: "home_assistant_exposure",
+    ...check,
     state: count > 0 ? "ready" : "warning",
-    title: "Assist exposure",
-    value: `${Number(count).toLocaleString()} ${count === 1 ? "entity" : "entities"} exposed to Assist`,
+    value: `${count.toLocaleString()} ${count === 1 ? "entity" : "entities"} exposed to Assist`,
     detail: count > 0
-      ? "This count is for Assist across Home Assistant. Each assistant’s device list, tools and permissions determine what it can use."
-      : "No entities are currently exposed to Assist. The assistant can still answer non-device questions, but Home Assistant device access will be limited.",
-    action: action("capabilities", "home-assistant"),
+      ? "This is the global Assist count. Each assistant’s access depends on its settings and permissions."
+      : "Chat still works without exposing devices to Assist.",
   };
 }
 

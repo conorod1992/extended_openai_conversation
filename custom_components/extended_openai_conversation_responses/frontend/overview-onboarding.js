@@ -128,7 +128,7 @@ function accessSummary(facts, reviewed) {
   if (deviceList === false && tools === 0) return {
     state: reviewed ? "ready" : "pending",
     value: "Device list and Function Tools are off",
-    detail: "This is fine for chat. Exposing entities to Assist alone does not give this assistant device access.",
+    detail: "For chat only, leave both off. Assist exposure alone does not grant access.",
   };
   if (!Number.isFinite(count) || (deviceList !== true && !(tools > 0))) return {
     state: "unknown",
@@ -138,14 +138,14 @@ function accessSummary(facts, reviewed) {
   if (count === 0) return {
     state: "warning",
     value: "No entities are exposed to Assist",
-    detail: "Review Assist exposure. Leaving this at zero is valid for non-device conversations.",
+    detail: "Review Assist exposure or leave it off for chat only.",
   };
   return {
     state: "ready",
     value: `${count.toLocaleString()} ${count === 1 ? "entity" : "entities"} exposed to Assist`,
     detail: deviceList === true
-      ? "Exposed entity context is enabled. Device control depends on the configured tools and permissions."
-      : "Function Tools are configured. Which devices they can use depends on the tools and permissions.",
+      ? "The device list is on. Control requires tools and permissions."
+      : "Device access depends on the configured Function Tools and permissions.",
   };
 }
 
