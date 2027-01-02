@@ -197,11 +197,12 @@ def bounded_phrase(phrase: str, text: str) -> bool:
     return phrase_offset(phrase, text) >= 0
 
 
-def phrase_offset(phrase: str, text: str, *, allow_partial_end: bool = False) -> int:
+def phrase_offset(phrase: str, text: str, *, browse_prefix: bool = False) -> int:
     """Locate a normalized phrase at valid boundaries.
 
     Inspect every occurrence: an embedded occurrence must not hide a later
-    genuine phrase. Hyphens/apostrophes remain parts of technical/compound words.
+    genuine phrase. Only interactive memory browsing accepts a typed prefix after a hyphen
+    or underscore. Retrieval and archive search keep strict compound boundaries.
     """
     if not phrase:
         return -1
@@ -227,9 +228,10 @@ def phrase_offset(phrase: str, text: str, *, allow_partial_end: bool = False) ->
             start == 0
             or _CJK_RUN.fullmatch(phrase[0])
             or (embedded_start and text[start - 1] not in {"\u17d2", "\u1039"})
+            or (browse_prefix and text[start - 1] in "-_")
             or not word_edge(text[start - 1])
         ) and (
-            allow_partial_end
+            browse_prefix
             or end == len(text)
             or _CJK_RUN.fullmatch(phrase[-1])
             or (embedded_end and not unicodedata.category(text[end]).startswith("M"))

@@ -115,6 +115,12 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
         )
     cause = error.__cause__
     model_setting = cause.setting if isinstance(cause, ModelCapabilityError) else None
+    if model_setting == "web_search":
+        return (
+            "Ask an administrator to check the assistant's model settings.",
+            "Disable Web Search in Management or use the direct OpenAI Responses API "
+            "with a compatible model and reasoning effort.",
+        )
     if model_setting == "actions":
         return (
             "This model can't use actions with the current settings.",

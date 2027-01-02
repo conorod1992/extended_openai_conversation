@@ -385,12 +385,12 @@ def build_web_search_tool(
         raise BasicProviderSettingError(
             "Web Search requires the Responses API. Select Responses API mode or "
             "use a model for which Auto resolves to Responses."
-        )
+        ) from ModelCapabilityError(setting="web_search")
     if not is_native_openai_connection(entry_data, client=client):
         raise BasicProviderSettingError(
             "Web Search is available only with the direct OpenAI Responses API; "
             "Azure and custom base URLs are not supported."
-        )
+        ) from ModelCapabilityError(setting="web_search")
     model_capabilities = capabilities or get_model_capabilities(
         str(options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL))
     )
@@ -405,7 +405,7 @@ def build_web_search_tool(
         raise HomeAssistantError(
             f"{model} does not support Responses Web Search"
             f"{reasoning_effort_context(effort)}. Disable Web Search or choose a compatible model."
-        )
+        ) from ModelCapabilityError(setting="web_search")
     return {
         "type": "web_search",
         "search_context_size": options.get(

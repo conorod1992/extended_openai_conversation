@@ -491,3 +491,62 @@ def test_unclassified_model_error_does_not_expose_details():
     speech, advice = runtime._resident_guidance(error)
     assert "model settings" in speech
     assert PRIVATE not in speech + advice
+
+
+@pytest.mark.parametrize(
+    ("model", "api", "effort", "tools", "web_problem"),
+    [
+        ("gpt-5.1", "chat_completions", None, False, True),
+        ("o1-mini", "responses", None, False, True),
+        ("gpt-5-mini", "responses", "minimal", False, True),
+        ("gpt-5-mini", "auto", "minimal", True, True),
+        ("o1-mini", "auto", None, True, False),
+    ],
+)
+def test_web_search_log_targets_the_blocking_setting(
+    model, api, effort, tools, web_problem, caplog
+):
+    from custom_components.extended_openai_conversation_responses.request import (
+        build_provider_request_snapshot,
+    )
+
+    with pytest.raises(HomeAssistantError) as caught:
+        build_provider_request_snapshot(
+            dict(
+                chat_model=model, api_mode=api, reasoning_effort=effort, web_search=True
+            ),
+            {"api_provider": "openai"},
+            tools_required=tools,
+        )
+    result = runtime._conversation_error_result(
+        SimpleNamespace(_fire_conversation_finished=Mock()),
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        caught.value,
+        clarification_continues=True,
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert ("Disable Web Search" in caplog.text) == web_problem
+    assert ("tool support" in caplog.text) != web_problem
+    assert "response length" not in caplog.text
+    assert model not in speech + caplog.text
+    assert "API" not in speech
+
+
+@pytest.mark.parametrize(
+    ("api", "entry", "model"),
+    [
+        ("chat_completions", {}, "gpt-5.1"),
+        ("responses", {"base_url": "https://example.invalid"}, "gpt-5.1"),
+        ("responses", {"api_provider": "openai"}, "unlisted-model"),
+    ],
+)
+def test_web_search_guard_advice(api, entry, model):
+    from custom_components.extended_openai_conversation_responses.request import (
+        build_web_search_tool,
+    )
+
+    with pytest.raises(HomeAssistantError) as caught:
+        build_web_search_tool({"web_search": True, "chat_model": model}, api, entry)
+    assert "Disable Web Search" in runtime._resident_guidance(caught.value)[1]
+    assert runtime._resident_guidance(HomeAssistantError("Disable Web Search")) is None

@@ -147,3 +147,25 @@ async def test_partial_phrase_ranking_and_boundaries():
             "a", "gate lamp", limit=1, offset=offset
         )
         assert (row.content, total) == (expected, 3)
+
+
+@pytest.mark.parametrize(
+    ("query", "text"),
+    [
+        ("door sensor", "back-door sensor"),
+        ("lamp battery", "light.porch_lamp battery"),
+        ("lamp bat", "light.porch_lamp battery"),
+    ],
+)
+async def test_management_joined_prefix_is_browse_only(query, text):
+    from custom_components.extended_openai_conversation_responses.retrieval_text import (
+        bounded_phrase,
+    )
+
+    memory = await _memory()
+    await memory.async_add("a", text, "home", "explicit")
+    await memory.async_add("b", text, "home", "explicit")
+    [row], total = await memory.async_browse("a", query)
+    assert total == 1 and row.content == text
+    assert not bounded_phrase(query, text)
+    assert await memory.async_browse("a", query[1:]) == ([], 0)

@@ -2878,7 +2878,7 @@ def _browse_page(
             if len(terms) < 2 or bounded_phrase(folded, text):
                 exact.append(memory)
                 continue
-            if phrase_offset(folded, text, allow_partial_end=True) >= 0:
+            if phrase_offset(folded, text, browse_prefix=True) >= 0:
                 partial.append(memory)
                 continue
         if len(terms) > 1 or (
