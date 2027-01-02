@@ -461,6 +461,8 @@ def test_wrapped_capability_guidance(model, api, extra, reason, caplog):
         build_provider_request_snapshot(
             {"chat_model": model, "api_mode": api, **extra}, {}, tools_required=True
         )
+    # Configuration generator proofs also rely on the original exception class.
+    assert type(caught.value.__cause__) is runtime.ModelCapabilityError
     caplog.set_level(logging.DEBUG)
     result = runtime._conversation_error_result(
         SimpleNamespace(_fire_conversation_finished=Mock()),

@@ -29,12 +29,7 @@ from .exceptions import (
 )
 from .function_call_budget import FunctionCallLimitReached
 from .intercom_permissions import NO_BROADCAST_TARGETS
-from .model_capabilities import (
-    ActionSupportError,
-    ModelCapabilityError,
-    ProcessingTierError,
-    ReasoningEffortError,
-)
+from .model_capabilities import ModelCapabilityError
 from .model_lifecycle import record_entity_retirement_failure
 from .operational_errors import log_handled_failure, log_recovery
 from .provider_errors import (
@@ -119,17 +114,18 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
             f"Check {setting} in Extended OpenAI Management and save a valid value.",
         )
     cause = error.__cause__
-    if isinstance(cause, ActionSupportError):
+    setting = cause.setting if isinstance(cause, ModelCapabilityError) else None
+    if setting == "actions":
         return (
             "This model can't use actions with the current settings.",
             "Check the model's tool support and the selected API format.",
         )
-    if isinstance(cause, ReasoningEffortError):
+    if setting == "reasoning_effort":
         return (
             "Ask an administrator to check the assistant's model settings.",
             "Choose a reasoning effort supported by the selected model and API in Management.",
         )
-    if isinstance(cause, ProcessingTierError):
+    if setting == "service_tier":
         return (
             "Ask an administrator to check the assistant's model settings.",
             "Choose a processing tier supported by the selected model and API in Management.",

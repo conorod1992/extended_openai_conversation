@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from .model_api_modes import (
     API_MODE_AUTO,
@@ -23,17 +23,13 @@ from .model_catalog import (
 class ModelCapabilityError(ValueError):
     """A configuration is incompatible with the selected model capabilities."""
 
-
-class ReasoningEffortError(ModelCapabilityError):
-    """The selected reasoning effort is unavailable."""
-
-
-class ActionSupportError(ModelCapabilityError):
-    """No compatible action support for the requested configuration."""
-
-
-class ProcessingTierError(ModelCapabilityError):
-    """The selected processing tier is unavailable."""
+    def __init__(
+        self,
+        *args: object,
+        setting: Literal["reasoning_effort", "actions", "service_tier"] | None = None,
+    ) -> None:
+        super().__init__(*args)
+        self.setting = setting
 
 
 class OutputTokenLimitError(ModelCapabilityError):
@@ -158,8 +154,9 @@ def validate_reasoning_effort(
     reasoning = _request_capabilities(model)["reasoning"]
     if not reasoning["supported"]:
         if effort is not None:
-            raise ReasoningEffortError(
-                f"{model} does not support reasoning_effort; omit the setting."
+            raise ModelCapabilityError(
+                f"{model} does not support reasoning_effort; omit the setting.",
+                setting="reasoning_effort",
             )
         return None
     if effort is None:
@@ -169,8 +166,9 @@ def validate_reasoning_effort(
     )
     if effort not in choices:
         allowed = ", ".join(choices)
-        raise ReasoningEffortError(
-            f"Invalid reasoning_effort {effort!r} for {model}{' through ' + api if api else ''}; allowed: {allowed}."
+        raise ModelCapabilityError(
+            f"Invalid reasoning_effort {effort!r} for {model}{' through ' + api if api else ''}; allowed: {allowed}.",
+            setting="reasoning_effort",
         )
     return effort
 
@@ -227,9 +225,10 @@ def validate_api_path(
     validate_reasoning_effort(model, effort, api)
     if tools_required and not capability_allowed(model, "function", api, effort=effort):
         route = "Responses" if api == API_MODE_RESPONSES else "Chat Completions"
-        raise ActionSupportError(
+        raise ModelCapabilityError(
             f"{model} does not support function/tool calling through the {route} API"
-            f"{reasoning_effort_context(effort)}. Choose a compatible model or API."
+            f"{reasoning_effort_context(effort)}. Choose a compatible model or API.",
+            setting="actions",
         )
     if web_search and not capability_allowed(model, "web_search", api, effort=effort):
         if api == API_MODE_CHAT_COMPLETIONS:
@@ -269,8 +268,9 @@ def select_api_path(
         for api in (API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS):
             if compatible(api):
                 return api
-        raise ActionSupportError(
-            f"{model} has no supported API path for function/tool calling."
+        raise ModelCapabilityError(
+            f"{model} has no supported API path for function/tool calling.",
+            setting="actions",
         )
 
     # Unknown/custom models remain conservative and use Responses. Known models
