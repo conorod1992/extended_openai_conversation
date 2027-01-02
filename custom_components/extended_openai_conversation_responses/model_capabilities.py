@@ -24,6 +24,18 @@ class ModelCapabilityError(ValueError):
     """A configuration is incompatible with the selected model capabilities."""
 
 
+class ReasoningEffortError(ModelCapabilityError):
+    """The selected reasoning effort is unavailable."""
+
+
+class ActionSupportError(ModelCapabilityError):
+    """No compatible action support for the requested configuration."""
+
+
+class ProcessingTierError(ModelCapabilityError):
+    """The selected processing tier is unavailable."""
+
+
 class OutputTokenLimitError(ModelCapabilityError):
     """The configured maximum response length is invalid for the model."""
 
@@ -146,7 +158,7 @@ def validate_reasoning_effort(
     reasoning = _request_capabilities(model)["reasoning"]
     if not reasoning["supported"]:
         if effort is not None:
-            raise ModelCapabilityError(
+            raise ReasoningEffortError(
                 f"{model} does not support reasoning_effort; omit the setting."
             )
         return None
@@ -157,7 +169,7 @@ def validate_reasoning_effort(
     )
     if effort not in choices:
         allowed = ", ".join(choices)
-        raise ModelCapabilityError(
+        raise ReasoningEffortError(
             f"Invalid reasoning_effort {effort!r} for {model}{' through ' + api if api else ''}; allowed: {allowed}."
         )
     return effort
@@ -215,7 +227,7 @@ def validate_api_path(
     validate_reasoning_effort(model, effort, api)
     if tools_required and not capability_allowed(model, "function", api, effort=effort):
         route = "Responses" if api == API_MODE_RESPONSES else "Chat Completions"
-        raise ModelCapabilityError(
+        raise ActionSupportError(
             f"{model} does not support function/tool calling through the {route} API"
             f"{reasoning_effort_context(effort)}. Choose a compatible model or API."
         )
@@ -257,7 +269,7 @@ def select_api_path(
         for api in (API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS):
             if compatible(api):
                 return api
-        raise ModelCapabilityError(
+        raise ActionSupportError(
             f"{model} has no supported API path for function/tool calling."
         )
 

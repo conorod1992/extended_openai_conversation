@@ -197,7 +197,7 @@ def bounded_phrase(phrase: str, text: str) -> bool:
     return phrase_offset(phrase, text) >= 0
 
 
-def phrase_offset(phrase: str, text: str) -> int:
+def phrase_offset(phrase: str, text: str, *, allow_partial_end: bool = False) -> int:
     """Locate a normalized phrase at valid boundaries.
 
     Inspect every occurrence: an embedded occurrence must not hide a later
@@ -229,7 +229,8 @@ def phrase_offset(phrase: str, text: str) -> int:
             or (embedded_start and text[start - 1] not in {"\u17d2", "\u1039"})
             or not word_edge(text[start - 1])
         ) and (
-            end == len(text)
+            allow_partial_end
+            or end == len(text)
             or _CJK_RUN.fullmatch(phrase[-1])
             or (embedded_end and not unicodedata.category(text[end]).startswith("M"))
             or not word_edge(text[end])

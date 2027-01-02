@@ -81,20 +81,23 @@ def _snapshot_sync() -> tuple[_Assets, dict[str, str]]:
 
     def read(path: Path) -> _Variant:
         if path.is_symlink() or not path.is_file():
-            raise RuntimeError("Invalid production frontend asset")
+            raise RuntimeError(
+                "Incomplete frontend update. Invalid production frontend asset"
+            )
         body = path.read_bytes()
         validator = sha256(body)
         digest.update(validator.digest())
         return body, validator.hexdigest()
 
-    for path in sorted(directory.iterdir()):
-        if path.suffix in {".js", ".css"}:
-            digest.update((path.name + "\0").encode())
-            assets[path.name] = (
-                read(path),
-                read(path.with_suffix(path.suffix + ".gz")),
-            )
-    if digest.hexdigest() != checksum.read_text("ascii").strip():
+    # The digest covers the ordered names as well as both representations.
+    # Upgrades may leave unrelated chunks behind. Never open or serve them.
+    inventory = checksum.read_text("ascii").splitlines()
+    for name in inventory[1:]:
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)", name):
+            raise RuntimeError("Invalid production frontend inventory")
+        digest.update((name + "\0").encode())
+        assets[name] = (read(directory / name), read(directory / (name + ".gz")))
+    if len(inventory) < 2 or digest.hexdigest() != inventory[0]:
         raise RuntimeError(
             "Incomplete frontend update. Finish installing Extended OpenAI and restart Home Assistant."
         )

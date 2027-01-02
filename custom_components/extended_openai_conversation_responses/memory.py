@@ -63,6 +63,7 @@ from .retrieval_text import (
     has_unspaced_script,
     lexical_tokens,
     ordered_term_phrase,
+    phrase_offset,
     word_tokens,
 )
 from .scope import LEGACY_ANONYMOUS_SCOPE_ID
@@ -2852,11 +2853,12 @@ def _browse_page(
     limit: int,
     offset: int,
 ) -> tuple[list[MemoryRecord], int]:
-    """Keep contiguous hits first, then all-word hits, newest first in each tier."""
+    """Rank complete phrases, typed prefixes, then separated words by recency."""
     folded = unicodedata.normalize("NFC", str(query)).casefold()
     terms = browse_terms(str(query))
     variants = browse_variants(terms)
     exact: list[MemoryRecord] = []
+    partial: list[MemoryRecord] = []
     separated: list[MemoryRecord] = []
     alternatives: list[MemoryRecord] = []
     for memory in owned:
@@ -2872,9 +2874,14 @@ def _browse_page(
                 )
             ),
         ).casefold()
-        if folded in text and (len(terms) < 2 or bounded_phrase(folded, text)):
-            exact.append(memory)
-        elif len(terms) > 1 or (
+        if folded in text:
+            if len(terms) < 2 or bounded_phrase(folded, text):
+                exact.append(memory)
+                continue
+            if phrase_offset(folded, text, allow_partial_end=True) >= 0:
+                partial.append(memory)
+                continue
+        if len(terms) > 1 or (
             variants
             and not exact
             and not separated
@@ -2890,11 +2897,11 @@ def _browse_page(
                 and variants <= {browse_spelling(word) for word in words}
             ):
                 alternatives.append(memory)
-    for group in (exact, separated, alternatives):
+    for group in (exact, partial, separated, alternatives):
         group.sort(
             key=lambda item: stored_timestamp_instant(item.updated_at), reverse=True
         )
-    matches = (exact + separated) or alternatives
+    matches = (exact + partial + separated) or alternatives
     return matches[offset : offset + limit], len(matches)
 
 

@@ -112,3 +112,38 @@ async def test_no_partial_or_unrelated_fallback(text, query):
     await memory.async_add("a", text, "facts", "explicit")
     assert await memory.async_browse("a", query) == ([], 0)
     assert not search([text], query)["results"]
+
+
+@pytest.mark.parametrize(
+    ("query", "text"),
+    [
+        ("front doo", "The front door"),
+        ("living room temp", "living room temperature"),
+        ("garden gate", "Garden gates"),
+        ("the car", "The car's spare key"),
+        ("gate lamp", "tailgate lampstand and gate lamps"),
+    ],
+)
+async def test_partial_phrase_as_you_type(query, text):
+    memory = await _memory()
+    await memory.async_add("a", text, "home", "explicit")
+    assert (await memory.async_browse("a", query))[1] == 1
+
+
+async def test_partial_phrase_ranking_and_boundaries():
+    memory = await _memory()
+    for text in [
+        "gate lamp",
+        "gate lamps",
+        "lamp at gate",
+        "tailgate lampstand",
+        "gatehouse lamps",
+        "gate broken lamps",
+    ]:
+        await memory.async_add("a", text, "home", "explicit")
+    await memory.async_add("b", "gate lamps", "home", "explicit")
+    for offset, expected in enumerate(["gate lamp", "gate lamps", "lamp at gate"]):
+        [row], total = await memory.async_browse(
+            "a", "gate lamp", limit=1, offset=offset
+        )
+        assert (row.content, total) == (expected, 3)

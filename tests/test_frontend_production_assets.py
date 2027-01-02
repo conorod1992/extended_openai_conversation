@@ -248,3 +248,36 @@ async def test_read_failure_and_no_temp_storage(hass, monkeypatch):
     )
     await frontend_assets.async_register_frontend_assets(hass)
     hass.http.register_view.assert_called_once()
+
+
+def test_unlisted_upgrade_files_are_ignored_and_never_served(tmp_path, monkeypatch):
+    import shutil
+
+    expected = frontend_assets._snapshot_sync()
+    root = shutil.copytree(frontend_assets._PRODUCTION_DIR, tmp_path / "dist")
+    monkeypatch.setattr(frontend_assets, "_PRODUCTION_DIR", root)
+    monkeypatch.setattr(frontend_assets, "_MANIFEST_PATH", root / "manifest.json")
+    for name in ["old.js", "old.js.gz", "._management.js", "stale.css"]:
+        (root / "assets" / name).write_bytes(b"never publish")
+        assert frontend_assets._snapshot_sync() == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "invalid\n../outside.js",
+        "invalid\nunsafe\\x.js",
+        "invalid\n._sidecar.js",
+        "invalid\nmanifest.json",
+    ],
+)
+def test_inventory_rejects_empty_or_unsafe_paths(bad, tmp_path, monkeypatch):
+    import shutil
+
+    root = shutil.copytree(frontend_assets._PRODUCTION_DIR, tmp_path / "dist")
+    monkeypatch.setattr(frontend_assets, "_PRODUCTION_DIR", root)
+    monkeypatch.setattr(frontend_assets, "_MANIFEST_PATH", root / "manifest.json")
+    (root / "bundle.sha256").write_text(bad, encoding="ascii")
+    with pytest.raises(RuntimeError, match=r"inventory|Incomplete frontend update"):
+        frontend_assets._snapshot_sync()

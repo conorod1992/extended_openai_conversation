@@ -29,6 +29,12 @@ from .exceptions import (
 )
 from .function_call_budget import FunctionCallLimitReached
 from .intercom_permissions import NO_BROADCAST_TARGETS
+from .model_capabilities import (
+    ActionSupportError,
+    ModelCapabilityError,
+    ProcessingTierError,
+    ReasoningEffortError,
+)
 from .model_lifecycle import record_entity_retirement_failure
 from .operational_errors import log_handled_failure, log_recovery
 from .provider_errors import (
@@ -112,7 +118,25 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
             f"Ask an administrator to check {setting} in Home Assistant.",
             f"Check {setting} in Extended OpenAI Management and save a valid value.",
         )
-    if isinstance(error, BasicProviderSettingError):
+    cause = error.__cause__
+    if isinstance(cause, ActionSupportError):
+        return (
+            "This model can't use actions with the current settings.",
+            "Check the model's tool support and the selected API format.",
+        )
+    if isinstance(cause, ReasoningEffortError):
+        return (
+            "Ask an administrator to check the assistant's model settings.",
+            "Choose a reasoning effort supported by the selected model and API in Management.",
+        )
+    if isinstance(cause, ProcessingTierError):
+        return (
+            "Ask an administrator to check the assistant's model settings.",
+            "Choose a processing tier supported by the selected model and API in Management.",
+        )
+    if isinstance(error, BasicProviderSettingError) or isinstance(
+        cause, ModelCapabilityError
+    ):
         return (
             "Ask an administrator to check the assistant's model settings.",
             "Check the selected model, API format and response length in Management.",

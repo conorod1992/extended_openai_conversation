@@ -75,6 +75,7 @@ from .model_capabilities import (
     APIPathError,
     ModelCapabilityError,
     OutputTokenLimitError,
+    ProcessingTierError,
     capability_allowed,
     get_model_capabilities,
     model_capability_snapshot,
@@ -801,11 +802,11 @@ def build_provider_request_snapshot(
                     service_tier == "ultrafast"
                     and api_mode == API_MODE_CHAT_COMPLETIONS
                 ):
-                    raise ModelCapabilityError(
+                    raise ProcessingTierError(
                         f"{model} requires Responses for the Ultrafast processing tier. "
                         "Select a supported model or choose another tier."
                     )
-                raise ModelCapabilityError(
+                raise ProcessingTierError(
                     f"{model} does not support processing tier {service_tier!r}."
                 )
             if service_tier in tiers and (

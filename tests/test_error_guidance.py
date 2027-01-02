@@ -436,3 +436,56 @@ def test_local_handoff_does_not_ask_for_an_answer(monkeypatch):
     assert speech.startswith("Home Assistant accepted the command in the local rule.")
     assert "before repeating" in speech and "cancel" in speech
     assert "?" not in speech and not result.continue_conversation
+
+
+@pytest.mark.parametrize(
+    ("model", "api", "extra", "reason"),
+    [
+        ("gpt-5.1", "responses", {"reasoning_effort": PRIVATE}, "reasoning effort"),
+        (
+            "gpt-5.1",
+            "chat_completions",
+            {"reasoning_effort": "xhigh"},
+            "reasoning effort",
+        ),
+        ("o1-mini", "auto", {}, "tool support"),
+        ("gpt-5.1", "responses", {"service_tier": PRIVATE}, "processing tier"),
+    ],
+)
+def test_wrapped_capability_guidance(model, api, extra, reason, caplog):
+    from custom_components.extended_openai_conversation_responses.request import (
+        build_provider_request_snapshot,
+    )
+
+    with pytest.raises(HomeAssistantError) as caught:
+        build_provider_request_snapshot(
+            {"chat_model": model, "api_mode": api, **extra}, {}, tools_required=True
+        )
+    caplog.set_level(logging.DEBUG)
+    result = runtime._conversation_error_result(
+        SimpleNamespace(_fire_conversation_finished=Mock()),
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        caught.value,
+        clarification_continues=True,
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert (
+        "can't use actions" if reason == "tool support" else "model settings"
+    ) in speech
+    assert reason in caplog.text
+    assert PRIVATE not in speech + caplog.text
+    assert model not in speech
+    assert not result.continue_conversation
+
+
+def test_unclassified_model_error_does_not_expose_details():
+    from custom_components.extended_openai_conversation_responses.model_capabilities import (
+        ModelCapabilityError,
+    )
+
+    error = HomeAssistantError(PRIVATE)
+    error.__cause__ = ModelCapabilityError(PRIVATE)
+    speech, advice = runtime._resident_guidance(error)
+    assert "model settings" in speech
+    assert PRIVATE not in speech + advice
