@@ -157,7 +157,7 @@ function instructionsCheck(facts) {
 
 function exposureCheck(facts) {
   if (facts.exposed_entity_count_loading === true) return {
-    id: "home_assistant_exposure", state: "pending", title: "Home Assistant access",
+    id: "home_assistant_exposure", state: "pending", title: "Assist exposure",
     value: "Loading…", detail: "Counting entities exposed to Assist.",
     action: action("capabilities", "home-assistant"),
   };
@@ -166,7 +166,7 @@ function exposureCheck(facts) {
     return {
       id: "home_assistant_exposure",
       state: "unknown",
-      title: "Home Assistant access",
+      title: "Assist exposure",
       value: "Unable to determine",
       detail: "Overview could not count the entities currently exposed to Assist.",
       action: action("capabilities", "home-assistant"),
@@ -175,10 +175,10 @@ function exposureCheck(facts) {
   return {
     id: "home_assistant_exposure",
     state: count > 0 ? "ready" : "warning",
-    title: "Home Assistant access",
+    title: "Assist exposure",
     value: `${Number(count).toLocaleString()} ${count === 1 ? "entity" : "entities"} exposed to Assist`,
     detail: count > 0
-      ? "These are the entities currently available through Home Assistant's Assist exposure rules."
+      ? "This count is for Assist across Home Assistant. Each assistant’s device list, tools and permissions determine what it can use."
       : "No entities are currently exposed to Assist. The assistant can still answer non-device questions, but Home Assistant device access will be limited.",
     action: action("capabilities", "home-assistant"),
   };

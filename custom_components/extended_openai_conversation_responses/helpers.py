@@ -71,6 +71,10 @@ _LOGGER = logging.getLogger(__name__)
 AZURE_DOMAINS = ("openai.azure.com", "azure-api.net", "services.ai.azure.com")
 _EXPLICIT_OPENAI_APIM = "openai-apim"
 _MODEL_LIST_TIMEOUT = 10
+GUIDED_SETUP_PROMPT = (
+    "Give a concise plain text answer. Only claim to have performed "
+    "an action after a tool confirms it."
+)
 DEFAULT_OPENAI_SETUP_MODEL = "gpt-6.1-terra"
 _OPENAI_ENDPOINT = urlsplit(DEFAULT_CONF_BASE_URL)
 _OPENAI_HOSTED_TOOL_HOSTS = frozenset(
@@ -437,10 +441,7 @@ def new_agent_options(
                     CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 0,
                     CONF_EXPOSED_ENTITIES_ENABLED: False,
                     CONF_CURRENT_DATETIME_ENABLED: False,
-                    CONF_PROMPT: (
-                        "Give a concise plain text answer. Only claim to have performed "
-                        "an action after a tool confirms it."
-                    ),
+                    CONF_PROMPT: GUIDED_SETUP_PROMPT,
                 }
             )
     return options

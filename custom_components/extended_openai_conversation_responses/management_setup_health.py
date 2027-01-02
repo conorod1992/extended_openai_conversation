@@ -11,11 +11,12 @@ from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from . import request
+from . import helpers, request
 from .const import (
     CONF_API_MODE,
     CONF_API_PROVIDER,
     CONF_CHAT_MODEL,
+    CONF_EXPOSED_ENTITIES_ENABLED,
     CONF_KNOWLEDGE_ENABLED,
     CONF_MEMORY_RETRIEVAL_MODE,
     CONF_PROMPT,
@@ -126,11 +127,13 @@ def build_setup_health_facts(
     """Return only runtime facts the frontend cannot safely derive itself."""
     options = dict(subentry.data)
     prompt = str(options.get(CONF_PROMPT, DEFAULT_PROMPT))
+    # A running pre-update helpers module may predate the named starter.
+    guided_prompt = getattr(helpers, "GUIDED_SETUP_PROMPT", DEFAULT_PROMPT)
     prompt_state = (
         "empty"
         if not prompt.strip()
         else "starter"
-        if prompt.strip() == DEFAULT_PROMPT.strip()
+        if prompt.strip() in (DEFAULT_PROMPT.strip(), guided_prompt.strip())
         else "custom"
     )
 
@@ -173,6 +176,7 @@ def build_setup_health_facts(
             else {"loading": True}
         ),
         "prompt_state": prompt_state,
+        "exposed_entities_enabled": options.get(CONF_EXPOSED_ENTITIES_ENABLED) is True,
         "exposed_entity_count": exposed_entity_count,
         "memory": memory_health_facts(
             options,
