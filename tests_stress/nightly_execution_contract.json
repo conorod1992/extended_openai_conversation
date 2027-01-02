@@ -444,6 +444,8 @@
     "tests_real_ha/test_archive_partition_append.py::test_archive_appends_retain_native_store_and_recover_after_interruption[lost-base]",
     "tests_real_ha/test_archive_partition_append.py::test_archive_appends_retain_native_store_and_recover_after_interruption[partial-tail]",
     "tests_real_ha/test_archive_partition_append.py::test_archive_appends_retain_native_store_and_recover_after_interruption[recovery-rewrite]",
+    "tests/test_conversation_archive.py::test_whole_session_date_preview_includes_both_sides_of_dst_day[2026-03-29-23]",
+    "tests/test_conversation_archive.py::test_whole_session_date_preview_includes_both_sides_of_dst_day[2026-10-25-25]",
     "tests/test_conversation_archive.py::test_model_archive_search_distinguishes_browse_limit_from_exhaustion",
     "tests_real_ha/test_ai_task_provider_wire.py::test_custom_select_schema_matches_home_assistant[empty-chat_completions]",
     "tests_real_ha/test_ai_task_provider_wire.py::test_custom_select_schema_matches_home_assistant[empty-responses]",

@@ -43,9 +43,11 @@ from .provider_errors import (
     request_reauthentication,
 )
 from .public_errors import (
+    _LOOKUP_TIMING,
     RepeatRefusal,
     SanitizedBackendError,
     SanitizedTemplateError,
+    action_failure_reason,
     sanitize_template_error,
 )
 from .request import BasicProviderSettingError
@@ -56,14 +58,24 @@ _USE_INPUT_CONVERSATION_ID = object()
 
 
 class _Clarification(str):
-    """Fixed question safe to retain as assistant speech for a follow-up."""
+    """Pair a question with a statement for turns blocked by replay safeguards."""
+
+    closed: str
+
+    def __new__(cls, question: str, closed: str) -> _Clarification:
+        message = super().__new__(cls, question)
+        message.closed = closed
+        return message
 
 
 def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
     """Map known failures to fixed speech and an operator action, never model input."""
     if isinstance(error, TimingClarificationRequired):
         return (
-            _Clarification("Please confirm which action should run and when."),
+            _Clarification(
+                "Please confirm which action should run and when.",
+                "I couldn't confirm which action to schedule or when it should run.",
+            ),
             "Confirm the action and its timing before scheduling it.",
         )
     if isinstance(error, IncompleteProviderStream):
@@ -109,6 +121,16 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
         return (
             error.problem.value,
             "Review repeat protection before retrying the action.",
+        )
+    if reason := action_failure_reason(error):
+        if error.args[0] == _LOOKUP_TIMING:
+            return (
+                "I can only do that lookup separately and immediately. I can't schedule it.",
+                reason,
+            )
+        return (
+            "I couldn't finish that request. Check the Home Assistant logs for details.",
+            reason,
         )
     text = str(error)
     if text == "Provider repeated a completed tool call id":
@@ -256,20 +278,27 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
         "Function input `query` must contain at least 1 characters",
     }:
         return (
-            _Clarification("What would you like me to search for?"),
+            _Clarification(
+                "What would you like me to search for?",
+                "I didn't have enough information to search for that.",
+            ),
             "The assistant needs a search term.",
         )
     if text in {
         "Missing required function input: list",
         "Function input `list` must contain at least 1 items",
     }:
-        return _Clarification("Which actions should I perform?"), tool_advice
+        return _Clarification(
+            "Which actions should I perform?",
+            "I couldn't determine which other actions to perform.",
+        ), tool_advice
     if text == "Function input `limit` must be at most 100":
         return "Please ask for no more than 100 results at a time.", tool_advice
     if text == "Function input `limit` must be integer or null":
         return (
             _Clarification(
-                "How many results should I return? Please use a whole number."
+                "How many results should I return? Please use a whole number.",
+                "I couldn't use that number of results. It must be a whole number.",
             ),
             tool_advice,
         )
@@ -279,7 +308,8 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
         "Use an exact scheduled action ID for cancellation"
     ):
         return _Clarification(
-            "Which scheduled action would you like to cancel?"
+            "Which scheduled action would you like to cancel?",
+            "I couldn't identify the scheduled action to cancel.",
         ), tool_advice
     if text.startswith(
         (
@@ -290,11 +320,13 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
     ):
         if ".service_data.entity_id" in text:
             return _Clarification(
-                "Which device should I use for that action?"
+                "Which device should I use for that action?",
+                "I couldn't identify the device for that action.",
             ), tool_advice
         return (
             _Clarification(
-                "I couldn't use those details. Please clarify your request."
+                "I couldn't use those details. Please clarify your request.",
+                "I couldn't use those details for the remaining request.",
             ),
             tool_advice,
         )
@@ -353,6 +385,8 @@ def _conversation_error_result(
             and not current_rule_handoff(entity)
             and isinstance(message, _Clarification)
         )
+        if isinstance(message, _Clarification) and not clarification:
+            message = message.closed
         message = str(message)
         impact = "The assistant could not complete the request"
         if isinstance(err, IncompleteProviderStream):
@@ -370,7 +404,11 @@ def _conversation_error_result(
         if isinstance(err, TokenLengthExceededError):
             active_logger.warning("Conversation failed: %s", err)
         else:
-            log_handled_failure(active_logger, "Conversation failed", err)
+            log_handled_failure(
+                active_logger,
+                "Conversation failed. If this continues, enable debug logging for Extended OpenAI and check the failing component",
+                err,
+            )
         if isinstance(err, (EffectReplayBlocked, ReadOnlyDenied)):
             message = str(err)
         else:

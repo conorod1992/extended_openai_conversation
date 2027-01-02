@@ -2837,7 +2837,8 @@ def archive_tools() -> list[dict[str, Any]]:
             "delete_selected",
         ),
         _tool(
-            "Preview or delete sessions by the date of their last retained turn. "
+            "Preview or delete whole sessions by the date of their last retained turn. "
+            "Explain the preview's date_selection rule and how many turns in the period will remain. "
             "First call with confirm=false and show the affected sessions and counts. "
             "If any turns fall outside the requested dates, direct the user to "
             "Extended OpenAI → Data & Memory → Conversation history to review and "
@@ -2875,6 +2876,14 @@ def _tool(
     }
 
 
+_DATE_SELECTION = (
+    "Home Assistant local dates apply to the last saved message. "
+    "Deleting a conversation removes all its messages, including earlier ones. "
+    "Conversations that continued past the selected dates stay intact, "
+    "including messages within those dates."
+)
+
+
 def _sessions_in_delete_range(
     sessions: Iterable[ArchiveSession], scope_id: str, start: datetime, end: datetime
 ) -> list[ArchiveSession]:
@@ -2894,12 +2903,23 @@ def _preview_delete_range(
     start: datetime,
     end: datetime,
 ) -> dict[str, Any]:
-    return _describe_date_range_deletion(
+    preview = _describe_date_range_deletion(
         _sessions_in_delete_range(sessions.values(), scope_id, start, end),
         turns,
         start,
         end,
     )
+    # Count only in-range turns in scoped conversations continuing past
+    # the end. Never project their titles, identifiers or later content.
+    preview["remaining_in_range_turn_count"] = sum(
+        start <= _parse_time(turn.timestamp) < end
+        for session in sessions.values()
+        if session.scope_id == scope_id
+        and session.has_saved_history
+        and _parse_time(session.last_message_at) >= end
+        for turn in turns.get(session.session_id, ())
+    )
+    return preview
 
 
 def _describe_date_range_deletion(
@@ -2933,6 +2953,7 @@ def _describe_date_range_deletion(
         "turn_count": sum(
             len(turns.get(session.session_id, ())) for session in targets
         ),
+        "date_selection": _DATE_SELECTION,
         "earlier_turn_count": earlier_turns,
         "later_turn_count": later_turns,
         "has_more_sessions": len(targets) > MAX_SEARCH_LIMIT,
@@ -2940,7 +2961,8 @@ def _describe_date_range_deletion(
     if earlier_turns or later_turns:
         result["status"] = "user_confirmation_required"
         result["confirmation"] = (
-            "Review and confirm each whole-conversation deletion under "
+            _DATE_SELECTION
+            + " Review and confirm each whole-conversation deletion under "
             "Extended OpenAI → Data & Memory → Conversation history."
         )
     return result

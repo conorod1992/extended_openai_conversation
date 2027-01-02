@@ -255,3 +255,99 @@ async def test_pending_tool_disabled(hass, monkeypatch, api):
     assert result.response.speech["plain"]["speech"] == (
         "The assistant's settings changed, so I stopped the pending action."
     )
+
+
+@pytest.mark.parametrize("api", ["responses", "chat_completions"])
+@pytest.mark.parametrize("tool", ["execute_services", "cancel_scheduled_action"])
+@pytest.mark.parametrize("recovery", [False, True])
+async def test_after_accepted_action_never_prompt_or_repeat(
+    hass, hass_admin_user, monkeypatch, api, tool, recovery
+):
+    from tests_real_ha.test_provider_wire_e2e import (
+        _agent,
+        _install_wire,
+        _prepare_service,
+    )
+
+    from custom_components.extended_openai_conversation_responses.const import (
+        DEFAULT_CONF_FUNCTION_TOOLS,
+    )
+
+    agent = await _agent(
+        hass,
+        api,
+        functions=DEFAULT_CONF_FUNCTION_TOOLS,
+        continue_conversation="always",
+        function_tool_error_recovery=recovery,
+    )
+    effects = await _prepare_service(hass)
+    call = (
+        _chat_sse_tool_call if api == "chat_completions" else _responses_sse_tool_call
+    )
+    # A recovery-enabled provider may correct malformed input once. Never
+    # return an executable command in response to the failed validation.
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            call("first"),
+            call("second", tool, {}),
+            call("third", tool, {}),
+            call("fourth", tool, {}),
+        ],
+    )
+    result = await conversation.async_converse(
+        hass,
+        "Turn off the light",
+        None,
+        Context(user_id=hass_admin_user.id),
+        "en",
+        agent.entity_id,
+    )
+    assert len(effects) == 1
+    assert 2 <= len(wire.requests) <= 4
+    speech = result.response.speech["plain"]["speech"]
+    assert speech.startswith(
+        "Home Assistant accepted the command. Check the result before repeating"
+    )
+    assert not result.continue_conversation
+    assert "?" not in speech
+    assert ("cancel" if tool == "cancel_scheduled_action" else "actions") in speech
+
+
+@pytest.mark.parametrize("api", ["responses", "chat_completions"])
+async def test_lookup_cannot_be_scheduled(hass, monkeypatch, caplog, api):
+    from tests_real_ha.test_evaluation_and_lookups import lookup_fixture
+    from tests_real_ha.test_provider_wire_e2e import _agent, _install_wire
+
+    args, params, calls, context = lookup_fixture(hass)
+    tool = {
+        "spec": {
+            "name": "lookup",
+            "description": "Check recipes",
+            "strict": False,
+            "parameters": params,
+        },
+        "function": {"type": "native", "name": "execute_service_single"},
+        "action_timing": True,
+    }
+    agent = await _agent(
+        hass,
+        api,
+        model="gpt-4.1-mini",
+        functions=[tool],
+        function_tool_error_recovery=True,
+    )
+    args["timing"] = {"mode": "delay", "delay_seconds": 1200}
+    call = (
+        _chat_sse_tool_call if api == "chat_completions" else _responses_sse_tool_call
+    )
+    wire = _install_wire(monkeypatch, agent, [call("lookup-1", "lookup", args)])
+    result = await conversation.async_converse(
+        hass, "Check later", None, context, "en", agent.entity_id
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert not calls and len(wire.requests) == 1
+    assert "separately and immediately" in speech
+    assert "cannot be scheduled or batched" in caplog.text
+    assert args["service_data"]["config_entry_id"] not in speech

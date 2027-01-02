@@ -299,3 +299,35 @@ def lexical_terms_from_tokens(
         if "-" in stem:
             terms.extend(part for part in stem.split("-") if part)
     return terms
+
+
+# Only for interactive Management searches. Keep stored keys, AI retrieval,
+# automatic recall and confirmation identities accent-sensitive.
+_BROWSE_ACCENTS = str.maketrans(
+    {
+        letter: unicodedata.normalize("NFD", letter)[0]
+        for letter in "àáâäãåçċèéêëġğìíîïñòóôöõşùúûüýÿżάέήίόύώ"
+    }
+)
+_BROWSE_ACCENTS[ord("\u0131")] = "i"  # Turkish dotless i
+
+
+def browse_spelling(word: str) -> str:
+    """Compare common typing variants without dropping arbitrary combining marks."""
+    return word.replace("i\u0307", "i").translate(_BROWSE_ACCENTS)
+
+
+def browse_terms(query: str) -> set[str]:
+    """Only expand ordinary text. Keep identifiers, symbols and quotes literal."""
+    query = unicodedata.normalize("NFC", query)
+    if not all(char.isalpha() or char.isspace() or char in ",\u0307" for char in query):
+        return set()
+    return set(lexical_tokens(query))
+
+
+def browse_variants(terms: set[str]) -> set[str]:
+    """Require substantive whole words for a secondary accent search."""
+    variants = {browse_spelling(word) for word in terms}
+    if any(len(word) < 3 or not word.isalpha() for word in variants):
+        return set()
+    return variants

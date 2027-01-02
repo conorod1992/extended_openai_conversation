@@ -25,6 +25,8 @@ In the Conversations list, **Signed-in user**, **Device assignment**,
 **Default voice user** and **Shared household** describe how the conversation
 was assigned. A device assignment does not identify who spoke.
 
+In Management, if a conversation search returns no results, a second search can match whole words with common Latin or Greek accent differences. For example, `fenetre` can find `fenêtre`. The assistant's archive search keeps its original spelling rules.
+
 When model archive search is enabled, ask naturally:
 
 > What was that restaurant you recommended last week?
@@ -61,7 +63,7 @@ If the private marker is saved during a storage failure, the session is private 
 
 Archive privacy controls only this integration's transcript retention. It does not stop the active conversation from being sent to the configured provider, disable separate memory features or opt-in Request debugging, or erase copies already exported or recorded elsewhere. Review those settings separately when you do not want information retained.
 
-Single-session deletion is exact. Semantic deletion begins with bounded search and requires selected session IDs. Date-range deletion selects whole sessions by their last retained turn in Home Assistant's timezone. The preview shows affected sessions and counts turns outside the selected dates. If the preview includes turns outside the requested range, open **Extended OpenAI → Data & Memory → Conversation history**. Review each affected conversation and confirm its deletion there to remove all of its turns. Date-range and whole-scope deletion return exact session and turn counts after confirmation. Deleting transcript text never changes token aggregates.
+Single-session deletion is exact. Semantic deletion begins with bounded search and requires selected session IDs. Date-range deletion selects whole sessions by their last retained turn in Home Assistant's timezone. The preview lists affected sessions, counts turns outside the selected dates and reports how many turns in the period will remain in later conversations. A conversation that continued beyond the selected dates stays intact, including its messages within the selected period. Deleting a conversation whose last message falls inside the period also removes its earlier messages. If the preview includes turns outside the requested range, open **Extended OpenAI → Data & Memory → Conversation history**. Review each affected conversation and confirm its deletion there to remove all of its turns. Date-range and whole-scope deletion return exact session and turn counts after confirmation. Deleting transcript text never changes token aggregates.
 
 ## Voice satellite ownership
 

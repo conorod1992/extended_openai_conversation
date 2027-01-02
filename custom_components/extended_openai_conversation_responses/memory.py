@@ -57,7 +57,11 @@ from .record_timestamps import parse_datetime, stored_timestamp_instant
 from .retrieval_text import (
     _stem,
     bounded_phrase,
+    browse_spelling,
+    browse_terms,
+    browse_variants,
     has_unspaced_script,
+    lexical_tokens,
     ordered_term_phrase,
     word_tokens,
 )
@@ -1481,32 +1485,14 @@ class PersistentMemory:
             self._ensure_initialized()
             limit = max(1, min(limit, MAX_LIST_LIMIT))
             offset = max(0, offset)
-            folded_query = unicodedata.normalize("NFC", str(query)).casefold()
-            memories = [
+            # Keep matching and sorting off HA's loop. Retain the read lock
+            # through publication so a concurrent reassignment cannot leak a row.
+            owned = [
                 memory
                 for memory in self._memories.values()
                 if memory.user_id == user_id
-                and folded_query
-                in unicodedata.normalize(
-                    "NFC",
-                    " ".join(
-                        str(value or "")
-                        for value in (
-                            memory.content,
-                            memory.category,
-                            memory.source,
-                            memory.subject,
-                            memory.key,
-                        )
-                    ),
-                ).casefold()
             ]
-            memories.sort(
-                key=lambda memory: stored_timestamp_instant(memory.updated_at),
-                reverse=True,
-            )
-            total = len(memories)
-            return memories[offset : offset + limit], total
+            return await asyncio.to_thread(_browse_page, owned, query, limit, offset)
 
     async def async_update(
         self,
@@ -2858,6 +2844,58 @@ def _memory_metadata_schema(*, include_scope: bool) -> dict[str, Any]:
     if include_scope:
         schema["scope"] = {"type": "string", "enum": ["personal", "household"]}
     return schema
+
+
+def _browse_page(
+    owned: list[MemoryRecord],
+    query: str,
+    limit: int,
+    offset: int,
+) -> tuple[list[MemoryRecord], int]:
+    """Keep contiguous hits first, then all-word hits, newest first in each tier."""
+    folded = unicodedata.normalize("NFC", str(query)).casefold()
+    terms = browse_terms(str(query))
+    variants = browse_variants(terms)
+    exact: list[MemoryRecord] = []
+    separated: list[MemoryRecord] = []
+    alternatives: list[MemoryRecord] = []
+    for memory in owned:
+        text = unicodedata.normalize(
+            "NFC",
+            " ".join(
+                (
+                    memory.content,
+                    memory.category,
+                    memory.source,
+                    memory.subject or "",
+                    memory.key or "",
+                )
+            ),
+        ).casefold()
+        if folded in text and (len(terms) < 2 or bounded_phrase(folded, text)):
+            exact.append(memory)
+        elif len(terms) > 1 or (
+            variants
+            and not exact
+            and not separated
+            and (not text.isascii() or not folded.isascii())
+        ):
+            words = set(lexical_tokens(text))
+            if terms <= words:
+                separated.append(memory)
+            elif (
+                variants
+                and not exact
+                and not separated
+                and variants <= {browse_spelling(word) for word in words}
+            ):
+                alternatives.append(memory)
+    for group in (exact, separated, alternatives):
+        group.sort(
+            key=lambda item: stored_timestamp_instant(item.updated_at), reverse=True
+        )
+    matches = (exact + separated) or alternatives
+    return matches[offset : offset + limit], len(matches)
 
 
 def _token_list(value: str) -> list[str]:

@@ -9,7 +9,7 @@ page was already open, reload it. Avoid changing settings until the restart
 finishes. On older releases, a fresh visit can fail because Home Assistant
 still requests a file that HACS replaced.
 
-Starting with this update, Extended OpenAI keeps a temporary copy of the
+Starting with this update, Extended OpenAI keeps an in-memory copy of the
 panel files from startup, including sections you open later. A running
 older release cannot use this safeguard until you restart. If a section
 cannot safely load with the versions currently in memory, you may see a

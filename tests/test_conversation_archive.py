@@ -2268,3 +2268,54 @@ async def test_archive_turn_sequence_stays_within_native_storage_range():
             assistant_text="output", successful=True,
         )
     assert await archive.async_backup_data() == before
+
+
+@pytest.mark.parametrize(("day", "hours"), [("2026-03-29", 23), ("2026-10-25", 25)])
+def test_whole_session_date_preview_includes_both_sides_of_dst_day(day, hours):
+    start, end = archive_module._local_date_bounds(day, day, ZoneInfo("Europe/Dublin"))
+    assert end - start == timedelta(hours=hours)
+    before, last = start - timedelta(seconds=1), end - timedelta(seconds=1)
+    sessions = {
+        "ends_today": replace(
+            _session("ends_today"),
+            started_at=before.isoformat(),
+            last_message_at=start.isoformat(),
+        ),
+        "continues": replace(
+            _session("continues"),
+            started_at=last.isoformat(),
+            last_message_at=end.isoformat(),
+        ),
+    }
+    turns = {
+        "ends_today": tuple(
+            _turn("ends_today", timestamp=t.isoformat()) for t in (before, start)
+        ),
+        "continues": tuple(
+            _turn("continues", timestamp=t.isoformat()) for t in (last, end)
+        ),
+    }
+    preview = archive_module._preview_delete_range(
+        sessions, turns, "user:alice", start, end
+    )
+    assert [row["session_id"] for row in preview["sessions"]] == ["ends_today"]
+    assert preview["turn_count"] == 2 and preview["earlier_turn_count"] == 1
+    assert "Home Assistant local dates" in preview["confirmation"]
+    assert "stay intact" in preview["confirmation"]
+    assert "including earlier" in preview["date_selection"]
+    empty = archive_module._preview_delete_range(
+        {"continues": sessions["continues"]}, turns, "user:alice", start, end
+    )
+    assert empty["session_count"] == 0
+    assert "stay intact" in empty["date_selection"]
+    assert (
+        preview["remaining_in_range_turn_count"]
+        == empty["remaining_in_range_turn_count"]
+        == 1
+    )
+    assert (
+        archive_module._preview_delete_range(sessions, turns, "user:bob", start, end)[
+            "remaining_in_range_turn_count"
+        ]
+        == 0
+    )

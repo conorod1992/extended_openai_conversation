@@ -206,3 +206,21 @@ for (const bundled of [false, true]) {
     });
   }
 }
+
+test("Bundled memory search keeps server matches beyond local substring filtering", async ({page}) => {
+  const panel = await openDataCollection(page, "persistent", 4, true);
+  await page.evaluate(() => {
+    const backend = window.dataCollectionBackend;
+    const call = backend.call.bind(backend);
+    backend.call = message => {
+      if (message.section !== "memories" || message.action !== "search") return call(message);
+      const content = message.query === "gate lamp" ? "The gate has a broken lamp" : "Clé de la fenêtre";
+      return Promise.resolve({memories: [{...backend.state.memories[0], content}], total: 1, has_more: false});
+    };
+  });
+  for (const [query, content] of [["gate lamp","The gate has a broken lamp"], ["fenetre","Clé de la fenêtre"]]) {
+    await panel.locator("#list-search").fill(query);
+    await expect(panel.locator(".memory-list .list-card:visible")).toHaveCount(1);
+    await expect(panel.locator(".memory-list .list-card:visible")).toContainText(content);
+  }
+});

@@ -216,13 +216,13 @@ async def test_frontend_manifest_load_is_executor_backed_and_cached(
         "management": f"/{DOMAIN}/frontend/assets/management-test.js",
     }
     loader = MagicMock(return_value=urls)
-    register_static = AsyncMock()
+    register_static = Mock()
     executor = AsyncMock(side_effect=lambda callback: callback())
     hass = SimpleNamespace(
         data={},
         async_add_executor_job=executor,
         bus=Mock(),
-        http=SimpleNamespace(async_register_static_paths=register_static),
+        http=SimpleNamespace(register_view=register_static),
     )
     monkeypatch.setattr(frontend_assets, "_load_entry_urls_sync", loader)
 
@@ -231,7 +231,7 @@ async def test_frontend_manifest_load_is_executor_backed_and_cached(
 
     executor.assert_awaited_once_with(frontend_assets._snapshot_sync)
     loader.assert_called_once()
-    register_static.assert_awaited_once()
+    register_static.assert_called_once()
     assert frontend_assets.frontend_entry_url(hass, "management") == urls["management"]
     await hass.bus.async_listen_once.call_args.args[1](None)
 

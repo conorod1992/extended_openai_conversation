@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import Mock
 
 import pytest
 
@@ -137,7 +137,7 @@ async def test_registration_is_executor_backed_and_idempotent(
         return func()
 
     listeners = []
-    http = SimpleNamespace(async_register_static_paths=AsyncMock())
+    http = SimpleNamespace(register_view=Mock())
     hass = SimpleNamespace(
         data={},
         async_add_executor_job=async_add_executor_job,
@@ -154,5 +154,5 @@ async def test_registration_is_executor_backed_and_idempotent(
         "management": "/frontend/management.js"
     }
     assert hass.data[frontend_assets._FRONTEND_ASSET_SETUP] is True
-    http.async_register_static_paths.assert_awaited_once()
+    http.register_view.assert_called_once()
     await listeners[0](None)

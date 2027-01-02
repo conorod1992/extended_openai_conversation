@@ -1104,7 +1104,7 @@ def _residual_hass(entry=None):
         auth=SimpleNamespace(),
         config=SimpleNamespace(language="en", time_zone="UTC"),
         data={},
-        http=SimpleNamespace(async_register_static_paths=AsyncMock()),
+        http=SimpleNamespace(register_view=MagicMock()),
         services=SimpleNamespace(async_call=AsyncMock()),
     )
 
@@ -1943,15 +1943,11 @@ async def test_websocket_and_setup_wiring(monkeypatch) -> None:
     )
     await management_ui.async_setup_management_ui(hass)
     await management_ui.async_setup_management_ui(hass)
-    hass.http.async_register_static_paths.assert_awaited_once()
+    hass.http.register_view.assert_called_once()
     register_command.assert_called_once_with(hass, management_ui.websocket_management)
     register_panel.assert_awaited_once()
     assert register_panel.await_args.kwargs["frontend_url_path"] == "extended-openai"
-    registered_assets = {
-        asset.url_path
-        for asset in hass.http.async_register_static_paths.await_args.args[0]
-    }
-    assert registered_assets == {f"/{DOMAIN}/frontend"}
+    assert hass.http.register_view.call_args.args[0].url == f"/{DOMAIN}/frontend/assets/{{filename}}"
     module_url = register_panel.await_args.kwargs["module_url"]
     assert module_url.startswith(f"/{DOMAIN}/frontend/assets/management-")
     assert module_url.endswith(".js")

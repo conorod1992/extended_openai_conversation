@@ -195,7 +195,7 @@ def test_burst_is_scoped_bounded_and_recovers(monkeypatch, caplog, status):
         (ParseArgumentsFailed(PRIVATE), "understand the details"),
         (HomeAssistantError("query must not be blank"), "search for"),
         (HomeAssistantError("Missing required function input: query"), "search for"),
-        (HomeAssistantError("Missing required function input: list"), "Which actions"),
+        (HomeAssistantError("Missing required function input: list"), "actions"),
         (
             HomeAssistantError("Function input `limit` must be at most 100"),
             "100 results",
@@ -208,7 +208,7 @@ def test_burst_is_scoped_bounded_and_recovers(monkeypatch, caplog, status):
             HomeAssistantError("Function input `offset` must be at least 0"),
             "zero or higher",
         ),
-        (HomeAssistantError("Unknown function input: " + PRIVATE), "clarify"),
+        (HomeAssistantError("Unknown function input: " + PRIVATE), "those details"),
         (
             HomeAssistantError("Use an exact scheduled action ID for cancellation"),
             "cancel",
@@ -396,3 +396,43 @@ def test_unavailable_result_without_receipt_still_warns_against_repeating():
     speech = result.response.speech["plain"]["speech"]
     assert "acknowledged the request" in speech and PRIVATE not in speech
     assert speech.count("Check the result before repeating") == 1
+
+
+def test_fixed_action_reasons_are_exact_and_private(caplog):
+    caplog.set_level(logging.DEBUG)
+    message = "Targetless lookups must run alone and immediately"
+    assert (
+        "separately and immediately"
+        in runtime._resident_guidance(HomeAssistantError(message))[0]
+    )
+    for _ in range(2):
+        operations.log_handled_failure(LOGGER, "Lookup", HomeAssistantError(message))
+    assert caplog.text.count("cannot be scheduled or batched") == 2
+    caplog.clear()
+    for error in (
+        HomeAssistantError(message + PRIVATE),
+        HomeAssistantError(message, PRIVATE),
+        HomeAssistantError(object()),
+    ):
+        operations.log_handled_failure(LOGGER, "Lookup", error)
+    assert "cannot be scheduled" not in caplog.text
+    assert PRIVATE not in caplog.text
+    error = HomeAssistantError("Unable to read attachment")
+    assert "file availability" in runtime._resident_guidance(error)[1]
+
+
+def test_local_handoff_does_not_ask_for_an_answer(monkeypatch):
+    monkeypatch.setattr(
+        runtime, "current_rule_handoff", lambda _: SimpleNamespace(power_key="light")
+    )
+    result = runtime._conversation_error_result(
+        SimpleNamespace(_fire_conversation_finished=Mock()),
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        HomeAssistantError("Missing required function input: action_id"),
+        clarification_continues=True,
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert speech.startswith("Home Assistant accepted the command in the local rule.")
+    assert "before repeating" in speech and "cancel" in speech
+    assert "?" not in speech and not result.continue_conversation

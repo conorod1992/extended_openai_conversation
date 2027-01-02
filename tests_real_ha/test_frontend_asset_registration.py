@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 from typing import Any
@@ -82,16 +83,49 @@ async def test_registered_frontend_survives_in_place_replacement(
     await hass.async_add_executor_job(shutil.copytree, original, installed)
     monkeypatch.setattr(frontend_assets, "_PRODUCTION_DIR", installed)
     monkeypatch.setattr(frontend_assets, "_MANIFEST_PATH", installed / "manifest.json")
-    await _setup_entry(hass, _entry("Upgrade in progress"))
+    config = _entry("Upgrade in progress")
+    await _setup_entry(hass, config)
     entry = frontend_assets.frontend_entry_url(hass, "management")
     client = await aiohttp_client(hass.http.app)
-    # No browser cache or warm request. Remove the entire old public directory.
-    await hass.async_add_executor_job(installed.rename, tmp_path / "old")
+
+    # Simulate individual file cleanup, full removal, and an incompatible
+    # replacement while the old HA process is serving requests.
+    def replace_bundle():
+        (installed / "assets" / entry.split("/")[-1]).unlink()
+        shutil.rmtree(installed)
+        (installed / "assets").mkdir(parents=True)
+        (installed / "assets" / entry.split("/")[-1]).write_bytes(b"new version")
+        (installed / "assets" / "new.js").write_bytes(b"new chunk")
+
+    await hass.async_add_executor_job(replace_bundle)
+    assert await hass.config_entries.async_reload(config.entry_id)
+    await hass.async_block_till_done()
+    identity, compressed, conditional = await asyncio.gather(
+        client.get(entry, headers={"Accept-Encoding": "identity"}),
+        client.get(entry, headers={"Accept-Encoding": "gzip"}, auto_decompress=False),
+        client.head(entry, headers={"Accept-Encoding": "identity"}),
+    )
+    assert identity.status == compressed.status == conditional.status == 200
+    assert identity.headers["ETag"] == conditional.headers["ETag"]
+    assert identity.headers["ETag"] != compressed.headers["ETag"]
+    assert await identity.read() == gzip.decompress(await compressed.read())
+    assert (
+        await client.get(
+            entry,
+            headers={
+                "Accept-Encoding": "identity",
+                "If-None-Match": identity.headers["ETag"],
+            },
+        )
+    ).status == 304
+    assert (await client.get(entry.rsplit("/", 1)[0] + "/new.js")).status == 404
     await frontend_assets.async_register_frontend_assets(hass)
     assert frontend_assets.frontend_entry_url(hass, "management") == entry
-    manifest = json.loads(await hass.async_add_executor_job(
-        (original / "manifest.json").read_text, "utf-8"
-    ))
+    manifest = json.loads(
+        await hass.async_add_executor_job(
+            (original / "manifest.json").read_text, "utf-8"
+        )
+    )
     for part in manifest.values():
         filename = part["file"]
         response = await client.get(f"{frontend_assets._ASSET_URL_PREFIX}/{filename}")

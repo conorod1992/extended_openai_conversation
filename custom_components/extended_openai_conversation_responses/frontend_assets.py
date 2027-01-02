@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from hashlib import sha256
 import json
 from pathlib import Path
-import shutil
-from tempfile import TemporaryDirectory
+import re
 from typing import Final
 
-from homeassistant.components.http import StaticPathConfig
+from aiohttp import web
+
+from homeassistant.components.http import HomeAssistantView
 from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE
 from homeassistant.core import Event, HomeAssistant
 
@@ -24,11 +26,12 @@ _MANIFEST_PATH: Final = _PRODUCTION_DIR / "manifest.json"
 _ASSET_URL_PREFIX: Final = f"/{DOMAIN}/frontend"
 
 
-def _load_entry_urls_sync(root: Path | None = None) -> dict[str, str]:
+def _load_entry_urls_sync(manifest: bytes | None = None) -> dict[str, str]:
     """Load and validate Vite entry URLs off the Home Assistant event loop."""
     try:
-        manifest = root / "manifest.json" if root is not None else _MANIFEST_PATH
-        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data = json.loads(
+            manifest if manifest is not None else _MANIFEST_PATH.read_bytes()
+        )
     except (OSError, UnicodeError, json.JSONDecodeError) as err:
         raise RuntimeError("Production frontend manifest is unavailable") from err
     if not isinstance(data, dict):
@@ -46,8 +49,8 @@ def _load_entry_urls_sync(root: Path | None = None) -> dict[str, str]:
             "assets"
         ):
             raise RuntimeError(f"Production frontend entry is invalid: {name}")
-        candidate = (root or _PRODUCTION_DIR) / filename
-        if not candidate.is_file():
+        candidate = _PRODUCTION_DIR / filename
+        if candidate.is_symlink() or not candidate.is_file():
             raise RuntimeError(f"Production frontend entry is unavailable: {name}")
         urls[name] = f"{_ASSET_URL_PREFIX}/{filename}"
 
@@ -56,24 +59,97 @@ def _load_entry_urls_sync(root: Path | None = None) -> dict[str, str]:
     return urls
 
 
-def _snapshot_sync() -> tuple[TemporaryDirectory[str], dict[str, str]]:
-    """Pin the loader, lazy chunks and gzip variants to the running HA version."""
-    bundle = TemporaryDirectory(prefix="eoai-frontend-")
-    try:
-        root = Path(bundle.name)
-        # Never follow links outside the public bundle during the copy.
-        if (_PRODUCTION_DIR / "assets").is_symlink() or _MANIFEST_PATH.is_symlink():
-            raise RuntimeError("Invalid production frontend bundle")
-        shutil.copyfile(_MANIFEST_PATH, root / "manifest.json")
-        assets = root / "assets"
-        assets.mkdir()
-        for source in (_PRODUCTION_DIR / "assets").glob("*"):
-            if source.is_file() and not source.is_symlink():
-                shutil.copyfile(source, assets / source.name)
-        return bundle, _load_entry_urls_sync(root)
-    except BaseException:
-        bundle.cleanup()
-        raise
+# Content and validators are prepared once off the event loop. Request paths
+# only ever select a key, never a file on the Home Assistant host.
+type _Variant = tuple[bytes, str]
+type _Assets = dict[str, tuple[_Variant, _Variant]]
+
+
+def _snapshot_sync() -> tuple[_Assets, dict[str, str]]:
+    """Pin one complete build without depending on writable or temporary storage."""
+    directory = _PRODUCTION_DIR / "assets"
+    checksum = _PRODUCTION_DIR / "bundle.sha256"
+    if any(
+        path.is_symlink()
+        for path in (_PRODUCTION_DIR, directory, _MANIFEST_PATH, checksum)
+    ):
+        raise RuntimeError("Invalid production frontend bundle")
+    manifest = _MANIFEST_PATH.read_bytes()
+    urls = _load_entry_urls_sync(manifest)
+    digest = sha256(manifest)
+    assets: _Assets = {}
+
+    def read(path: Path) -> _Variant:
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError("Invalid production frontend asset")
+        body = path.read_bytes()
+        validator = sha256(body)
+        digest.update(validator.digest())
+        return body, validator.hexdigest()
+
+    for path in sorted(directory.iterdir()):
+        if path.suffix in {".js", ".css"}:
+            digest.update((path.name + "\0").encode())
+            assets[path.name] = (
+                read(path),
+                read(path.with_suffix(path.suffix + ".gz")),
+            )
+    if digest.hexdigest() != checksum.read_text("ascii").strip():
+        raise RuntimeError(
+            "Incomplete frontend update. Finish installing Extended OpenAI and restart Home Assistant."
+        )
+    return assets, urls
+
+
+class _AssetView(HomeAssistantView):
+    """Serve only public build assets, including late imports after an update."""
+
+    url = _ASSET_URL_PREFIX + "/assets/{filename}"
+    name = f"api:{DOMAIN}:frontend"
+    requires_auth = False
+
+    def __init__(self, assets: _Assets) -> None:
+        self.assets = assets
+
+    async def get(self, request: web.Request, filename: str) -> web.Response:
+        variants = self.assets.get(filename)
+        if variants is None:
+            raise web.HTTPNotFound
+        # Parse bounded HTTP quality values. A client may explicitly disable
+        # gzip even when a wildcard permits other encodings.
+        quality = {
+            match[1].lower(): float(match[2] or 1)
+            for part in request.headers.get("Accept-Encoding", "").split(",")
+            if (
+                match := re.fullmatch(
+                    r"\s*(gzip|identity|\*)\s*(?:;\s*q=(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?))?\s*",
+                    part,
+                    re.I,
+                )
+            )
+        }
+        gzip_quality = quality.get("gzip", quality.get("*", 0))
+        identity = quality.get("identity", 0 if quality.get("*") == 0 else 1)
+        if not gzip_quality and not identity:
+            raise web.HTTPNotAcceptable
+        compressed = gzip_quality > 0 and gzip_quality >= quality.get("identity", 0)
+        body, tag = variants[int(compressed)]
+        headers = {
+            "Vary": "Accept-Encoding",
+            "Cache-Control": "public, max-age=2678400",
+            "ETag": f'"{tag}"',
+        }
+        if any(t.value in (tag, "*") for t in request.if_none_match or ()):
+            return web.Response(status=304, headers=headers)
+        if compressed:
+            headers["Content-Encoding"] = "gzip"
+        return web.Response(
+            body=body,
+            headers=headers,
+            content_type="text/css" if filename.endswith(".css") else "text/javascript",
+        )
+
+    head = get
 
 
 def frontend_entry_url(hass: HomeAssistant, name: str) -> str:
@@ -97,22 +173,12 @@ async def async_register_frontend_assets(hass: HomeAssistant) -> None:
             return
 
         async def register() -> None:
-            bundle, entry_urls = await hass.async_add_executor_job(_snapshot_sync)
+            assets, entry_urls = await hass.async_add_executor_job(_snapshot_sync)
 
             async def close_bundle(_event: Event) -> None:
-                await asyncio.to_thread(bundle.cleanup)
+                assets.clear()
 
-            try:
-                await hass.http.async_register_static_paths(
-                    [
-                        StaticPathConfig(
-                            _ASSET_URL_PREFIX, bundle.name, cache_headers=True
-                        )
-                    ]
-                )
-            except BaseException:
-                await asyncio.to_thread(bundle.cleanup)
-                raise
+            hass.http.register_view(_AssetView(assets))
             hass.bus.async_listen_once(EVENT_HOMEASSISTANT_CLOSE, close_bundle)
             hass.data[_FRONTEND_ENTRY_URLS] = entry_urls
             hass.data[_FRONTEND_ASSET_SETUP] = True

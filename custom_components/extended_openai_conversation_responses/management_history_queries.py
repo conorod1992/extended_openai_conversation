@@ -35,6 +35,12 @@ from .management_result_limits import (
     page_from_iterable,
     page_metadata,
 )
+from .retrieval_text import (
+    browse_spelling,
+    browse_terms,
+    browse_variants,
+    lexical_tokens,
+)
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
 from .usage import (
     OMITTED_PROVIDER_USAGE_DETAILS,
@@ -431,32 +437,59 @@ def _archive_search_sync(
     score_turn = _archive_scorer(query)
     start, end = _local_date_bounds(start_date, end_date, time_zone)
     keep = offset + limit
-    heap: list[tuple[float, datetime, str, str, Any, Any, int]] = []
+    heap: list[tuple[float, datetime, str, str, Any, Any, int, str]] = []
     total = 0
-    for session in sessions.values():
-        if session.scope_id != scope_id or session.retention_state != "retained":
-            continue
-        for turn_index, turn in enumerate(turns_by_session.get(session.session_id, ())):
-            timestamp = _parse_time(turn.timestamp)
-            if (start_date or end_date) and not (start <= timestamp < end):
+    # Only widen an empty search. Apply the same ownership, dates, result
+    # budget and pagination on both passes, using one immutable snapshot.
+    variants: set[str] = set()
+    while True:
+        for session in sessions.values():
+            if session.scope_id != scope_id or session.retention_state != "retained":
                 continue
-            score = score_turn(turn)
-            if not score:
-                continue
-            total += 1
-            candidate = (
-                score,
-                timestamp,
-                session.session_id,
-                turn.turn_id,
-                session,
-                turn,
-                turn_index,
-            )
-            if len(heap) < keep:
-                heappush(heap, candidate)
-            elif candidate[:4] > heap[0][:4]:
-                heapreplace(heap, candidate)
+            for turn_index, turn in enumerate(
+                turns_by_session.get(session.session_id, ())
+            ):
+                timestamp = _parse_time(turn.timestamp)
+                if (start_date or end_date) and not (start <= timestamp < end):
+                    continue
+                anchor = query
+                if variants:
+                    if (
+                        query.isascii()
+                        and turn.user_text.isascii()
+                        and turn.assistant_text.isascii()
+                    ):
+                        continue
+                    words = lexical_tokens(f"{turn.user_text} {turn.assistant_text}")
+                    matches = {browse_spelling(word): word for word in words}
+                    if not variants <= matches.keys():
+                        continue
+                    anchor = matches[min(variants)]
+                    score = 1.0
+                else:
+                    score = score_turn(turn)
+                if not score:
+                    continue
+                total += 1
+                candidate = (
+                    score,
+                    timestamp,
+                    session.session_id,
+                    turn.turn_id,
+                    session,
+                    turn,
+                    turn_index,
+                    anchor,
+                )
+                if len(heap) < keep:
+                    heappush(heap, candidate)
+                elif candidate[:4] > heap[0][:4]:
+                    heapreplace(heap, candidate)
+        if total or variants:
+            break
+        variants = browse_variants(browse_terms(query))
+        if not variants:
+            break
     ranked = sorted(heap, key=lambda item: item[:4], reverse=True)
     page = ranked[offset : offset + limit]
     records = [
@@ -465,9 +498,9 @@ def _archive_search_sync(
             turn,
             turn_index,
             _search_result_date(timestamp, time_zone),
-            query,
+            anchor,
         )
-        for _, timestamp, _, _, session, turn, turn_index in page
+        for _, timestamp, _, _, session, turn, turn_index, anchor in page
     ]
     return {
         "results": records,
