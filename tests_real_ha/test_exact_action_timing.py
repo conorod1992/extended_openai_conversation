@@ -97,6 +97,8 @@ def _assert_clarification(result, *, action_ran=False):
     if action_ran:
         assert result.response.error_code is not None
         assert not result.continue_conversation
+        speech = result.response.speech["plain"]["speech"]
+        assert "Please confirm" not in speech and "?" not in speech
     else:
         assert result.response.error_code is None
         assert result.continue_conversation and result.conversation_id

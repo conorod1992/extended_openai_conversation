@@ -74,7 +74,7 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
         return (
             _Clarification(
                 "Please confirm which action should run and when.",
-                "I couldn't confirm which action to schedule or when it should run.",
+                "I couldn't confirm which action should run and when.",
             ),
             "Confirm the action and its timing before scheduling it.",
         )

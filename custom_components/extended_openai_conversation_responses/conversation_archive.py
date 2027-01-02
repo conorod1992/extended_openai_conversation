@@ -2837,8 +2837,7 @@ def archive_tools() -> list[dict[str, Any]]:
             "delete_selected",
         ),
         _tool(
-            "Preview or delete whole sessions by the date of their last retained turn. "
-            "Explain the preview's date_selection rule and how many turns in the period will remain. "
+            "Preview or delete sessions by the date of their last retained turn. "
             "First call with confirm=false and show the affected sessions and counts. "
             "If any turns fall outside the requested dates, direct the user to "
             "Extended OpenAI → Data & Memory → Conversation history to review and "
