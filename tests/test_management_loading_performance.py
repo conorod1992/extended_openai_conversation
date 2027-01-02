@@ -216,22 +216,24 @@ async def test_frontend_manifest_load_is_executor_backed_and_cached(
         "management": f"/{DOMAIN}/frontend/assets/management-test.js",
     }
     loader = MagicMock(return_value=urls)
-    register_static = AsyncMock()
+    register_static = Mock()
     executor = AsyncMock(side_effect=lambda callback: callback())
     hass = SimpleNamespace(
         data={},
         async_add_executor_job=executor,
-        http=SimpleNamespace(async_register_static_paths=register_static),
+        bus=Mock(),
+        http=SimpleNamespace(register_view=register_static),
     )
     monkeypatch.setattr(frontend_assets, "_load_entry_urls_sync", loader)
 
     await frontend_assets.async_register_frontend_assets(hass)
     await frontend_assets.async_register_frontend_assets(hass)
 
-    executor.assert_awaited_once_with(loader)
-    loader.assert_called_once_with()
-    register_static.assert_awaited_once()
+    executor.assert_awaited_once_with(frontend_assets._snapshot_sync)
+    loader.assert_called_once()
+    register_static.assert_called_once()
     assert frontend_assets.frontend_entry_url(hass, "management") == urls["management"]
+    await hass.bus.async_listen_once.call_args.args[1](None)
 
 
 def test_cached_setup_uses_shared_production_asset_boundary() -> None:
@@ -2262,7 +2264,7 @@ async def test_owned_command_routes_directly_to_loading_and_save(
         hass, "user", True, management_message("configuration", "save")
     ) == {"path": "save"}
     agents.assert_awaited_once_with(hass, "user", False)
-    overview.assert_awaited_once_with(hass, *management_agent, is_admin=False)
+    overview.assert_awaited_once_with(hass, *management_agent, is_admin=False, user_id="user")
     save.assert_awaited_once()
     assert save.await_args.args[0].subentry is management_agent[1]
 
@@ -2576,7 +2578,7 @@ async def test_overview_summary_isolates_projection_exceptions(hass, monkeypatch
         return project(detail, is_admin=is_admin)
 
     monkeypatch.setattr(loading, "overview_projection", fail_projection)
-    result = await loading.async_overview_summary(fake_hass, entry, subentry, is_admin=False)
+    result = await loading.async_overview_summary(fake_hass, entry, subentry, is_admin=True)
     assert [issue["key"] for issue in result["load_errors"]] == ["memories" if kind == "memory" else kind]
     assert result["agent"]["memory_count"] == (None if kind == "memory" else 7)
     assert result["agent"]["knowledge_total_source_count"] == (None if kind == "knowledge" else 4)
@@ -2723,3 +2725,21 @@ async def test_exposure_scan_abandoned_or_cancelled(monkeypatch, caplog):
         with pytest.raises(asyncio.CancelledError):
             await loading._async_shared_exposure_count(hass)
     assert await loading._async_shared_exposure_count(hass) == 6
+
+
+async def test_mixed_runtime_restricts_overview_until_privacy_helpers_are_loaded(monkeypatch):
+    hass, entry, agent = _hass_with_agent()
+    monkeypatch.delattr(loading.management_projections, "restricted_usage_summary")
+    monkeypatch.delattr(loading.operational_errors, "log_recovery")
+    for result in (
+        loading.async_overview_primary(hass, entry, agent, is_admin=False),
+        loading.async_overview_detail(hass, entry, agent, is_admin=False, kind="usage"),
+    ):
+        with pytest.raises(HomeAssistantError, match="Restart Home Assistant"):
+            await result
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.management_setup_health._exposed_entity_count",
+        Mock(side_effect=RuntimeError("unavailable")),
+    )
+    result = await loading.async_overview_detail(hass, entry, agent, is_admin=True, kind="setup_health")
+    assert result["setup_health"]["exposed_entity_count"] is None

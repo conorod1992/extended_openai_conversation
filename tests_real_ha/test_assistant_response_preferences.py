@@ -722,6 +722,130 @@ async def test_assist_responses_cutoff_discards_unmarked_preamble_before_final(
     assert (sentence in history) is complete_sentence
 
 
+@pytest.mark.parametrize("mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize(
+    "kind,partial",
+    [
+        (kind, partial)
+        for kind in ("single", "batch", "multiple")
+        for partial in (False, True)
+    ]
+    + [("mixed", False), ("uncertain", False)],
+)
+async def test_cutoff_preserves_service_receipts(
+    hass, monkeypatch, mode, kind, partial
+):
+    from homeassistant.components.homeassistant.exposed_entities import (
+        async_expose_entity,
+    )
+    from tests_real_ha.provider_wire_helpers import _responses_sse_tool_call
+    from tests_real_ha.test_provider_wire_e2e import register_entity_service_probe
+
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    if kind == "single":
+        tool["function"]["name"] = "execute_service_single"
+        tool["spec"]["parameters"] = {"type": "object"}
+    agent = await _agent(
+        hass, mode, functions=[tool], function_tool_error_recovery=True
+    )
+    calls = []
+
+    async def turn_off(call):
+        calls.append(call.data["entity_id"])
+        if kind == "uncertain" or (kind == "mixed" and len(calls) == 2):
+            raise HomeAssistantError("Device did not acknowledge")
+        hass.states.async_set(call.data["entity_id"][0], "off")
+
+    register_entity_service_probe(hass, "light", "turn_off", turn_off)
+    rows = []
+    for index in range(2 if kind in {"multiple", "mixed"} else 1):
+        target = f"light.cutoff_{index}"
+        hass.states.async_set(target, "on")
+        async_expose_entity(hass, "conversation", target, True)
+        rows.append(
+            {
+                "domain": "light",
+                "service": "turn_off",
+                "service_data": {"entity_id": [target]},
+            }
+        )
+    args = rows[0] if kind == "single" else {"list": rows}
+    text = "Everything worked. More det" if partial else "Unfinished"
+    if mode == API_MODE_RESPONSES:
+        call = _responses_sse_tool_call(tool_arguments=args)
+        item = _response_text_item(text)
+        item["status"] = "incomplete"
+        response = _response_object("resp-limit", [item])
+        response.update(
+            status="incomplete", incomplete_details={"reason": "max_output_tokens"}
+        )
+        event = {
+            "type": "response.incomplete",
+            "response": response,
+            "sequence_number": 2,
+        }
+        initial = _responses_sse_text(text).decode().split("\n\n")[:2]
+        cutoff = "\n\n".join([*initial, f"data: {json.dumps(event)}", "", ""]).encode()
+    else:
+        call = _chat_sse_tool_call(arguments=args)
+        cutoff = _chat_sse_text(text).replace(
+            b'"finish_reason": "stop"', b'"finish_reason": "length"'
+        )
+    wire = _install_wire(monkeypatch, agent, [call, cutoff])
+    result = await _say(hass, agent, "Turn the lights off")
+    assert len(calls) == len(rows)
+    if kind in {"mixed", "uncertain"}:
+        # A handler that raises stops the turn before a provider continuation.
+        assert len(wire.requests) == 1
+        speech = _speech(result, successful=False)
+        assert ("accepted" in speech) == (kind == "mixed")
+        assert "Check" in speech, speech
+        return
+    assert len(wire.requests) == 2
+    assert all(
+        hass.states.get(f"light.cutoff_{i}").state == "off" for i in range(len(rows))
+    )
+    speech = _speech(result)
+    assert OUTPUT_LIMIT_MESSAGE in speech
+    assert "Check the result before repeating the request." in speech
+    assert "Everything worked" not in speech
+    assert not result.continue_conversation
+    if kind == "multiple":
+        assert "accepted 2 commands" in speech
+    else:
+        assert "accepted the command" in speech
+
+    if kind == "batch" and partial:
+        # A fresh provider call ID must not re-authorize the same command.
+        retry = call.replace(b"call-provider-wire", b"call-retry-wire")
+        wire = _install_wire(monkeypatch, agent, [retry])
+        await _say(hass, agent, "Continue", result.conversation_id)
+        assert len(calls) == 1
+        history = json.dumps(wire.requests[0]["body"])
+        assert "Check the result before repeating" in history
+        assert "Everything worked" not in history
+
+
+async def test_assist_cutoff_streams_receipt_once(hass, hass_ws_client, monkeypatch):
+    agent = await _speech_agent(hass)
+    calls = await _prepare_service(hass)
+    cutoff = _chat_sse_text("Everything worked. More det").replace(
+        b'"finish_reason": "stop"', b'"finish_reason": "length"'
+    )
+    _install_wire(monkeypatch, agent, [_chat_sse_tool_call(), cutoff])
+    events = await _run_assist(
+        await hass_ws_client(hass),
+        pipeline_id=agent.entity_id,
+        conversation_id="service-cutoff",
+    )
+    assert len(calls) == 1
+    for speech in (_progressive_text(events), _final_speech(events)):
+        assert speech.count("Home Assistant accepted the command.") == 1
+        assert speech.count("Check the result before repeating the request.") == 1
+        assert speech.count(OUTPUT_LIMIT_MESSAGE) == 1
+        assert "Everything worked" not in speech
+
+
 async def test_cutoff_of_conditional_finalizer_drops_draft_and_never_replays_action(
     hass,
     monkeypatch,
@@ -745,7 +869,10 @@ async def test_cutoff_of_conditional_finalizer_drops_draft_and_never_replays_act
         ],
     )
     result = await _say(hass, agent, "Turn off the provider wire test light")
-    assert _speech(result) == OUTPUT_LIMIT_MESSAGE
+    assert _speech(result) == (
+        "Home Assistant accepted the command. Check the result before repeating the request. "
+        + OUTPUT_LIMIT_MESSAGE
+    )
     assert not result.continue_conversation
     assert len(calls) == 1
     assert len(wire.requests) == 3

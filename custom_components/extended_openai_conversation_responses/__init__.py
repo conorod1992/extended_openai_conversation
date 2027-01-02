@@ -298,8 +298,9 @@ async def _async_setup_integration(hass: HomeAssistant, config: ConfigType) -> N
         except Exception as err:
             log_handled_failure(
                 _LOGGER,
-                f"Unable to set up {name}. Check the integration installation and "
-                "reinstall if the bundled frontend files are missing or invalid.",
+                f"Unable to set up {name}. Check for an incomplete frontend update. "
+                "Finish installing Extended OpenAI and restart Home Assistant. "
+                "Reinstall if the bundled frontend files are missing or invalid.",
                 err,
             )
 

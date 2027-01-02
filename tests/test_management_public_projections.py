@@ -86,7 +86,7 @@ def test_overview_recovers_from_unknown_config_and_obscures_internal_diagnostics
             "function_tools": {"invalid_count": 2, "validation_error": diagnostic},
         },
         "conversations": {CONF_ARCHIVE_ENABLED: True},
-        "usage": {"today": 20, "latest": None},
+        "usage": {"restricted": True, "latest": None},
         "loading": {"memory": True},
         "load_errors": [
             {
@@ -113,5 +113,5 @@ def test_overview_keeps_valid_shared_memory_mode_and_optional_number():
     }
     assert conversation_settings_projection(settings, is_admin=True) is settings
     assert overview_projection({"usage": {"today": 1}}, is_admin=False) == {
-        "usage": {"today": 1}
+        "usage": {"restricted": True, "latest": None}
     }

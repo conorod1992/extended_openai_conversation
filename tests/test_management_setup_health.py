@@ -275,3 +275,43 @@ def test_cold_management_import_during_file_update(monkeypatch):
             with pytest.raises(HomeAssistantError, match="Restart Home Assistant"):
                 spec.loader.exec_module(module_from_spec(spec))
     spec.loader.exec_module(module_from_spec(spec))
+
+
+@pytest.mark.parametrize("provider", ["openai", "azure"])
+def test_guided_chat_only_setup_is_starter_even_with_global_exposure(
+    provider, monkeypatch
+):
+    from custom_components.extended_openai_conversation_responses.helpers import (
+        new_agent_options,
+    )
+
+    monkeypatch.setattr(management_setup_health, "_exposed_entity_count", lambda _: 7)
+    options = new_agent_options(
+        agent_config_defaults(new_assistant=True),
+        {
+            "api_provider": provider,
+            "base_url": "https://example.invalid/v1",
+            "setup_model": {
+                "chat_model": "local-deployment",
+                "api_mode": "chat_completions",
+            },
+        },
+    )
+    assert options["max_function_calls_per_conversation"] == 0
+    facts = _facts(options)
+    assert facts["prompt_state"] == "starter"
+    assert facts["exposed_entity_count"] == 7
+    assert facts["exposed_entities_enabled"] is False
+    assert facts["function_tools"]["enabled_count"] == 0
+    assert (
+        _facts({**options, "exposed_entities_enabled": True})[
+            "exposed_entities_enabled"
+        ]
+        is True
+    )
+    assert (
+        _facts({**options, CONF_PROMPT: options[CONF_PROMPT] + " Be cheerful."})[
+            "prompt_state"
+        ]
+        == "custom"
+    )

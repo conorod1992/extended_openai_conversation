@@ -215,3 +215,73 @@ async def test_dotted_identifier_is_not_a_greeting():
         automatic_recall=True,
         allow_fuzzy_only=False,
     )
+
+
+@pytest.mark.parametrize("size", [1, 2, 3])
+@pytest.mark.parametrize(
+    "fact,question",
+    [
+        (FACT, QUESTION),
+        (FACT, "What was the spare key again?"),
+        (FACT, "Where did I put my spare key?"),
+        ("The piano lesson starts at six", "When is the piano lesson?"),
+        ("Dr. O'Neill is our family dentist", "Who is our family dentist?"),
+    ],
+)
+async def test_single_question_surrounded_by_narration(size, fact, question):
+    memory = await _store(
+        [fact, "The garden gate is green", "The oven is electric"][:size]
+    )
+    for query in (
+        "My sister just called and she wants to know. " + question,
+        "A question for you: " + question,
+        "When I got home, the door was locked. " + question,
+        "My sister who lives abroad called. " + question,
+        question + " The plumber is standing at the door.",
+    ):
+        hits = await memory.async_search(
+            "alice", query, automatic_recall=True, allow_fuzzy_only=False
+        )
+        assert [r.content for r in hits] == [fact]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where did I put my spare key? Who is the owner",
+        "Where did I put my spare key? When is the return date",
+        "My sister called. Where is the key?",
+        "My sister called. Where did I put my key?",
+        "My sister called. When is the spare key delivery?",
+        "My sister called. Who is the spare key holder?",
+        "Where did I put my spare key? Actually I meant my passport.",
+        "My sister called. Where is the spare key for the garage?",
+        "Where is the spare key? Actually I meant the mailbox code.",
+        "Where is the spare key? Where is the mailbox code?",
+        "The spare key is missing. Where is the passport?",
+    ],
+)
+async def test_narration_does_not_promote_weak_or_changed_questions(query):
+    memory = await _store([FACT])
+    assert not await memory.async_search(
+        "alice", query, automatic_recall=True, allow_fuzzy_only=False
+    )
+
+
+@pytest.mark.parametrize(
+    "fact,subject",
+    [
+        ("Tom is allergic to hazelnuts", "tom allergic"),
+        ("The Wi-Fi password for guests is on the fridge", "wi-fi password guests"),
+        ("The café on Mill Lane closes at five", "café mill lane"),
+        ("Dr. O'Neill is the family dentist", "o'neill dentist"),
+    ],
+)
+async def test_contextual_recall_matches_full_noncontiguous_subject(fact, subject):
+    memory = await _store([fact])
+    for framing in ("The builders just arrived. {}", "{} My hands are full."):
+        query = framing.format(f"What was the {subject} again?")
+        hits = await memory.async_search(
+            "alice", query, automatic_recall=True, allow_fuzzy_only=False
+        )
+        assert [r.content for r in hits] == [fact]

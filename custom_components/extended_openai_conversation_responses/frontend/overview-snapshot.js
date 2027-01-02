@@ -84,6 +84,7 @@ export function overviewDetailPatch(kind, response, facts = {}) {
   require(object(response) && (response.kind == null || response.kind === kind));
   if (kind === "usage") {
     const usage = response.usage;
+    if (usage?.restricted === true) return {usage:{restricted:true}};
     require(object(usage) && [usage.today, usage.month, usage.lifetime].some(period => overviewCount(period?.total_tokens)));
     return {usage};
   }
@@ -91,11 +92,13 @@ export function overviewDetailPatch(kind, response, facts = {}) {
     const detail = health?.[kind];
     const configField = kind === "memory" ? "mode" : "enabled";
     const countField = kind === "memory" ? "memory_count" : "knowledge_source_count";
+    const source = kind === "memory" && Object.hasOwn(agent || {}, "personal_memory_count")
+      ? "personal_memory_count" : countField;
     const configured = detail?.[configField] ?? facts[kind]?.[configField];
     require(object(detail) && (kind === "memory" ? typeof configured === "string" : typeof configured === "boolean")
-      && typeof detail.available === "boolean" && (overviewCount(agent?.[countField]) || detail.available === false
-        || detail.repair_required === true && agent?.[countField] === null));
-    const count = detail.repair_required || !detail.available ? null : agent[countField];
+      && typeof detail.available === "boolean" && (overviewCount(agent?.[source]) || detail.available === false
+        || detail.repair_required === true && agent?.[source] === null));
+    const count = detail.repair_required || !detail.available ? null : agent[source];
     const counts = {[countField]: count};
     if (kind === "knowledge") {
       const total = agent?.knowledge_total_source_count;
@@ -147,7 +150,7 @@ export function settleOverviewDetail(snapshot, kind, patch, failure) {
     if (kind === "setup_health" && overviewCount(patch.agent.function_group_count)) {
       next.agent.metadata_errors = (next.agent.metadata_errors || []).filter(issue => issue.key !== "function_groups");
     }
-    const partial = kind === "usage" && (!overviewCount(next.usage.today?.total_tokens)
+    const partial = kind === "usage" && !next.usage.restricted && (!overviewCount(next.usage.today?.total_tokens)
       || !overviewCount(next.usage.month?.total_tokens) || next.usage.totals_available === false)
       || kind === "setup_health" && next.setup_health.exposed_entity_count === null;
     if (partial) next.load_errors.push({...overviewIssue(kind, "Partial response"), partial: true});
@@ -177,8 +180,8 @@ export function cacheOverviewSnapshot(panel, snapshot) {
       || (snapshot.catalogueEpoch || 0) !== (panel._eocModelCatalogueEpoch || 0)) return;
   panel._sectionCache.set(key, snapshot);
   if (typeof snapshot.observedAt !== "number" || snapshot.load_errors.length || Object.keys(snapshot.stale || {}).length
-      || snapshot.usage?.totals_available === false
-      || !overviewCount(snapshot.usage?.today?.total_tokens) || !overviewCount(snapshot.usage?.month?.total_tokens)
+      || (!snapshot.usage?.restricted && (snapshot.usage?.totals_available === false
+        || !overviewCount(snapshot.usage?.today?.total_tokens) || !overviewCount(snapshot.usage?.month?.total_tokens)))
       || snapshot.setup_health?.memory?.repair_required || snapshot.setup_health?.knowledge?.repair_required
       || snapshot.setup_health?.exposed_entity_count == null) {
     panel._eocSectionCacheTimes.delete(key);

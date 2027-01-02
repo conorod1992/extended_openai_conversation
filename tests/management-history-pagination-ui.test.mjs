@@ -51,10 +51,30 @@ assert.deepEqual(
     title:"Remember this",
     excerpt:"matching text",
     last_message_at:"2026-09-07T12:00:00+00:00",
-    turn_count:"matching",
-    scope_source:"search match",
+    searchMatch:true,
   }],
 );
+
+function metadata(session) {
+  const markup = pagination.renderConversations({
+    _contentData: {sessions: {sessions: [{session_id:"s1", ...session}]}},
+    _e: String, _formatDate: () => "Today", _empty: String,
+  });
+  return markup.match(/<p class="meta">([^<]+)<\/p>/)[1];
+}
+for (const [source, label] of [
+  ["authenticated_user", "Signed-in user"],
+  ["device_mapping", "Device assignment"],
+  ["agent_default_user", "Default voice user"],
+  ["shared_voice_policy", "Shared household"],
+  ["legacy_anonymous", "Legacy anonymous session"],
+]) {
+  assert.equal(metadata({turn_count:3, scope_source:source}), "Today · 3 turns · " + label);
+}
+for (const source of [undefined, "private_internal_value", "constructor"]) {
+  assert.equal(metadata({turn_count:1, scope_source:source}), "Today · 1 turn");
+}
+assert.equal(metadata(pagination.searchSessionRows({results:[{}]})[0]), "Today · Matching turn");
 
 const [source, bootstrap, loading, permissions, management] = await Promise.all([
   readFile(frontend("management-history-pagination.js"), "utf8"),
@@ -89,7 +109,7 @@ assert.match(management, /"conversations": async_conversations_command/);
 for (const query of ["archive_list_page", "archive_search_page", "archive_get_page", "archive_get_before_page"]) {
   assert.ok(management.includes(`return await ${query}(`), `${query} remains the History read owner`);
 }
-assert.match(management, /result = usage_summary\(usage\)/);
+assert.match(management, /return usage_summary\(usage\)/);
 assert.match(loading, /usage = usage_summary\(manager\)/);
 assert.match(management, /require_management_permission\(is_admin, message\)/);
 assert.match(permissions, /section == "usage" and action != "summary"/);
@@ -466,4 +486,21 @@ for (const retire of [
   assert.equal(sessionControls(body)("Retry loading turns"), undefined);
   retry.click();
   assert.equal(calls.length, 2, "A retired retry cannot read for a different owner");
+}
+
+// Navigating away and back to the same scope invalidates both success and failure.
+for (const mode of ["list", "search"]) {
+  for (const failed of [false, true]) {
+    const panel = historyPanel();
+    panel._loadToken = 7;
+    panel._eocHistoryMode = mode;
+    panel._toast = () => assert.fail("A retired page must not report errors");
+    const pending = loadConversationPage(panel, 50);
+    panel._loadToken++;
+    if (failed) panel.calls[0].request.reject(new Error("Late failure"));
+    else panel.calls[0].request.resolve({sessions:[], results:[], total:0});
+    assert.equal(await pending, false);
+    assert.deepEqual(panel._contentData.sessions, {});
+    assert.equal(panel._eocHistoryPageError, null);
+  }
 }

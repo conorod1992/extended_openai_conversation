@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from .model_api_modes import (
     API_MODE_AUTO,
@@ -22,6 +22,15 @@ from .model_catalog import (
 
 class ModelCapabilityError(ValueError):
     """A configuration is incompatible with the selected model capabilities."""
+
+    def __init__(
+        self,
+        *args: object,
+        setting: Literal["reasoning_effort", "actions", "service_tier", "web_search"]
+        | None = None,
+    ) -> None:
+        super().__init__(*args)
+        self.setting = setting
 
 
 class OutputTokenLimitError(ModelCapabilityError):
@@ -147,7 +156,8 @@ def validate_reasoning_effort(
     if not reasoning["supported"]:
         if effort is not None:
             raise ModelCapabilityError(
-                f"{model} does not support reasoning_effort; omit the setting."
+                f"{model} does not support reasoning_effort; omit the setting.",
+                setting="reasoning_effort",
             )
         return None
     if effort is None:
@@ -158,7 +168,8 @@ def validate_reasoning_effort(
     if effort not in choices:
         allowed = ", ".join(choices)
         raise ModelCapabilityError(
-            f"Invalid reasoning_effort {effort!r} for {model}{' through ' + api if api else ''}; allowed: {allowed}."
+            f"Invalid reasoning_effort {effort!r} for {model}{' through ' + api if api else ''}; allowed: {allowed}.",
+            setting="reasoning_effort",
         )
     return effort
 
@@ -194,9 +205,13 @@ def _web_search_capability_error(
         for choice in reasoning_efforts_for_api(model, api) or (None,)
     ):
         return ModelCapabilityError(
-            f"{message} Choose a compatible reasoning effort or disable Web Search."
+            f"{message} Choose a compatible reasoning effort or disable Web Search.",
+            setting="web_search",
         )
-    return APIPathError(f"{message} Disable Web Search or choose a compatible model.")
+    return APIPathError(
+        f"{message} Disable Web Search or choose a compatible model.",
+        setting="web_search",
+    )
 
 
 def validate_api_path(
@@ -217,13 +232,15 @@ def validate_api_path(
         route = "Responses" if api == API_MODE_RESPONSES else "Chat Completions"
         raise ModelCapabilityError(
             f"{model} does not support function/tool calling through the {route} API"
-            f"{reasoning_effort_context(effort)}. Choose a compatible model or API."
+            f"{reasoning_effort_context(effort)}. Choose a compatible model or API.",
+            setting="actions",
         )
     if web_search and not capability_allowed(model, "web_search", api, effort=effort):
         if api == API_MODE_CHAT_COMPLETIONS:
             raise APIPathError(
                 "Web Search requires the Responses API. Select Responses API mode "
-                "or use a model for which Auto resolves to Responses."
+                "or use a model for which Auto resolves to Responses.",
+                setting="web_search",
             )
         raise _web_search_capability_error(model, api, effort)
     return api
@@ -243,9 +260,9 @@ def select_api_path(
             model, configured_api, tools_required, effort, web_search
         )
 
-    def compatible(api: str) -> bool:
+    def compatible(api: str, *, search: bool = web_search) -> bool:
         try:
-            validate_api_path(model, api, tools_required, effort, web_search)
+            validate_api_path(model, api, tools_required, effort, search)
             return True
         except ModelCapabilityError:
             return False
@@ -258,7 +275,15 @@ def select_api_path(
             if compatible(api):
                 return api
         raise ModelCapabilityError(
-            f"{model} has no supported API path for function/tool calling."
+            f"{model} has no supported API path for function/tool calling.",
+            # Explain a Web Search conflict only if actions would otherwise work.
+            setting="web_search"
+            if web_search
+            and any(
+                compatible(api, search=False)
+                for api in (API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS)
+            )
+            else "actions",
         )
 
     # Unknown/custom models remain conservative and use Responses. Known models

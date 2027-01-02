@@ -192,7 +192,7 @@ async def test_missing_global_stores_still_start_normally(hass, monkeypatch):
 
 @pytest.mark.parametrize("broken_frontend", [False, True])
 async def test_optional_corruption_does_not_block_component_or_management_startup(
-    hass, monkeypatch, broken_frontend
+    hass, monkeypatch, broken_frontend, caplog
 ):
     """Actual global manager getters stay callable after a quarantined load."""
     from unittest.mock import Mock
@@ -247,6 +247,10 @@ async def test_optional_corruption_does_not_block_component_or_management_startu
     integration.async_setup_services.assert_awaited_once_with(hass, {})
     integration.async_setup_debug_ui.assert_awaited_once_with(hass)
     integration.async_setup_management_ui.assert_awaited_once_with(hass)
+    if broken_frontend:
+        assert "incomplete frontend update" in caplog.text
+        assert "restart Home Assistant" in caplog.text
+        assert "missing assets" not in caplog.text
     quiet._store.async_save.assert_not_awaited()
     delayed._store.async_save.assert_not_awaited()
 

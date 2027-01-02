@@ -33,8 +33,10 @@ from .record_timestamps import parse_datetime, stored_timestamp_instant
 from .retrieval_text import (
     _CJK_RUN,
     _LEXICAL_TOKEN,
+    _SEA_RUN,
     bounded_phrase,
     cjk_terms,
+    has_unspaced_script,
     word_character_projection,
     word_tokens,
 )
@@ -200,11 +202,23 @@ class _KnowledgeIndex:
     token_index: dict[str, _Postings]
 
 
+# One candidate posting per affected chunk, including its metadata. This
+# marker never participates in overlap scores or crosses source filters.
+_UNSPACED_POSTING = "script:unspaced"
+
+
+def _indexed_tokens(value: str, exact: set[str] | None = None) -> frozenset[str]:
+    tokens = _search_tokens(value, exact)
+    if has_unspaced_script(value):
+        tokens.add(_UNSPACED_POSTING)
+    return frozenset(tokens)
+
+
 def _index_source(source: KnowledgeSource, index: _KnowledgeIndex) -> None:
     if not source.enabled:
         return
-    title_tokens = frozenset(_search_tokens(source.title))
-    description_tokens = frozenset(_search_tokens(source.description))
+    title_tokens = _indexed_tokens(source.title)
+    description_tokens = _indexed_tokens(source.description)
     metadata_tokens = title_tokens | description_tokens
     normalized_title = _normalize(source.title)
     normalized_description = _normalize(source.description)
@@ -229,7 +243,7 @@ def _index_source(source: KnowledgeSource, index: _KnowledgeIndex) -> None:
             start=start,
             text=text,
             normalized_text=_normalize(phrase_text),
-            tokens=frozenset(_search_tokens(searchable, tokens)),
+            tokens=_indexed_tokens(searchable, tokens),
         )
         key = (source.source_id, chunk_id)
         index.chunks[key] = chunk
@@ -521,6 +535,7 @@ class KnowledgeLibrary:
             offset = max(0, offset)
             normalized_query = _normalize_catalog(query or "")
             query_tokens = _search_tokens(query or "")
+            embedded_query = has_unspaced_script(normalized_query)
 
             sources = [
                 source
@@ -540,7 +555,11 @@ class KnowledgeLibrary:
                         # A one-character identifier must not match inside an
                         # unrelated word or a distinct token such as C++/C#.
                         (
-                            len(normalized_query) > 1
+                            bounded_phrase(
+                                normalized_query, features.normalized_metadata
+                            )
+                            if embedded_query
+                            else len(normalized_query) > 1
                             and normalized_query in features.normalized_metadata
                         )
                         or bool(query_tokens & features.metadata_tokens)
@@ -811,7 +830,11 @@ class KnowledgeLibrary:
             )
 
         candidates: set[tuple[str, int]] = set()
-        for token in query_tokens:
+        embedded_query = has_unspaced_script(normalized_query)
+        candidate_terms = (
+            query_tokens | {_UNSPACED_POSTING} if embedded_query else query_tokens
+        )
+        for token in candidate_terms:
             postings = self._token_index.get(token)
             if postings:
                 if allowed is None:
@@ -848,9 +871,16 @@ class KnowledgeLibrary:
                 title_phrase,
                 description_phrase,
             ) = source_score
-            exact_salient = exact or not exact_terms.isdisjoint(chunk.tokens)
+            content_phrase = bounded_phrase(normalized_query, chunk.normalized_text)
+            embedded_match = embedded_query and (
+                title_phrase or description_phrase or content_phrase
+            )
+            exact_salient = (
+                embedded_match or exact or not exact_terms.isdisjoint(chunk.tokens)
+            )
             if (
                 has_salient_terms
+                and not embedded_match
                 and not salient
                 and salient_terms.isdisjoint(chunk.tokens)
             ):
@@ -860,7 +890,7 @@ class KnowledgeLibrary:
                 score += 8
             if description_phrase:
                 score += 5
-            if bounded_phrase(normalized_query, chunk.normalized_text):
+            if content_phrase:
                 score += 4
             current = best_by_source.get(chunk.source_id)
             if (
@@ -1591,6 +1621,10 @@ def _searchable_chunks(content: str) -> list[tuple[int, str, str, str]]:
             ends.append(match.end())
         return starts, ends
 
+    def continuous(start: int, end: int) -> bool:
+        part = content[start:end]
+        return bool(_CJK_RUN.fullmatch(part) or _SEA_RUN.fullmatch(part))
+
     def bounded_text(
         offset: int, end: int, boundaries: tuple[list[int], list[int]]
     ) -> str:
@@ -1599,14 +1633,19 @@ def _searchable_chunks(content: str) -> list[tuple[int, str, str, str]]:
         last = bisect_left(starts, end) - 1
         left, right = offset, end
         if first <= last:
-            if starts[first] < offset and not _CJK_RUN.fullmatch(
-                content[offset : min(ends[first], end)]
-            ):
+            if starts[first] < offset and not continuous(offset, min(ends[first], end)):
                 left = ends[first]
-            if ends[last] > end and not _CJK_RUN.fullmatch(
-                content[max(starts[last], offset) : end]
-            ):
-                right = starts[last]
+            if ends[last] > end:
+                if not continuous(max(starts[last], offset), end):
+                    right = starts[last]
+                elif unicodedata.category(content[end]).startswith("M"):
+                    # Leave the clipped base and its marks to the overlapping
+                    # chunk. A truncated syllable can be a different word.
+                    while right > left and unicodedata.category(
+                        content[right - 1]
+                    ).startswith("M"):
+                        right -= 1
+                    right = max(left, right - 1)
         return content[left:right]
 
     lexical = word_boundaries(_LEXICAL_TOKEN)

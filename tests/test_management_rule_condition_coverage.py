@@ -46,6 +46,7 @@ async def test_overview_errors_only_expose_details_to_administrators(
         entry=object(),
         subentry=object(),
         is_admin=admin,
+        user_id="viewer",
         message={"action": "detail", "kind": "usage"},
     )
     with pytest.raises(OSError if admin else HomeAssistantError) as caught:
@@ -55,7 +56,7 @@ async def test_overview_errors_only_expose_details_to_administrators(
     else:
         assert str(caught.value) == "Overview status is unavailable. Try again later."
     overview.assert_awaited_once_with(
-        hass, request.entry, request.subentry, is_admin=admin, kind="usage"
+        hass, request.entry, request.subentry, is_admin=admin, kind="usage", user_id="viewer"
     )
     request.message["kind"] = "private"
     with pytest.raises(ValueError, match="kind must be"):

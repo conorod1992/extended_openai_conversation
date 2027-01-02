@@ -497,6 +497,15 @@ async def execute_backend(
                 logger.warning("%s %s", impact, advice)
                 if isinstance(public_error, SanitizedBackendError):
                     public_error.reported = True
+                    # Only the owning native dispatch can attest to refusal.
+                    # Never infer this from backend prose or a failed child.
+                    public_error.native_action_refused = (
+                        attempt is not None
+                        and owns_receipts
+                        and config.get("type") == "native"
+                        and config.get("name") == "execute_service"
+                        and attempt.outcome == "rejected"
+                    )
                 log_handled_failure(logger, diagnostic, error, level=logging.DEBUG)
                 raise public_error from None
             raise

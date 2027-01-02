@@ -134,3 +134,40 @@ def test_empty_fields_are_not_translations(tmp_path, bad):
     path.write_text(json.dumps({"name": bad}))
     with pytest.raises(ValueError, match="expected nonempty text at name"):
         entries(path)
+
+
+def test_equivalent_english_flow_and_panel_fields_use_the_same_names():
+    import re
+
+    panel = (COMPONENT / "frontend/agent-config-editor-base.js").read_text()
+    controls = dict(
+        re.findall(r'(?:select|field|toggle)\(panel,"([^"]+)","([^"]+)"', panel)
+    )
+    for file in ("strings.json", "translations/en.json"):
+        strings = json.loads((COMPONENT / file).read_text())
+        for flow in ("conversation", "ai_task_data"):
+            steps = strings["config_subentries"][flow]["step"]
+            fields = {**steps["init"]["data"], **steps["advanced"]["data"]}
+            for key in (
+                "max_tokens",
+                "temperature",
+                "top_p",
+                "service_tier",
+                "api_mode",
+                "shorten_tool_call_id",
+            ):
+                assert fields[key] == controls[key]
+            if flow == "conversation":
+                for key in (
+                    "continue_conversation",
+                    "max_function_calls_per_conversation",
+                    "context_threshold",
+                    "archive_enabled",
+                ):
+                    assert fields[key] == controls[key]
+                assert fields["prompt"] == "System prompt"
+        services = strings["services"]
+        for key in ("max_tokens", "api_mode"):
+            assert services["query_image"]["fields"][key]["name"] == controls[key]
+            assert key not in services["change_config"]["fields"]
+        assert services["query_image"]["fields"]["prompt"]["name"] == "Prompt"

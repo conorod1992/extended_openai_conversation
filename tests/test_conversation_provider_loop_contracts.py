@@ -802,7 +802,7 @@ async def test_malformed_response_is_terminal_with_recovery_disabled(hass, monke
     result = await invoke()
     assert result.response.error_code is not None
     assert (
-        "REST response parsing failed"
+        "couldn't read the result from that service"
         in result.response.speech["plain"]["speech"]
     )
     assert client.responses.create.await_count == 2

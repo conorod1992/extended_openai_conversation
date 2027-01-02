@@ -113,3 +113,12 @@ Cleanup is best-effort and can retry on later searches even in Lexical mode.
 Hybrid Memory also checks any model identity returned by the embedding endpoint. When a provider repoints an alias and continues to report the same name, an administrator can run the **Rebuild memory embeddings** action for the affected agent. The action removes the saved cache before it reports success. Searches regenerate vectors for readable memories as needed.
 
 Model-facing `memory_update` retains the legacy optional source field. The source field has no admission effect and cannot promote or demote provenance. Omitted source also preserves the stored provenance; mode admission depends on intent, not source. Authenticated Management retains separate, revision-checked editing rights. Content, category, subject and key remain subject to structural type, size and syntax validation. Structurally valid previously stored sensitive content and metadata load normally without content-based deletion, including during failed-save recovery. A legacy storage upgrade validates the complete generation before writing. Malformed siblings preserve the original file behind a repair barrier.
+
+## Finding a saved memory in Management
+
+Search memories with a phrase or separate words. For example, `gate lamp`
+finds “The gate has a broken lamp”. Phrases come first, followed by records
+containing every search word in any order. If nothing matches, Management
+also checks common Latin and Greek spelling variants for whole words of
+at least three characters. This fallback leaves automatic recall, AI tools
+and the stored spelling unchanged.

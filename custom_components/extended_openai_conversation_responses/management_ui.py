@@ -228,6 +228,7 @@ from .management_permissions import (
 from .management_projections import (
     conversation_settings_projection,
     overview_projection,
+    restricted_usage_summary,
     settings_snapshot,
 )
 from .management_request_preview import (
@@ -3295,12 +3296,11 @@ async def async_usage_command(request: _ManagementRequest) -> dict[str, Any]:
     entry_id = request.entry_id
     subentry_id = request.subentry_id
     action = request.message["action"]
+    if action == "summary" and not is_admin:
+        return restricted_usage_summary()
     usage = await async_get_usage(hass, entry_id, subentry_id)
     if action == "summary":
-        result = usage_summary(usage)
-        if not is_admin:
-            result["latest"] = None
-        return result
+        return usage_summary(usage)
     if action == "daily":
         return await usage_daily_page(
             usage,
@@ -4090,7 +4090,11 @@ async def async_overview_command(request: _ManagementRequest) -> dict[str, Any]:
     try:
         if action == "summary":
             result = await async_overview_summary(
-                request.hass, request.entry, request.subentry, is_admin=request.is_admin
+                request.hass,
+                request.entry,
+                request.subentry,
+                is_admin=request.is_admin,
+                user_id=request.user_id,
             )
         elif action == "primary":
             result = await async_overview_primary(
@@ -4103,6 +4107,7 @@ async def async_overview_command(request: _ManagementRequest) -> dict[str, Any]:
                 request.subentry,
                 is_admin=request.is_admin,
                 kind=kind,
+                user_id=request.user_id,
             )
         return overview_projection(result, is_admin=request.is_admin)
     except (HomeAssistantError, RuntimeError, ValueError, OSError) as err:

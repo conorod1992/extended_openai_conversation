@@ -537,7 +537,7 @@ async def test_foreground_chat_checks_azure_prompt_and_choice_filters(
     result = await _say(hass, agent)
     if failure:
         assert result.response.error_code is not None
-        assert "content filtering failed" in json.dumps(result.response.as_dict())
+        assert "couldn't check the reply for safety" in result.response.speech["plain"]["speech"]
         assert text not in json.dumps(result.response.as_dict())
     else:
         assert _speech(result) == text
@@ -640,7 +640,7 @@ async def test_gpt_62_assist_tools_use_responses(hass, monkeypatch, model, api_m
 
     if api_mode == API_MODE_CHAT_COMPLETIONS:
         assert result.response.error_code is not None
-        assert "does not support function/tool calling" in (
+        assert "model can't use actions with the current settings" in (
             result.response.as_dict()["speech"]["plain"]["speech"]
         )
         assert wire.requests == calls == []
@@ -1303,3 +1303,60 @@ async def test_provider_burst_preserves_turns_and_resets_after_success(
     assert (await _say(hass, agent)).response.error_code
     assert sum(warning in msg for msg in caplog.messages) == 2
     assert len(wire.requests) == 8
+
+
+@pytest.mark.parametrize("api", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_filter_speech_and_usage(hass, monkeypatch, api):
+    agent = await _agent(hass, api)
+    if api == API_MODE_RESPONSES:
+        response = _response_object("resp-filter", [])
+        response.update(
+            status="incomplete",
+            incomplete_details={"reason": "content_filter"},
+            usage={"input_tokens": 11, "output_tokens": 3, "total_tokens": 14},
+        )
+        event = {"type": "response.incomplete", "sequence_number": 0, "response": response}
+        reply = f"event: response.incomplete\ndata: {json.dumps(event)}\n\n".encode()
+    else:
+        frame = json.loads(_chat_sse_text("Withheld").splitlines()[0].removeprefix(b"data: "))
+        frame["choices"][0]["finish_reason"] = "content_filter"
+        usage = {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
+        trailer = {**frame, "choices": [], "usage": usage}
+        reply = f"data: {json.dumps(frame)}\n\ndata: {json.dumps(trailer)}\n\ndata: [DONE]\n\n".encode()
+    wire = _install_wire(monkeypatch, agent, [reply])
+    result = await _say(hass, agent)
+    assert result.response.error_code is not None
+    assert result.response.speech["plain"]["speech"] == (
+        "The AI service blocked the reply for safety reasons. Try rephrasing your request."
+    )
+    assert len(wire.requests) == 1
+    run = (await agent._usage.async_backup_data())["runs"][-1]
+    assert run["total_tokens"] == 14
+    assert not run["successful"]
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("duplicate", [True, False])
+async def test_provider_protocol_failure_is_spoken_safely(hass, monkeypatch, api_mode, duplicate):
+    agent = await _agent(hass, api_mode)
+    effects = await _prepare_service(hass)
+    chat = api_mode == API_MODE_CHAT_COMPLETIONS
+    tool = _chat_sse_tool_call if chat else _responses_sse_tool_call
+    if duplicate:
+        replies = [tool(), tool()]
+    else:
+        args = {"arguments": {}} if chat else {"tool_arguments": {}}
+        replies = [tool(name="set_continue_conversation", **args)]
+    wire = _install_wire(monkeypatch, agent, replies)
+    result = await _say(hass, agent)
+    assert result.response.error_code and not result.continue_conversation
+    assert len(effects) == int(duplicate)
+    assert len(wire.requests) == len(replies)
+    speech = result.response.speech["plain"]["speech"]
+    if duplicate:
+        assert speech.startswith("Home Assistant accepted the command. Check the result before repeating")
+        assert "avoid running it twice" in speech
+    else:
+        assert speech == "The AI service requested an action that isn't available."
+    assert _TOOL_CALL_ID not in speech and "set_continue_conversation" not in speech
+    assert not agent._usage.runs[-1].successful

@@ -10,7 +10,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from . import provider_credentials
+from . import management_projections, operational_errors, provider_credentials
 from .agent_config import (
     AGENT_CONFIG_FIELDS,
     PERSISTED_AGENT_DEFAULT_OVERRIDES,
@@ -68,7 +68,7 @@ from .management_setup_health import (
     memory_health_facts,
 )
 from .memory import async_get_memory, get_memory_mode
-from .operational_errors import log_handled_failure, log_recovery
+from .operational_errors import log_handled_failure
 from .read_only import read_only_enabled
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
@@ -397,6 +397,15 @@ async def async_scope_catalog(
     }
 
 
+def _check_overview_runtime(is_admin: bool) -> None:
+    # Old WebSocket handlers can import this module after HACS replaces files.
+    # Never rely on a pre-update public projection for a restricted viewer.
+    if not is_admin and not hasattr(management_projections, "restricted_usage_summary"):
+        raise HomeAssistantError(
+            "Restart Home Assistant to finish updating Extended OpenAI, then reopen Management."
+        )
+
+
 async def async_overview_primary(
     hass: HomeAssistant,
     entry: Any,
@@ -405,6 +414,7 @@ async def async_overview_primary(
     is_admin: bool,
 ) -> dict[str, Any]:
     """Return the cheap authoritative Overview shell without Store initialization."""
+    _check_overview_runtime(is_admin)
     started = perf_counter()
     options = dict(subentry.data)
     function_tools_started = perf_counter()
@@ -483,7 +493,12 @@ async def _async_shared_exposure_count(hass: HomeAssistant) -> int | None:
                 # Report once per scan, even if every shielded waiter has left.
                 # An exception on an abandoned Future would leak to HA's loop.
                 result.set_result(None)
-                log_recovery(
+                if not hasattr(operational_errors, "log_recovery"):
+                    log_handled_failure(
+                        _LOGGER, "Overview exposure count unavailable", err
+                    )
+                    return
+                operational_errors.log_recovery(
                     _LOGGER,
                     "Overview could not count entities exposed to Assist",
                     err,
@@ -501,20 +516,25 @@ async def async_overview_detail(
     *,
     is_admin: bool,
     kind: str,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Load one independent storage-backed Overview detail."""
+    _check_overview_runtime(is_admin)
     entry_id = str(entry.entry_id)
     subentry_id = str(subentry.subentry_id)
     started = perf_counter()
 
     if kind == "usage":
+        if not is_admin:
+            return {
+                "kind": kind,
+                "usage": management_projections.restricted_usage_summary(),
+            }
         manager = await async_get_usage(hass, entry_id, subentry_id)
         usage = usage_summary(manager)
         usage["totals_available"] = getattr(
             manager, "lifetime_available", True
         ) and getattr(manager, "daily_available", True)
-        if not is_admin:
-            usage["latest"] = None
         tokens_today = (
             usage.get("today", {}).get("total_tokens")
             if usage["totals_available"]
@@ -530,13 +550,15 @@ async def async_overview_detail(
     if kind == "memory":
         memory = await async_get_memory(hass, entry_id, subentry_id)
         facts = memory_health_facts(dict(subentry.data), memory, available=True)
+        count = None
+        if not facts["repair_required"]:
+            if is_admin:
+                count = int(memory.memory_count)
+            elif user_id:
+                count = memory.scope_counts().get(user_id, 0)
         return {
             "kind": kind,
-            "agent": {
-                "memory_count": None
-                if facts["repair_required"]
-                else int(memory.memory_count)
-            },
+            "agent": {"memory_count" if is_admin else "personal_memory_count": count},
             "setup_health": {
                 "memory": {
                     **facts,
@@ -659,6 +681,7 @@ async def async_overview_summary(
     subentry: Any,
     *,
     is_admin: bool,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Load and bound the already-selected agent's Overview in one request."""
     started = perf_counter()
@@ -669,7 +692,7 @@ async def async_overview_summary(
         phase = perf_counter()
         try:
             detail = await async_overview_detail(
-                hass, entry, subentry, is_admin=is_admin, kind=kind
+                hass, entry, subentry, is_admin=is_admin, kind=kind, user_id=user_id
             )
             return overview_projection(detail, is_admin=is_admin)
         except Exception as err:

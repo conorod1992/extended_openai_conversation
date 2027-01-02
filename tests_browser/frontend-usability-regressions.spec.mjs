@@ -109,14 +109,14 @@ test("configuration errors survive navigation and reveal collapsed fields withou
   await panel.evaluate(host => {
     const original = host.hass.callWS.bind(host.hass);
     host.hass.callWS = async request => {
-      if (request.section === "configuration" && request.action === "save" && request.config.max_tokens < 1) {
+      if (request.section === "configuration" && request.action === "save" && request.config.max_tokens === 1300) {
         await new Promise(resolve => { window.releaseConfigurationErrors = resolve; });
-        return {valid:false, errors:{max_tokens:"Must be at least 1"}};
+        return {valid:false, errors:{max_tokens:"Server limit changed"}};
       }
       return original(request);
     };
   });
-  await panel.locator("#config-max_tokens").fill("-1");
+  await panel.locator("#config-max_tokens").fill("1300");
   await panel.getByRole("button", {name:"Usage & Maintenance", exact:true}).click();
   await panel.getByRole("button", {name:"Usage data retention", exact:true}).click();
   await expect(panel.getByRole("combobox", {name:"Keep request details for"})).toBeVisible();
@@ -128,11 +128,11 @@ test("configuration errors survive navigation and reveal collapsed fields withou
   await expect.poll(() => panel.evaluate(host => host.shadowRoot.activeElement?.id || "")).toBe("");
   await page.evaluate(() => window.releaseConfigurationErrors());
   const errors = panel.getByRole("region", {name:"Configuration errors", exact:true});
-  await expect(errors).toContainText("Maximum response length: Must be at least 1");
+  await expect(errors).toContainText("Maximum response length: Server limit changed");
   await expect(errors).toBeFocused();
   await errors.getByRole("button").click();
   await expect(panel.locator("#config-max_tokens")).toBeFocused();
-  await expect(panel.locator("#config-max_tokens")).toHaveValue("-1");
+  await expect(panel.locator("#config-max_tokens")).toHaveValue("1300");
   await expect(panel.locator("#config-max_tokens")).toHaveAttribute("aria-invalid", "true");
   const described = await panel.locator("#config-max_tokens").getAttribute("aria-describedby");
   expect(described).toContain("config-max_tokens-description");
@@ -147,7 +147,7 @@ test("configuration errors survive navigation and reveal collapsed fields withou
       ? Promise.resolve({valid:false, errors:{max_function_calls_per_conversation:"Review the limit"}}) : original(request);
   });
   await panel.locator(".general-advanced summary").click();
-  await panel.locator("#config-max_function_calls_per_conversation").fill("-1");
+  await panel.locator("#config-max_function_calls_per_conversation").fill("9");
   await panel.locator(".general-advanced summary").click();
   await panel.locator("#save-config").click();
   await errors.getByRole("button").click();
@@ -158,13 +158,13 @@ test("configuration errors survive navigation and reveal collapsed fields withou
 for (const destination of ["field", "outside", "navigation"]) {
   test(`delayed validation respects newer ${destination} focus`, async ({page}) => {
     const panel = await open(page, "assistant/basics");
-    await panel.locator("#config-max_tokens").fill("-1");
+    await panel.locator("#config-max_tokens").fill("1300");
     await panel.evaluate(host => {
       const original = host.hass.callWS.bind(host.hass);
       host.hass.callWS = async request => {
         if (request.section === "configuration" && request.action === "save") {
           await new Promise(resolve => { window.releaseConfigurationErrors = resolve; });
-          return {valid:false, errors:{max_tokens:"Must be at least 1"}};
+          return {valid:false, errors:{max_tokens:"Server limit changed"}};
         }
         return original(request);
       };
@@ -188,7 +188,7 @@ for (const destination of ["field", "outside", "navigation"]) {
     await page.evaluate(() => window.releaseConfigurationErrors());
     await expect(panel.locator("#configuration-errors")).toBeVisible();
     await expect(target).toBeFocused();
-    expect(await panel.evaluate(host => host._draft.max_tokens)).toBe(-1);
+    expect(await panel.evaluate(host => host._draft.max_tokens)).toBe(1300);
     if (destination === "field") await expect(target).toHaveValue("Newer draft while saving");
   });
 }

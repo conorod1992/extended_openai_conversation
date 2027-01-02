@@ -2,6 +2,12 @@
 
 Extended OpenAI records provider-reported token usage. It does not contain a pricing catalogue, estimate cost, convert currencies, or project bills.
 
+## Who can see activity
+
+The management panel and its WebSocket summaries reserve assistant-wide usage totals for administrators. EOAI records these totals per assistant and cannot reliably separate them by user. Selecting a personal scope does not change how usage is recorded. In Overview, other users see their own long-term memory count. Administrators see the assistant total. Shared memory access is unchanged.
+
+Home Assistant separately controls access to usage sensor entities and their history. Review those permissions if activity totals are sensitive.
+
 ## Provider requests and conversation runs
 
 A **provider request** is one API call. A **conversation run** is one complete user turn, from the start of processing until the final response or error. Tool loops and context summarisation can cause one run to contain several provider requests. Foreground requests, including a preflight context summary needed by the current turn, share that run’s ID. Deferred summaries after a reply remain detached from finalized runs and contribute to aggregate usage. Hybrid Memory embedding calls also count as provider requests, including failed attempts; provider-reported embedding input tokens are included.

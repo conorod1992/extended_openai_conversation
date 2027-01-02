@@ -383,14 +383,24 @@ test("Overview preserves focus, Getting Started progress and dismissal without s
         await new Promise(resolve => { reviewOverview.release = resolve; });
       }
       if (request.kind === "usage") result.usage.lifetime = {total_tokens:0, api_request_count:0, conversation_count:0};
-      if (request.kind === "setup_health") result.setup_health.exposed_entity_count = 0;
-      if (request.action === "primary") result.setup_health.prompt_state = "starter";
+      if (request.kind === "setup_health") {
+        result.setup_health.exposed_entity_count = 7;
+        result.setup_health.function_tools.effective_count = 0;
+      }
+      if (request.action === "primary") {
+        result.setup_health.prompt_state = "starter";
+        result.setup_health.exposed_entities_enabled = false;
+      }
       return result;
     };
     return host._navigate("overview");
   });
   const diagnostics = panel.getByRole("button", {name:"Open Diagnostics"});
   await expect(diagnostics).toBeVisible();
+  const checklist = panel.locator("#eoc-getting-started");
+  await expect(checklist).toContainText("Device list and Function Tools are off");
+  await expect(checklist).toContainText("Starter instructions are currently in use");
+  await expect(checklist).toContainText("1 of 4 setup steps reviewed");
   // Simulate the available width with an expanded HA sidebar on a tablet.
   await panel.locator("#eoc-getting-started").evaluate(card => { card.style.width = "640px"; });
   const action = await diagnostics.boundingBox();

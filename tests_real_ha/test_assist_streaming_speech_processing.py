@@ -822,7 +822,11 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
         error = _final_speech(events)
         assert content not in json.dumps(events)
         assert all(content not in text for text in spoken)
-        assert "content filter" in error
+        assert error == (
+            "The AI service couldn't check the reply for safety, so I withheld it."
+            if decision == "filter-error"
+            else "The AI service blocked the reply for safety reasons. Try rephrasing your request."
+        )
         assert (_progressive_text(events), spoken) == ("", [error])
     else:
         assert _progressive_text(events) == expected
@@ -1021,7 +1025,11 @@ async def test_azure_responses_moderation_precedes_assist_and_tool_dispatch(
         error = _final_speech(events)
         assert content not in json.dumps(events)
         assert all(content not in text for text in spoken)
-        assert "content filter" in error
+        assert error == (
+            "The AI service couldn't check the reply for safety, so I withheld it."
+            if decision == "filter-error" or (streaming and decision == "filter-terminal")
+            else "The AI service blocked the reply for safety reasons. Try rephrasing your request."
+        )
         assert _progressive_text(events) == ""
         assert spoken == [error]
     else:

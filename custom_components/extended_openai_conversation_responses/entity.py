@@ -282,6 +282,7 @@ from .tool_exchange import (
     retained_tool_calls_since,
     validate_retained_tool_calls,
 )
+from .tool_replay_guard import turn_action_receipt
 from .usage import UsageManager, extract_usage
 
 if TYPE_CHECKING:
@@ -1297,7 +1298,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         | None = None,
         camera_route_is_current: Callable[[], bool] | None = None,
         camera_menu: CameraMenu | None = None,
-        recover_output_cutoff: bool = False,
+        cutoff_turn_start_ids: set[int] | None = None,
     ) -> bool | Literal["output_limit"] | None:
         """Generate an answer for the chat log with streaming support."""
         from .provider_credentials import require_provider_restore_complete
@@ -2002,7 +2003,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     rejection = None
                 request_started = time.monotonic()
                 recover_cutoff = (
-                    recover_output_cutoff
+                    cutoff_turn_start_ids is not None
                     and structure_schema is None
                     and not camera_finalizing
                 )
@@ -2277,14 +2278,28 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             )
                             or item.tool_calls
                         ]
+                        # The round boundary excludes effects from previous tool
+                        # rounds. Use the same turn boundary as failure recovery.
+                        receipt = turn_action_receipt(
+                            self, chat_log, cutoff_turn_start_ids or set()
+                        )
                         partial_answer = err.partial_answer
-                        if force_finalizer_only or not partial_answer.strip():
+                        # An incomplete provider draft can contradict the ledger.
+                        # Keep the entire receipt in the notice so streamed speech
+                        # reconciliation cannot drop the repeat warning.
+                        if (
+                            receipt
+                            or force_finalizer_only
+                            or not partial_answer.strip()
+                        ):
                             partial_answer = ""
                         cutoff_notice = (
                             OUTPUT_CUTOFF_NOTICE
                             if partial_answer
                             else OUTPUT_LIMIT_MESSAGE
                         )
+                        if receipt:
+                            cutoff_notice = f"{receipt} {cutoff_notice}"
                         cutoff_answer = (
                             f"{partial_answer}\n\n{cutoff_notice}"
                             if partial_answer

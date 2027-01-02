@@ -83,7 +83,8 @@ async def test_persisted_boolean_sampling_fails_before_transport(
     result = await _converse(hass, agent)
     assert result.response.error_code is not None
     speech = result.response.as_dict()["speech"]["plain"]["speech"]
-    assert f"{parameter}: must be a int or float" in speech
+    setting = "Response creativity" if parameter == "temperature" else "Response diversity"
+    assert speech == f"Ask an administrator to check {setting} in Home Assistant."
     assert not wire.requests
     assert dict(agent.subentry.data) == original
 

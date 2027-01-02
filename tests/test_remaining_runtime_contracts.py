@@ -66,7 +66,9 @@ async def test_local_intent_error_is_recorded_and_never_falls_through_to_provide
         module._ACTIVE_INVOCATION.reset(token)
     assert result.response.error_code is not None
     assert metadata["handled_locally"] is True
-    assert "local action failed" in log.content[-1].content
+    assert log.content[-1].content == result.response.speech["plain"]["speech"]
+    assert "local action failed" not in log.content[-1].content
+    assert "Home Assistant logs" in log.content[-1].content
     entity._async_handle_message_with_ha_tools.assert_not_awaited()
     entity._fire_conversation_finished.assert_called_once()
 

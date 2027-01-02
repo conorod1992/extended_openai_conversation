@@ -121,6 +121,34 @@ function usageStatusKnown(result = {}) {
     && result.load_errors.some((issue) => issue?.key === "usage"));
 }
 
+function accessSummary(facts, reviewed) {
+  const count = facts.exposed_entity_count;
+  const tools = facts.function_tools?.effective_count;
+  const deviceList = facts.exposed_entities_enabled;
+  if (deviceList === false && tools === 0) return {
+    state: reviewed ? "ready" : "pending",
+    value: "Device list and Function Tools are off",
+    detail: "For chat only, leave both off. Assist exposure alone does not grant access.",
+  };
+  if (!Number.isFinite(count) || (deviceList !== true && !(tools > 0))) return {
+    state: "unknown",
+    value: "Assistant access not confirmed",
+    detail: "Review the assistant’s device list, Function Tools and Assist exposure.",
+  };
+  if (count === 0) return {
+    state: "warning",
+    value: "No entities are exposed to Assist",
+    detail: "Review Assist exposure or leave it off for chat only.",
+  };
+  return {
+    state: "ready",
+    value: `${count.toLocaleString()} ${count === 1 ? "entity" : "entities"} exposed to Assist`,
+    detail: deviceList === true
+      ? "The device list is on. Control requires tools and permissions."
+      : "Device access depends on the configured Function Tools and permissions.",
+  };
+}
+
 export function buildGettingStarted({facts = {}, agent = {}, result = {}, reviewState = {}, isAdmin = false} = {}) {
   const review = normalizedReviewState(reviewState);
   if (!isAdmin || facts?.unavailable === true || review.completed || review.dismissed) return null;
@@ -132,13 +160,12 @@ export function buildGettingStarted({facts = {}, agent = {}, result = {}, review
   const provider = providerLabel(runtime.provider || agent.provider);
   const apiMode = apiModeLabel(runtime.configured_api_mode, facts.web_search?.effective_api_mode);
   const promptState = String(facts.prompt_state || "");
-  const exposureCount = facts.exposed_entity_count;
-  const exposureKnown = Number.isFinite(exposureCount);
+  const access = accessSummary(facts, reviewed.has("home_assistant_access"));
 
   const assistantReviewed = Boolean(model);
   const instructionsReviewed = promptState === "custom"
     || (promptState === "starter" && reviewed.has("instructions"));
-  const accessReviewed = (exposureKnown && Number(exposureCount) > 0)
+  const accessReviewed = access.state === "ready"
     || reviewed.has("home_assistant_access");
   const connectionReviewed = reviewed.has("connection_test");
 
@@ -176,16 +203,8 @@ export function buildGettingStarted({facts = {}, agent = {}, result = {}, review
     {
       id: "home_assistant_access",
       reviewed: accessReviewed,
-      state: !exposureKnown ? "unknown" : Number(exposureCount) > 0 ? "ready" : "warning",
       title: "Home Assistant access",
-      value: !exposureKnown
-        ? "Unable to determine Assist exposure"
-        : Number(exposureCount) > 0
-          ? `${Number(exposureCount).toLocaleString()} ${Number(exposureCount) === 1 ? "entity" : "entities"} exposed to Assist`
-          : "No entities are exposed to Assist",
-      detail: Number(exposureCount) > 0
-        ? "Home Assistant already exposes entities that this assistant can work with."
-        : "Review Assist exposure. Leaving this at zero is valid if you only want non-device conversations.",
+      ...access,
       action: STEP_ACTIONS.home_assistant_access,
       actionLabel: "Review access",
     },

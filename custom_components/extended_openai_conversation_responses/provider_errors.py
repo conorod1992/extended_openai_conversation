@@ -610,8 +610,31 @@ def _unreadable_reply(error: BaseException) -> bool:
     }
 
 
+FILTERED_REPLY = (
+    "The AI service blocked the reply for safety reasons. Try rephrasing your request."
+)
+FILTER_UNAVAILABLE = (
+    "The AI service couldn't check the reply for safety, so I withheld it."
+)
+
+
 def provider_assist_message(error: BaseException) -> str:
     """Keep HTTP status, identifiers and configuration guidance out of speech."""
+    if (
+        isinstance(error, ProviderStreamError)
+        and error.type == "incomplete"
+        and error.code == "content_filter"
+    ):
+        return FILTERED_REPLY
+    if isinstance(error, OpenAIError) and getattr(error, "status_code", None) in (
+        None,
+        400,
+    ):
+        code, _ = _provider_labels(error)
+        if code == "content_filter":
+            return FILTERED_REPLY
+        if code == "content_filter_error":
+            return FILTER_UNAVAILABLE
     if isinstance(error, ProviderDeadlineExceeded):
         return "The model reply timed out."
     if _unreadable_reply(error):

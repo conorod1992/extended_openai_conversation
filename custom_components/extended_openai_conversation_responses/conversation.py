@@ -2150,11 +2150,11 @@ class ExtendedOpenAIAgentEntity(
         existing_content = tuple(chat_log.content)
         existing_content_ids = {id(content) for content in existing_content}
         continuation_accepted = False
+        continue_mode = _get_continue_conversation_mode(self.subentry.data)
         try:
             check_aba = getattr(self, "_assert_no_aba_configuration", None)
             if callable(check_aba):
                 check_aba()
-            continue_mode = _get_continue_conversation_mode(self.subentry.data)
             group_session_active = (
                 "function_tools" not in skips
                 and _ACTIVE_TURN.get().function_group_session is not None
@@ -2190,7 +2190,7 @@ class ExtendedOpenAIAgentEntity(
                 prompt_for_admitted_tools=prompt_for_admitted_tools,
                 camera_route_is_current=camera_route,
                 camera_menu=camera_menu,
-                recover_output_cutoff=True,
+                cutoff_turn_start_ids=existing_content_ids,
             )
             continuation_accepted = True
         except asyncio.CancelledError:
@@ -2207,6 +2207,12 @@ class ExtendedOpenAIAgentEntity(
                 err,
                 logger=_LOGGER,
                 provider_log_message="OpenAI conversation request failed",
+                clarification_continues=(
+                    _resolve_continue_conversation(continue_mode, True, True)
+                    if requested_conversation_reset() is None
+                    and not has_unacknowledged_calls(self, chat_log.conversation_id)
+                    else None
+                ),
                 action_receipt=turn_action_receipt(
                     self,
                     chat_log,

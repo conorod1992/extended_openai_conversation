@@ -43,6 +43,7 @@
     "tests_real_ha/test_exact_action_timing_esphome.py",
     "tests_real_ha/test_exposed_attribute_catalog_acceptance.py",
     "tests_real_ha/test_followup_audit_contracts.py",
+    "tests_real_ha/test_followup_clarification.py",
     "tests_real_ha/test_frontend_asset_registration.py",
     "tests_real_ha/test_frontend_backend_version_skew_acceptance.py",
     "tests_real_ha/test_function_execution_composition.py",
@@ -883,6 +884,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "Focused follow-up audit regressions run in the ordinary genuine HA PR acceptance suite."
+    },
+    "tests_real_ha/test_followup_clarification.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "The stable real HA PR suite exercises clarification history, refusals and pending tool changes with controlled provider replies."
     },
     "tests_real_ha/test_followup_audit_contracts.py": {
       "workflow": "real-ha.yml",

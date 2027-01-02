@@ -189,3 +189,24 @@ import {modelFieldPresentation, resetReasoningEffort, webSearchControlState} fro
   panel._result.direct_openai = false;
   assert.equal(tiers("ultrafast").disabledOption("ultrafast"),false);
 }
+
+{
+  const {numericError} = await import("../custom_components/extended_openai_conversation_responses/frontend/configuration-controls.js");
+  const config = {chat_model:"gpt-5.6", api_mode:"auto", reasoning_effort:"low"};
+  const model_capabilities = {limits:{max_output_tokens:128000}, auto_paths:{"low:1:0":"responses", "low:0:0":"chat_completions"}};
+  const panel = {_draft:{...config}, _result:{config, model_capabilities}};
+  const check = value => numericError("max_tokens", value, modelFieldPresentation(panel, "max_tokens", value));
+  assert.ok(check(15));
+  assert.equal(check(16), "");
+  assert.equal(check(128000), "");
+  assert.ok(check(128001));
+  panel._draft.max_function_calls_per_conversation = 0;
+  assert.equal(check(1), "");
+  assert.ok(check(0));
+  panel._draft.api_mode = "responses";
+  assert.ok(check(15));
+  panel._draft.api_mode = "chat_completions";
+  assert.equal(check(15), "");
+  panel._draft.chat_model = "another-model";
+  assert.equal(check(128001), ""); // Never apply another model's ceiling.
+}

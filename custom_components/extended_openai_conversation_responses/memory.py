@@ -54,7 +54,18 @@ from .persistence_hardening import (
 )
 from .provider_errors import provider_failure_category, provider_log_remediation
 from .record_timestamps import parse_datetime, stored_timestamp_instant
-from .retrieval_text import _stem, bounded_phrase, ordered_term_phrase, word_tokens
+from .retrieval_text import (
+    _stem,
+    bounded_phrase,
+    browse_spelling,
+    browse_terms,
+    browse_variants,
+    has_unspaced_script,
+    lexical_tokens,
+    ordered_term_phrase,
+    phrase_offset,
+    word_tokens,
+)
 from .scope import LEGACY_ANONYMOUS_SCOPE_ID
 from .storage_namespaces import MEMORY_PREFIX as STORAGE_KEY_PREFIX
 from .storage_repairs import StorageRepairReporter, report_storage_repair
@@ -1475,32 +1486,14 @@ class PersistentMemory:
             self._ensure_initialized()
             limit = max(1, min(limit, MAX_LIST_LIMIT))
             offset = max(0, offset)
-            folded_query = unicodedata.normalize("NFC", str(query)).casefold()
-            memories = [
+            # Keep matching and sorting off HA's loop. Retain the read lock
+            # through publication so a concurrent reassignment cannot leak a row.
+            owned = [
                 memory
                 for memory in self._memories.values()
                 if memory.user_id == user_id
-                and folded_query
-                in unicodedata.normalize(
-                    "NFC",
-                    " ".join(
-                        str(value or "")
-                        for value in (
-                            memory.content,
-                            memory.category,
-                            memory.source,
-                            memory.subject,
-                            memory.key,
-                        )
-                    ),
-                ).casefold()
             ]
-            memories.sort(
-                key=lambda memory: stored_timestamp_instant(memory.updated_at),
-                reverse=True,
-            )
-            total = len(memories)
-            return memories[offset : offset + limit], total
+            return await asyncio.to_thread(_browse_page, owned, query, limit, offset)
 
     async def async_update(
         self,
@@ -2854,6 +2847,64 @@ def _memory_metadata_schema(*, include_scope: bool) -> dict[str, Any]:
     return schema
 
 
+def _browse_page(
+    owned: list[MemoryRecord],
+    query: str,
+    limit: int,
+    offset: int,
+) -> tuple[list[MemoryRecord], int]:
+    """Rank complete phrases, typed prefixes, then separated words by recency."""
+    folded = unicodedata.normalize("NFC", str(query)).casefold()
+    terms = browse_terms(str(query))
+    variants = browse_variants(terms)
+    exact: list[MemoryRecord] = []
+    partial: list[MemoryRecord] = []
+    separated: list[MemoryRecord] = []
+    alternatives: list[MemoryRecord] = []
+    for memory in owned:
+        text = unicodedata.normalize(
+            "NFC",
+            " ".join(
+                (
+                    memory.content,
+                    memory.category,
+                    memory.source,
+                    memory.subject or "",
+                    memory.key or "",
+                )
+            ),
+        ).casefold()
+        if folded in text:
+            if len(terms) < 2 or bounded_phrase(folded, text):
+                exact.append(memory)
+                continue
+            if phrase_offset(folded, text, browse_prefix=True) >= 0:
+                partial.append(memory)
+                continue
+        if len(terms) > 1 or (
+            variants
+            and not exact
+            and not separated
+            and (not text.isascii() or not folded.isascii())
+        ):
+            words = set(lexical_tokens(text))
+            if terms <= words:
+                separated.append(memory)
+            elif (
+                variants
+                and not exact
+                and not separated
+                and variants <= {browse_spelling(word) for word in words}
+            ):
+                alternatives.append(memory)
+    for group in (exact, partial, separated, alternatives):
+        group.sort(
+            key=lambda item: stored_timestamp_instant(item.updated_at), reverse=True
+        )
+    matches = (exact + partial + separated) or alternatives
+    return matches[offset : offset + limit], len(matches)
+
+
 def _token_list(value: str) -> list[str]:
     from .retrieval_text import cjk_terms, lexical_terms
 
@@ -2911,7 +2962,8 @@ def _snapshot_embedding(
 
 
 _RECALL_SUBJECT_PREFIX = re.compile(
-    r"^(?:(?:where|what)(?: is| are|'s)|where (?:can i find|do i keep)) "
+    r"^(?:(?:where|what|when|who)(?: is| are| was| were|'s)"
+    r"|where (?:can i find|do i keep|did i put)) "
     r"(?:(?:the|my|our) )?"
 )
 
@@ -2931,6 +2983,36 @@ def _exact_recall_topic(topic: str, normalized_query: str) -> str:
     anchors = {_stem(word) for word in words if word not in _STOP_WORDS}
     anchors.difference_update(_AUTOMATIC_MEMORY_FILLER_TERMS)
     return phrase if len(anchors) >= 2 else ""
+
+
+def _contains_subject(terms: Sequence[str], subject: Sequence[str]) -> bool:
+    """Require every term in order, allowing intervening words in the fact."""
+    remaining = iter(terms)
+    return all(word in remaining for word in subject)
+
+
+def _focused_question(query: str) -> str:
+    """Score one explicit recall question independently of adjacent narration."""
+    # Do not detach quoted speech, competing questions or corrections. Keep
+    # every qualifier inside the question and use the original semantic vector.
+    if query.count("?") != 1 or any(c in query for c in '"“”«»\uff1f'):
+        return query
+    before, after = query.split("?")
+    question = re.split(r"(?<=[.!:])\s+", before)[-1].strip()
+    if not _RECALL_SUBJECT_PREFIX.match(_normalize(question)):
+        return query
+    context = before.rstrip().removesuffix(question) + " " + after
+    if re.match(r"\s*(?:for|in|from|with|at|on)\b", after, re.I):
+        return query
+    if re.search(
+        r"\b(?:not|instead|except|actually|rather|ignore|forget|mean|meant|correction|"
+        r"but|only|which|where|what|whose|or)\b|"
+        r"\b(?:when|who)(?:\s+(?:is|are|was|were)|['\u2019]s)\b|n['\u2019]t\b",
+        context,
+        re.I,
+    ):
+        return query
+    return question + "?"
 
 
 def _rank_memory_snapshot(
@@ -2965,14 +3047,36 @@ def _rank_memory_snapshot(
     if not corpus or (not query_tokens and not (hybrid and query_embedding)):
         return []
     topic = _recall_topic(query)
+    focused = _focused_question(topic)
+    subject_terms: list[str] = []
+    if focused != topic:
+        subject = _RECALL_SUBJECT_PREFIX.sub("", _normalize(focused)).removesuffix(
+            " again"
+        )
+        # Count original words, not generated aliases, as independent anchors.
+        if (
+            len(
+                {_stem(word) for word in subject.split() if word not in _STOP_WORDS}
+                - _AUTOMATIC_MEMORY_FILLER_TERMS
+            )
+            >= 2
+        ):
+            subject_terms = _token_list(subject)
+            topic = focused
     topic_terms = (
         _token_list(topic)[:MAX_MEMORY_SEARCH_QUERY_TERMS] if topic != query else []
+    )
+    # A category in the surrounding story (e.g. "home") can clear the
+    # lexical threshold by itself. Only boost metadata in the actual question.
+    metadata_tokens = (
+        set(topic_terms) if automatic_recall and subject_terms else query_tokens
     )
     topic_weights = _bm25_term_weights(topic_terms)
     # In a tiny corpus even two exact matches can have very little IDF.
     # Preserve the existing phrase bonus for a complete, bounded subject.
     # Partial matches still have to pass the normal BM25 and topic gates.
     normalized_query = _normalize(query)
+    embedded_query = has_unspaced_script(normalized_query)
     exact_topic = _exact_recall_topic(
         _normalize(topic) if topic_terms else normalized_query, normalized_query
     )
@@ -3047,17 +3151,17 @@ def _rank_memory_snapshot(
             candidate_weights = previous_weights if previously_eligible else None
             candidate_bm25 = previous_bm25 if previously_eligible else base_bm25
         lexical = _score_prepared_bm25(candidate_bm25, terms, average_length)
-        lexical += _metadata_bonus(query_tokens, memory, candidate_weights)
+        lexical += _metadata_bonus(metadata_tokens, memory, candidate_weights)
         previous_lexical = None
         if previously_eligible and candidate_weights != previous_weights:
             previous_lexical = _score_prepared_bm25(
                 previous_bm25, terms, average_length
-            ) + _metadata_bonus(query_tokens, memory, previous_weights)
+            ) + _metadata_bonus(metadata_tokens, memory, previous_weights)
         normalized_content = _normalize(memory.content)
         phrase_bonus = 0.0
         if (
             normalized_query
-            and query_tokens & token_set
+            and (embedded_query or query_tokens & token_set)
             and (
                 bounded_phrase(normalized_query, normalized_content)
                 or (exact_topic and bounded_phrase(exact_topic, normalized_content))
@@ -3081,10 +3185,16 @@ def _rank_memory_snapshot(
         if (
             lexical < MIN_LEXICAL_RELEVANCE_SCORE
             and topic_weights
-            and sum(
-                weight for term, weight in topic_weights.items() if term in token_set
+            and (
+                _contains_subject(terms, subject_terms)
+                if subject_terms
+                else sum(
+                    weight
+                    for term, weight in topic_weights.items()
+                    if term in token_set
+                )
+                >= 2.5
             )
-            >= 2.5
         ):
             topic_lexical = _score_prepared_bm25(topic_bm25, terms, average_length)
             if topic_lexical >= MIN_LEXICAL_RELEVANCE_SCORE:
@@ -3101,6 +3211,8 @@ def _rank_memory_snapshot(
         fuzzy_pairs = len(query_tokens) * len(token_set)
         if (
             lexical <= 0
+            # One edit can remove a vowel or tone mark and change the word.
+            and not embedded_query
             and 0 < fuzzy_pairs <= fuzzy_pairs_remaining
             and (
                 allow_fuzzy_only

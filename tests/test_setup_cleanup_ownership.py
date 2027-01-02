@@ -101,10 +101,11 @@ async def test_setup_retries_asset_failure_and_preserves_identities(monkeypatch)
 
 
 async def test_shared_versioned_assets_retry_and_register_once(monkeypatch):
-    register = AsyncMock(side_effect=[RuntimeError("HTTP unavailable"), None])
+    register = Mock(side_effect=[RuntimeError("HTTP unavailable"), None])
     hass = SimpleNamespace(
         data={},
-        http=SimpleNamespace(async_register_static_paths=register),
+        bus=Mock(),
+        http=SimpleNamespace(register_view=register),
         async_add_executor_job=AsyncMock(side_effect=lambda callback: callback()),
     )
     with pytest.raises(RuntimeError, match="HTTP unavailable"):
@@ -113,12 +114,13 @@ async def test_shared_versioned_assets_retry_and_register_once(monkeypatch):
         frontend_assets.frontend_entry_url(hass, "management")
     await frontend_assets.async_register_frontend_assets(hass)
     await frontend_assets.async_register_frontend_assets(hass)
-    assert register.await_count == 2
+    assert register.call_count == 2
     assert hass.async_add_executor_job.await_count == 2
-    asset = register.await_args.args[0][0]
-    assert asset.cache_headers is True
+    asset = register.call_args.args[0]
+    assert asset.assets
+    await hass.bus.async_listen_once.call_args.args[1](None)
     assert frontend_assets.frontend_entry_url(hass, "management").startswith(
-        asset.url_path + "/assets/management-"
+        asset.url.split("{")[0] + "management-"
     )
 
 

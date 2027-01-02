@@ -947,7 +947,7 @@
         "requests": "tests/test_management_history_runtime.py::test_usage_requests_routes_with_pagination",
         "retention": "tests/test_management_ui.py::test_usage_dispatch_covers_all_read_routes",
         "runs": "tests_real_ha/test_management_history_runtime.py::test_history_command_empty_returns_stable_empty_payload",
-        "summary": "tests/test_management_permissions.py::test_usage_summary_keeps_aggregates_and_only_exposes_admin_latest"
+        "summary": "tests/test_management_permissions.py::test_usage_summary_only_exposes_agent_aggregates_to_admin"
       },
       "durability_evidence": {
         "clear_details": {

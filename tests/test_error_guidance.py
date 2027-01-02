@@ -20,6 +20,8 @@ from custom_components.extended_openai_conversation_responses.exceptions import 
     ParseArgumentsFailed,
 )
 from custom_components.extended_openai_conversation_responses.public_errors import (
+    RepeatProblem,
+    RepeatRefusal,
     SanitizedBackendError,
     SanitizedTemplateError,
 )
@@ -125,12 +127,75 @@ def test_burst_is_scoped_bounded_and_recovers(monkeypatch, caplog, status):
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
+        (
+            HomeAssistantError("Provider repeated a completed tool call id"),
+            "avoid running it twice",
+        ),
+        (
+            HomeAssistantError(f"Provider returned duplicate tool call id `{PRIVATE}`"),
+            "safely match",
+        ),
+        (
+            HomeAssistantError("Provider returned an invalid tool call id"),
+            "safely match",
+        ),
+        (
+            HomeAssistantError(
+                "Provider tool loop exceeded the safety limit of 8 requests with 2 unresolved tool result(s)"
+            ),
+            "safety limit",
+        ),
+        (runtime.FunctionCallLimitReached(PRIVATE), "action limit"),
+        (HomeAssistantError(f"Tool `{PRIVATE}` was not advertised"), "isn't available"),
+        (
+            HomeAssistantError(f"Tool `{PRIVATE}` was not advertised for finalization"),
+            "isn't available",
+        ),
+        (
+            HomeAssistantError("Agent configuration changed during this request"),
+            "settings changed",
+        ),
+        (
+            HomeAssistantError("History access changed during this request"),
+            "Access changed",
+        ),
+        (
+            HomeAssistantError("Scheduled Action could not be saved"),
+            "Check the schedule",
+        ),
+        (
+            HomeAssistantError("OpenAI could not complete the camera inspection"),
+            "checking the camera",
+        ),
+        (runtime.EffectOutcomeUnknown(PRIVATE), "may have taken effect"),
+        (
+            runtime.EffectOutcomeUnknown(PRIVATE, lookup_failed=True),
+            "Check for earlier changes",
+        ),
+        (runtime.EffectResultUnavailable(PRIVATE), "acknowledged the request"),
+        (runtime.FunctionResponseParseError(PRIVATE), "read the result"),
+        (HomeAssistantError(runtime.NO_BROADCAST_TARGETS), "available speaker"),
+        (
+            HomeAssistantError(
+                "Home Assistant tool arguments do not match the requested schema"
+            ),
+            "use those details",
+        ),
+        (
+            HomeAssistantError(
+                f"{PRIVATE} does not support function/tool calling through the test API"
+            ),
+            "can't use actions",
+        ),
+        (RepeatRefusal(RepeatProblem.CHANGED), "wait one minute"),
+        (runtime.AgentConfigError(PRIVATE, PRIVATE), "assistant settings"),
+        (runtime.BasicProviderSettingError(PRIVATE), "model settings"),
         (FunctionValidationInfrastructureError(PRIVATE), "finish checking"),
         (FunctionNotFound(PRIVATE), "isn't available"),
         (ParseArgumentsFailed(PRIVATE), "understand the details"),
         (HomeAssistantError("query must not be blank"), "search for"),
         (HomeAssistantError("Missing required function input: query"), "search for"),
-        (HomeAssistantError("Missing required function input: list"), "Which actions"),
+        (HomeAssistantError("Missing required function input: list"), "actions"),
         (
             HomeAssistantError("Function input `limit` must be at most 100"),
             "100 results",
@@ -143,10 +208,30 @@ def test_burst_is_scoped_bounded_and_recovers(monkeypatch, caplog, status):
             HomeAssistantError("Function input `offset` must be at least 0"),
             "zero or higher",
         ),
-        (HomeAssistantError("Unknown function input: " + PRIVATE), "clarify"),
+        (HomeAssistantError("Unknown function input: " + PRIVATE), "those details"),
         (
             HomeAssistantError("Use an exact scheduled action ID for cancellation"),
             "cancel",
+        ),
+        (HomeAssistantError("OpenAI response incomplete: content_filter"), "blocked"),
+        (
+            HomeAssistantError(
+                "OpenAI response was blocked by the provider content filter"
+            ),
+            "blocked",
+        ),
+        (
+            HomeAssistantError(
+                "Provider content filtering failed; response cannot be trusted"
+            ),
+            "withheld",
+        ),
+        (HomeAssistantError("OpenAI response incomplete: " + PRIVATE), "stopped"),
+        (
+            HomeAssistantError(
+                "Function Tool configuration changed during the provider request; the pending tool call was stopped"
+            ),
+            "settings changed",
         ),
         (runtime.TimingClarificationRequired(), "when"),
         (SanitizedBackendError(), "Check the result"),
@@ -162,9 +247,11 @@ def test_known_tool_and_stream_errors_preserve_receipt(error, expected, caplog):
         SimpleNamespace(language="en", conversation_id="c"),
         SimpleNamespace(),
         error,
+        clarification_continues=True,
         action_receipt="Home Assistant accepted the command.",
     )
     speech = result.response.speech["plain"]["speech"]
+    assert not result.continue_conversation
     assert speech.startswith("Home Assistant accepted the command.")
     assert expected in speech
     assert PRIVATE not in speech + caplog.text
@@ -237,3 +324,229 @@ def test_deadline_grouping_preserves_the_affected_setting(caplog):
     assert len(caplog.messages) == 2
     assert "Model reply limit" in caplog.messages[0]
     assert "Satellite reply limit" in caplog.messages[1]
+
+
+@pytest.mark.parametrize("kind", ["incomplete", "provider_error"])
+def test_filter_code_is_not_spoken(kind):
+    error = provider.ProviderStreamError(
+        PRIVATE, code="content_filter", error_type=kind
+    )
+    assert provider.provider_assist_message(error) == provider.FILTERED_REPLY
+
+
+@pytest.mark.parametrize("continue_mode", [True, False, None])
+def test_clarification_history_respects_action_safety_and_listening(continue_mode):
+    entity = SimpleNamespace(
+        entity_id="conversation.test", _fire_conversation_finished=Mock()
+    )
+    chat_log = SimpleNamespace(conversation_id="generated", content=[])
+    result = runtime._conversation_error_result(
+        entity,
+        SimpleNamespace(language="en", conversation_id=None),
+        chat_log,
+        HomeAssistantError("Missing required function input: list"),
+        clarification_continues=continue_mode,
+    )
+    assert result.continue_conversation is (continue_mode is True)
+    if continue_mode is None:
+        assert result.conversation_id is None
+        assert not chat_log.content
+    else:
+        assert result.conversation_id == "generated"
+        assert [item.content for item in chat_log.content] == [
+            "Which actions should I perform?"
+        ]
+
+
+def test_native_refusal_guidance_distinguishes_uncertain_actions():
+    refusal = SanitizedBackendError()
+    refusal.native_action_refused = True
+    assert "availability and access" in runtime._resident_guidance(refusal)[0]
+    assert "Check the result" in runtime._resident_guidance(SanitizedBackendError())[0]
+
+
+def test_unrecognized_failure_keeps_diagnostics_out_of_speech_and_logs(caplog):
+    error = HomeAssistantError(f"SDK schema from /config/{PRIVATE}")
+    entity = SimpleNamespace(_fire_conversation_finished=Mock())
+    result = runtime._conversation_error_result(
+        entity,
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        error,
+        clarification_continues=True,
+    )
+    assert result.response.error_code
+    assert not result.continue_conversation
+    speech = result.response.speech["plain"]["speech"]
+    assert (
+        speech
+        == "I couldn't complete that request. Check the Home Assistant logs for details."
+    )
+    assert "Conversation failed" in caplog.text
+    assert PRIVATE not in speech + caplog.text
+
+
+def test_unavailable_result_without_receipt_still_warns_against_repeating():
+    result = runtime._conversation_error_result(
+        SimpleNamespace(_fire_conversation_finished=Mock()),
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        runtime.EffectResultUnavailable(PRIVATE),
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert "acknowledged the request" in speech and PRIVATE not in speech
+    assert speech.count("Check the result before repeating") == 1
+
+
+def test_fixed_action_reasons_are_exact_and_private(caplog):
+    caplog.set_level(logging.DEBUG)
+    message = "Targetless lookups must run alone and immediately"
+    assert (
+        "separately and immediately"
+        in runtime._resident_guidance(HomeAssistantError(message))[0]
+    )
+    for _ in range(2):
+        operations.log_handled_failure(LOGGER, "Lookup", HomeAssistantError(message))
+    assert caplog.text.count("cannot be scheduled or batched") == 2
+    caplog.clear()
+    for error in (
+        HomeAssistantError(message + PRIVATE),
+        HomeAssistantError(message, PRIVATE),
+        HomeAssistantError(object()),
+    ):
+        operations.log_handled_failure(LOGGER, "Lookup", error)
+    assert "cannot be scheduled" not in caplog.text
+    assert PRIVATE not in caplog.text
+    error = HomeAssistantError("Unable to read attachment")
+    assert "file availability" in runtime._resident_guidance(error)[1]
+
+
+def test_local_handoff_does_not_ask_for_an_answer(monkeypatch):
+    monkeypatch.setattr(
+        runtime, "current_rule_handoff", lambda _: SimpleNamespace(power_key="light")
+    )
+    result = runtime._conversation_error_result(
+        SimpleNamespace(_fire_conversation_finished=Mock()),
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        HomeAssistantError("Missing required function input: action_id"),
+        clarification_continues=True,
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert speech.startswith("Home Assistant accepted the command in the local rule.")
+    assert "before repeating" in speech and "cancel" in speech
+    assert "?" not in speech and not result.continue_conversation
+
+
+@pytest.mark.parametrize(
+    ("model", "api", "extra", "reason"),
+    [
+        ("gpt-5.1", "responses", {"reasoning_effort": PRIVATE}, "reasoning effort"),
+        (
+            "gpt-5.1",
+            "chat_completions",
+            {"reasoning_effort": "xhigh"},
+            "reasoning effort",
+        ),
+        ("o1-mini", "auto", {}, "tool support"),
+        ("gpt-5.1", "responses", {"service_tier": PRIVATE}, "processing tier"),
+    ],
+)
+def test_wrapped_capability_guidance(model, api, extra, reason, caplog):
+    from custom_components.extended_openai_conversation_responses.request import (
+        build_provider_request_snapshot,
+    )
+
+    with pytest.raises(HomeAssistantError) as caught:
+        build_provider_request_snapshot(
+            {"chat_model": model, "api_mode": api, **extra}, {}, tools_required=True
+        )
+    # Configuration generator proofs also rely on the original exception class.
+    assert type(caught.value.__cause__) is runtime.ModelCapabilityError
+    caplog.set_level(logging.DEBUG)
+    result = runtime._conversation_error_result(
+        SimpleNamespace(_fire_conversation_finished=Mock()),
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        caught.value,
+        clarification_continues=True,
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert (
+        "can't use actions" if reason == "tool support" else "model settings"
+    ) in speech
+    assert reason in caplog.text
+    assert PRIVATE not in speech + caplog.text
+    assert model not in speech
+    assert not result.continue_conversation
+
+
+def test_unclassified_model_error_does_not_expose_details():
+    from custom_components.extended_openai_conversation_responses.model_capabilities import (
+        ModelCapabilityError,
+    )
+
+    error = HomeAssistantError(PRIVATE)
+    error.__cause__ = ModelCapabilityError(PRIVATE)
+    speech, advice = runtime._resident_guidance(error)
+    assert "model settings" in speech
+    assert PRIVATE not in speech + advice
+
+
+@pytest.mark.parametrize(
+    ("model", "api", "effort", "tools", "web_problem"),
+    [
+        ("gpt-5.1", "chat_completions", None, False, True),
+        ("o1-mini", "responses", None, False, True),
+        ("gpt-5-mini", "responses", "minimal", False, True),
+        ("gpt-5-mini", "auto", "minimal", True, True),
+        ("o1-mini", "auto", None, True, False),
+    ],
+)
+def test_web_search_log_targets_the_blocking_setting(
+    model, api, effort, tools, web_problem, caplog
+):
+    from custom_components.extended_openai_conversation_responses.request import (
+        build_provider_request_snapshot,
+    )
+
+    with pytest.raises(HomeAssistantError) as caught:
+        build_provider_request_snapshot(
+            dict(
+                chat_model=model, api_mode=api, reasoning_effort=effort, web_search=True
+            ),
+            {"api_provider": "openai"},
+            tools_required=tools,
+        )
+    result = runtime._conversation_error_result(
+        SimpleNamespace(_fire_conversation_finished=Mock()),
+        SimpleNamespace(language="en", conversation_id="c"),
+        SimpleNamespace(),
+        caught.value,
+        clarification_continues=True,
+    )
+    speech = result.response.speech["plain"]["speech"]
+    assert ("Disable Web Search" in caplog.text) == web_problem
+    assert ("tool support" in caplog.text) != web_problem
+    assert "response length" not in caplog.text
+    assert model not in speech + caplog.text
+    assert "API" not in speech
+
+
+@pytest.mark.parametrize(
+    ("api", "entry", "model"),
+    [
+        ("chat_completions", {}, "gpt-5.1"),
+        ("responses", {"base_url": "https://example.invalid"}, "gpt-5.1"),
+        ("responses", {"api_provider": "openai"}, "unlisted-model"),
+    ],
+)
+def test_web_search_guard_advice(api, entry, model):
+    from custom_components.extended_openai_conversation_responses.request import (
+        build_web_search_tool,
+    )
+
+    with pytest.raises(HomeAssistantError) as caught:
+        build_web_search_tool({"web_search": True, "chat_model": model}, api, entry)
+    assert "Disable Web Search" in runtime._resident_guidance(caught.value)[1]
+    assert runtime._resident_guidance(HomeAssistantError("Disable Web Search")) is None

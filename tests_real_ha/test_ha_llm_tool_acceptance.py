@@ -514,7 +514,10 @@ async def test_real_ha_timer_handles_non_object_provider_arguments(
                 if item.get("call_id" if responses else "tool_call_id") == "invalid-timer"
                 and (not responses or item["type"] == "function_call_output")
             )
-        assert "arguments do not match the requested schema" in error
+        if recovery:
+            assert error == "I couldn't use those details for that Home Assistant action."
+        else:
+            assert "arguments do not match the requested schema" in error
         assert not hass.data[timers.TIMER_DATA].timers
         event.assert_not_called()
     finally:

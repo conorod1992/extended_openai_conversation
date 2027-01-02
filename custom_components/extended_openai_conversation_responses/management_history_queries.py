@@ -18,13 +18,11 @@ from .conversation_archive import (
     ArchiveSession,
     ArchiveTurn,
     ConversationArchive,
+    _archive_scorer,
     _excerpt_with_match,
     _local_date_bounds,
-    _normalize,
     _parse_time,
-    _search_features,
     _search_result_date,
-    _tokens,
     _turn_payload,
 )
 from .management_result_limits import (
@@ -36,6 +34,12 @@ from .management_result_limits import (
     MANAGEMENT_USAGE_PAGE_MAX,
     page_from_iterable,
     page_metadata,
+)
+from .retrieval_text import (
+    browse_spelling,
+    browse_terms,
+    browse_variants,
+    lexical_tokens,
 )
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
 from .usage import (
@@ -430,47 +434,62 @@ def _archive_search_sync(
     limit: int,
     time_zone: Any,
 ) -> dict[str, Any]:
-    query_tokens = _tokens(query)
-    normalized_query = _normalize(query)
+    score_turn = _archive_scorer(query)
     start, end = _local_date_bounds(start_date, end_date, time_zone)
     keep = offset + limit
-    heap: list[tuple[float, datetime, str, str, Any, Any, int]] = []
+    heap: list[tuple[float, datetime, str, str, Any, Any, int, str]] = []
     total = 0
-    for session in sessions.values():
-        if session.scope_id != scope_id or session.retention_state != "retained":
-            continue
-        for turn_index, turn in enumerate(turns_by_session.get(session.session_id, ())):
-            timestamp = _parse_time(turn.timestamp)
-            if (start_date or end_date) and not (start <= timestamp < end):
+    # Only widen an empty search. Apply the same ownership, dates, result
+    # budget and pagination on both passes, using one immutable snapshot.
+    variants: set[str] = set()
+    while True:
+        for session in sessions.values():
+            if session.scope_id != scope_id or session.retention_state != "retained":
                 continue
-            normalized_combined, tokens = _search_features(turn)
-            overlap = len(query_tokens & tokens)
-            literal_match = bool(
-                normalized_query
-                and f" {normalized_query} " in f" {normalized_combined} "
-            )
-            if query_tokens:
-                if not overlap and not literal_match:
+            for turn_index, turn in enumerate(
+                turns_by_session.get(session.session_id, ())
+            ):
+                timestamp = _parse_time(turn.timestamp)
+                if (start_date or end_date) and not (start <= timestamp < end):
                     continue
-            elif not literal_match:
-                continue
-            score = overlap / max(1, len(query_tokens))
-            if literal_match:
-                score += 2
-            total += 1
-            candidate = (
-                score,
-                timestamp,
-                session.session_id,
-                turn.turn_id,
-                session,
-                turn,
-                turn_index,
-            )
-            if len(heap) < keep:
-                heappush(heap, candidate)
-            elif candidate[:4] > heap[0][:4]:
-                heapreplace(heap, candidate)
+                anchor = query
+                if variants:
+                    if (
+                        query.isascii()
+                        and turn.user_text.isascii()
+                        and turn.assistant_text.isascii()
+                    ):
+                        continue
+                    words = lexical_tokens(f"{turn.user_text} {turn.assistant_text}")
+                    matches = {browse_spelling(word): word for word in words}
+                    if not variants <= matches.keys():
+                        continue
+                    anchor = matches[min(variants)]
+                    score = 1.0
+                else:
+                    score = score_turn(turn)
+                if not score:
+                    continue
+                total += 1
+                candidate = (
+                    score,
+                    timestamp,
+                    session.session_id,
+                    turn.turn_id,
+                    session,
+                    turn,
+                    turn_index,
+                    anchor,
+                )
+                if len(heap) < keep:
+                    heappush(heap, candidate)
+                elif candidate[:4] > heap[0][:4]:
+                    heapreplace(heap, candidate)
+        if total or variants:
+            break
+        variants = browse_variants(browse_terms(query))
+        if not variants:
+            break
     ranked = sorted(heap, key=lambda item: item[:4], reverse=True)
     page = ranked[offset : offset + limit]
     records = [
@@ -479,9 +498,9 @@ def _archive_search_sync(
             turn,
             turn_index,
             _search_result_date(timestamp, time_zone),
-            query,
+            anchor,
         )
-        for _, timestamp, _, _, session, turn, turn_index in page
+        for _, timestamp, _, _, session, turn, turn_index, anchor in page
     ]
     return {
         "results": records,

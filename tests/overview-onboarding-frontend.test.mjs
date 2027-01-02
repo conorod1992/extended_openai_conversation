@@ -34,6 +34,7 @@ const baseFacts = {
   },
   prompt_state: "starter",
   exposed_entity_count: 0,
+  exposed_entities_enabled: true,
   web_search: {effective_api_mode: "chat_completions"},
 };
 
@@ -85,6 +86,27 @@ assert.ok(emptyPrompt);
 const emptyInstructions = emptyPrompt.steps.find((step) => step.id === "instructions");
 assert.equal(emptyInstructions.reviewed, false, "an actually empty prompt remains blocking before onboarding is completed");
 assert.equal(emptyInstructions.state, "warning");
+
+function accessStep(overrides, reviewed = []) {
+  const view = buildGettingStarted({
+    facts: {...baseFacts, exposed_entity_count: 7, exposed_entities_enabled: false, ...overrides},
+    agent, result: freshResult, reviewState: {seen: true, reviewed}, isAdmin: true,
+  });
+  return view.steps.find(step => step.id === "home_assistant_access");
+}
+
+const noTools = {function_tools: {enabled_count: 3, effective_count: 0}};
+const chatOnly = accessStep(noTools);
+assert.equal(chatOnly.reviewed, false);
+assert.equal(chatOnly.state, "pending");
+assert.match(chatOnly.value, /Device list and Function Tools are off/);
+assert.equal(accessStep(noTools, ["home_assistant_access"]).reviewed, true);
+assert.equal(accessStep({...noTools, exposed_entities_enabled: true}).reviewed, true);
+assert.equal(accessStep({function_tools: {effective_count: 1}}).reviewed, true);
+assert.equal(accessStep({function_tools: {effective_count: 1}, exposed_entity_count: 0}).reviewed, false);
+assert.equal(accessStep({function_tools: {loading: true}}).reviewed, false);
+assert.equal(accessStep({function_tools: {unavailable: true}}).state, "unknown");
+assert.equal(accessStep({...noTools, exposed_entities_enabled: undefined}).state, "unknown");
 
 const configured = buildGettingStarted({
   facts: {...baseFacts, prompt_state:"custom", exposed_entity_count:4},

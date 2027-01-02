@@ -92,6 +92,18 @@ from tests_real_ha.test_provider_wire_e2e import (
 _NAME = "execute_services"
 
 
+def _assert_clarification(result, *, action_ran=False):
+    """Ask for clarification only when no sibling effect needs acknowledgement."""
+    if action_ran:
+        assert result.response.error_code is not None
+        assert not result.continue_conversation
+        speech = result.response.speech["plain"]["speech"]
+        assert "Please confirm" not in speech and "?" not in speech
+    else:
+        assert result.response.error_code is None
+        assert result.continue_conversation and result.conversation_id
+
+
 def _wire_result(api_mode, request, call_id):
     body = request["body"]
     if api_mode == API_MODE_RESPONSES:
@@ -288,7 +300,7 @@ async def test_malformed_schedulable_call_requires_clarification(
     assert hass.states.get(target).state == "off"
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
     assert len(wire.requests) == 1
-    assert result.response.error_code
+    _assert_clarification(result)
     assert (
         "confirm which action should run and when"
         in result.response.as_dict()["speech"]["plain"]["speech"]
@@ -356,7 +368,7 @@ async def test_unconsumed_timing_never_dispatches_or_enters_argument_recovery(
     assert hass.states.get(target).state == "off"
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
     assert len(wire.requests) == 1
-    assert result.response.error_code
+    _assert_clarification(result)
     assert (
         "confirm which action should run and when"
         in result.response.as_dict()["speech"]["plain"]["speech"]
@@ -494,7 +506,7 @@ async def test_native_action_records_cannot_drop_future_timing(
     assert hass.states.get(target).state == "off"
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
     assert len(wire.requests) == 1
-    assert result.response.error_code
+    _assert_clarification(result, action_ran=bool(independent))
     assert (
         "confirm which action should run and when"
         in result.response.as_dict()["speech"]["plain"]["speech"]
@@ -728,7 +740,7 @@ async def test_forwarded_native_timing_is_visible_before_dispatch_and_queueing(
         assert hass.states.get(target).state == "on"
     else:
         assert [job.due_at for job in manager._records.values()] == []
-        assert result.response.error_code
+        _assert_clarification(result, action_ran=bool(calls))
         assert (
             "confirm which action should run and when"
             in result.response.as_dict()["speech"]["plain"]["speech"]
@@ -896,7 +908,7 @@ async def test_native_consumed_timing_paths(
         assert hass.states.get(target).state == "on"
     else:
         assert [job.due_at for job in manager._records.values()] == []
-        assert result.response.error_code
+        _assert_clarification(result, action_ran=bool(calls))
         assert (
             "confirm which action should run and when"
             in result.response.as_dict()["speech"]["plain"]["speech"]
@@ -1085,7 +1097,7 @@ async def test_native_timing_admission_uses_typed_projection(
         assert hass.states.get(target).state == "on"
     else:
         assert [job.due_at for job in manager._records.values()] == []
-        assert result.response.error_code
+        _assert_clarification(result, action_ran=bool(calls))
         assert (
             "confirm which action should run and when"
             in result.response.as_dict()["speech"]["plain"]["speech"]
@@ -1386,7 +1398,7 @@ async def test_active_custom_contract_can_consume_business_timing(
     result = await _converse(hass, agent, "Use the business metadata")
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
     if declaration in {"inactive", "inactive-ref"}:
-        assert result.response.error_code
+        _assert_clarification(result)
         assert len(wire.requests) == 1
     else:
         assert _speech(result) == "Done."
@@ -1552,7 +1564,7 @@ async def test_unavailable_timed_action_guards_earlier_immediate_write(
     assert hass.states.get(target).state == "off"
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
     assert len(wire.requests) == 1
-    assert result.response.error_code
+    _assert_clarification(result)
     assert (
         "confirm which action should run and when"
         in result.response.as_dict()["speech"]["plain"]["speech"]
@@ -1998,7 +2010,7 @@ async def test_unidentified_future_prevents_an_early_write(
         ],
     )
     result = await _converse(hass, agent, "Set the brightness later")
-    assert result.response.error_code
+    _assert_clarification(result)
     assert "confirm which action should run and when" in json.dumps(
         result.response.as_dict()
     )
@@ -2813,7 +2825,7 @@ async def test_unmatched_native_list_closes_recovery_and_guards_unknown_future(
     result = await _converse(
         hass, agent, "Turn the first light off and the other light off now"
     )
-    assert result.response.error_code
+    _assert_clarification(result, action_ran=mode != "at")
     assert len(wire.requests) == 1
     assert [call.data["entity_id"] for call in calls] == (
         [] if mode == "at" else [[other]]
@@ -2942,7 +2954,7 @@ async def test_indeterminate_timing_requires_clarification(
     )
     result = await _converse(hass, agent, "Turn the light off")
     if shape == "invalid-json":
-        assert result.response.error_code
+        _assert_clarification(result)
         assert len(wire.requests) == 1
     else:
         assert _speech(result) == "When should I do that?"
@@ -3037,7 +3049,7 @@ async def test_legacy_rejected_write_holds_overlapping_immediate_action(
     assert result.response.error_code
     assert (
         result.response.speech["plain"]["speech"]
-        == "Something went wrong: Scheduled Action could not be saved"
+        == "I couldn't save the scheduled action. Check the schedule in Home Assistant."
     )
     assert len(wire.requests) == 1
     save.assert_awaited_once()
@@ -3094,7 +3106,8 @@ async def test_malformed_native_selector_is_refused_before_any_effect(
 
     result = await _converse(hass, agent, "Increment the named test counter")
     await hass.async_block_till_done()
-    assert result.response.error_code
+    assert result.response.error_code is None
+    assert result.continue_conversation and result.conversation_id
     speech = result.response.speech["plain"]["speech"]
     assert "Which device should I use" in speech
     assert "service_data" not in speech

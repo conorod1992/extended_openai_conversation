@@ -288,7 +288,15 @@ async def test_authored_confirmations_are_validated_without_reaching_the_service
             assert _speech(result) == "Accepted."
             assert effects == [(_TARGET, 60)]
         else:
-            assert result.response.error_code and not effects
+            assert not effects
+            if referenced:
+                assert result.response.error_code
+            else:
+                assert result.response.error_code is None
+                assert result.continue_conversation and result.conversation_id
+                assert _speech(result) == (
+                    "I couldn't use those details. Please clarify your request."
+                )
 
     if referenced:
         args["list"][0]["undeclared"] = True

@@ -55,6 +55,7 @@ class SanitizedBackendError(HomeAssistantError):
             "Function execution failed. Check the tool configuration and permissions."
         )
         self.reported = False
+        self.native_action_refused = False
 
 
 _INCOMPLETE_VALIDATION = (
@@ -177,6 +178,32 @@ class InvalidScrapeSelector(HomeAssistantError):
         )
 
 
+# Exact, locally authored failures only. Do not copy any part of an
+# exception into diagnostics, even if its prefix looks familiar.
+_LOOKUP_TIMING = "Targetless lookups must run alone and immediately"
+_ACTION_REASONS = {
+    _LOOKUP_TIMING: "This lookup cannot be scheduled or batched. Request it separately for immediate execution.",
+    "Home Assistant service or targets changed after preparation": "The action or its targets changed before dispatch. Review availability and permissions.",
+    "A Home Assistant target is no longer available": "A requested target became unavailable. Check device availability and exposure.",
+    "Scheduled Action effect or target scope changed": "Scheduled action targets changed. Review the saved schedule and current device assignments.",
+    "Scheduled Action native implementation changed": "The scheduled action definition changed. Review the Function Tool and schedule.",
+    "Camera access or selection changed. Please ask again.": "Camera access or selection changed. Check the assistant's camera settings.",
+    "Unable to read attachment": "The attachment could not be read. Check file availability and access.",
+    "Provider API availability changed while preparing attachments; retry the request": "The available API changed during attachment preparation. Check the model and API format.",
+}
+
+
+def action_failure_reason(error: BaseException) -> str | None:
+    """Return fixed guidance only for a plain, single-message HA error."""
+    if (
+        type(error) is HomeAssistantError
+        and len(error.args) == 1
+        and type(error.args[0]) is str
+    ):
+        return _ACTION_REASONS.get(error.args[0])
+    return None
+
+
 def safe_operational_explanation(error: BaseException) -> str | None:
     """Project only known error contracts, never arbitrary exception messages."""
     from .action_timing import TimingClarificationRequired
@@ -184,6 +211,8 @@ def safe_operational_explanation(error: BaseException) -> str | None:
     from .persistence_hardening import StorageRepairRequired
     from .skill_resource_limits import MAX_SKILL_METADATA_BYTES, SkillMetadataError
 
+    if reason := action_failure_reason(error):
+        return reason
     if type(error) is TimingClarificationRequired:
         return str(TimingClarificationRequired())
     if type(error) is StorageSerializationFailure:
