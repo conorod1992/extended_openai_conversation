@@ -114,18 +114,18 @@ def _resident_guidance(error: HomeAssistantError) -> tuple[str, str] | None:
             f"Check {setting} in Extended OpenAI Management and save a valid value.",
         )
     cause = error.__cause__
-    setting = cause.setting if isinstance(cause, ModelCapabilityError) else None
-    if setting == "actions":
+    model_setting = cause.setting if isinstance(cause, ModelCapabilityError) else None
+    if model_setting == "actions":
         return (
             "This model can't use actions with the current settings.",
             "Check the model's tool support and the selected API format.",
         )
-    if setting == "reasoning_effort":
+    if model_setting == "reasoning_effort":
         return (
             "Ask an administrator to check the assistant's model settings.",
             "Choose a reasoning effort supported by the selected model and API in Management.",
         )
-    if setting == "service_tier":
+    if model_setting == "service_tier":
         return (
             "Ask an administrator to check the assistant's model settings.",
             "Choose a processing tier supported by the selected model and API in Management.",
